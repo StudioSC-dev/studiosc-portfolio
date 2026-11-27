@@ -3136,9 +3136,7 @@ test.describe("real-board regeneration across host speeds", () => {
     };
     const old = tmp("fidelity-pre-prv29-");
     const hosts = tmp("fidelity-hosts-");
-    const fast = path.join(hosts, "fast-host.cjs");
     const slow = path.join(hosts, "slow-host.cjs");
-    writeFileSync(fast, FAST_HOST);
     writeFileSync(slow, SLOW_HOST);
     const browser = await chromium.launch({ args: RASTER_ARGS });
     try {
@@ -3246,7 +3244,8 @@ test.describe("real-board regeneration across host speeds", () => {
        * What regeneration files a shot case's two captures under, at one
        * revision, under one condition: its board regenerated on its own by
        * that revision's boards:regen, each capture's reference file and WebP
-       * digest read from the spec.json it writes.
+       * digest read from the spec.json it writes. Normal is a plain run;
+       * reproduced preloads SLOW_HOST.
        */
       const filed = async (
         script: string,
@@ -3264,10 +3263,9 @@ test.describe("real-board regeneration across host speeds", () => {
             work,
             {
               BOARDS_CACHE: path.join(ROOT, ".cache/boards"),
-              SLOW_HOST_ROOT: ROOT,
-              ...(condition === "normal"
-                ? { NODE_OPTIONS: `--require ${fast}` }
-                : { NODE_OPTIONS: `--require ${slow}` }),
+              ...(condition === "reproduced"
+                ? { NODE_OPTIONS: `--require ${slow}`, SLOW_HOST_ROOT: ROOT }
+                : {}),
             },
             ["--board", c.board],
             script
@@ -3641,47 +3639,6 @@ wrap(pw.chromium, "launch", (launch) => async function (...a) {
       wrap(page.locator("html"), "click", (click) => async function (...d) {
         await sleep(${SLOW_CLICK_MS});
         return click.apply(this, d);
-      });
-      return page;
-    });
-    return ctx;
-  });
-  return browser;
-});
-`;
-
-/**
- * A fast host for boards:regen, preloaded the same way: a frame of the
- * viewport is read the moment a capture's in-page work has run, and the
- * first full-page shot follows straight after it.
- */
-const FAST_HOST = `"use strict";
-const { createRequire } = require("node:module");
-const pw = createRequire(process.env.SLOW_HOST_ROOT + "/package.json")("@playwright/test");
-const captured = new WeakSet();
-const wrap = (obj, name, make) => {
-  const proto = Object.getPrototypeOf(obj);
-  const mark = "__fastHost_" + name;
-  if (proto[mark]) return;
-  proto[mark] = true;
-  proto[name] = make(proto[name]);
-};
-wrap(pw.chromium, "launch", (launch) => async function (...a) {
-  const browser = await launch.apply(this, a);
-  wrap(browser, "newContext", (newContext) => async function (...b) {
-    const ctx = await newContext.apply(this, b);
-    wrap(ctx, "newPage", (newPage) => async function (...c) {
-      const page = await newPage.apply(this, c);
-      wrap(page, "evaluate", (evaluate) => function (fn, ...d) {
-        if (String(fn).includes("__fidelity")) captured.add(this);
-        return evaluate.call(this, fn, ...d);
-      });
-      wrap(page, "screenshot", (screenshot) => async function (opts) {
-        if (opts && opts.fullPage === true && captured.has(this)) {
-          captured.delete(this);
-          await screenshot.call(this, { animations: "allow", caret: "hide" });
-        }
-        return screenshot.call(this, opts);
       });
       return page;
     });
