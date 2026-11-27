@@ -55,20 +55,34 @@ export function nearestVariant(src: string, width: number): Variant {
   return variants.find((v) => v.width >= width) ?? variants.at(-1)!;
 }
 
-const CLOUDINARY_ORIGIN = `https://${CLOUDINARY_HOST}/${CLOUDINARY_ACCOUNT}/`;
-
+/**
+ * A Cloudinary upload on the studio's account, with the transform inserted
+ * right after `/upload/`. The URL is parsed, and taken only when it is
+ * already in normal form: HTTPS, exactly the Cloudinary host (no port or
+ * credentials), no query or fragment, and a path inside `/dg0t8ipwi/` that no
+ * dot segment or encoded slash, backslash or dot can move elsewhere. The rest
+ * of the path is kept byte for byte, so the asset stays the same one.
+ */
 function cloudinary(src: string, width: number): string {
-  const at = src.indexOf(UPLOAD);
-  // The prefix pins the scheme, host and account; the rest is kept byte for
-  // byte, so the asset stays the same one.
+  let url: URL;
+  try {
+    url = new URL(src);
+  } catch {
+    return unsupported(src);
+  }
+  const { pathname } = url;
+  const at = pathname.indexOf(UPLOAD);
   if (
-    !src.startsWith(CLOUDINARY_ORIGIN) ||
-    at < 0 ||
-    /[?#]/.test(src.slice(0, at))
+    url.protocol !== "https:" ||
+    url.host !== CLOUDINARY_HOST ||
+    url.origin + pathname !== src ||
+    !pathname.startsWith(`/${CLOUDINARY_ACCOUNT}/`) ||
+    /%(2f|5c|2e)/i.test(pathname) ||
+    at < 0
   )
     unsupported(src);
   const cut = at + UPLOAD.length;
-  return `${src.slice(0, cut)}f_auto,q_auto,w_${width}/${src.slice(cut)}`;
+  return `${url.origin}${pathname.slice(0, cut)}f_auto,q_auto,w_${width}/${pathname.slice(cut)}`;
 }
 
 export default function imageLoader({ src, width }: ImageLoaderProps): string {
