@@ -3551,49 +3551,32 @@ const SLOW_SHOT_MS = 800;
 /**
  * The slow host for boards:regen, preloaded into the child with
  * NODE_OPTIONS: the page draws frames all the time, every click waits
- * SLOW_CLICK_MS, the first shot request after the capture's in-page work
- * waits SLOW_SHOT_MS, and so does a request for a full-page shot made after
- * a read of the page's viewport has come back. Each page keeps its own
- * state, and a page's shot
- * requests take their waits in turn, so they reach Chromium in the order
- * they were made.
+ * SLOW_CLICK_MS, the first shot after the capture's in-page work waits
+ * SLOW_SHOT_MS, and so does the first request for a full-page shot after a
+ * read of the viewport comes back. Its state is shared by the whole run, and
+ * its waits do not keep shot requests in order: fixRendering()'s one-pixel
+ * full-page request reaches Chromium while its viewport read still waits.
+ * That order is kept on purpose (PRV-29, Known gaps): with the two requests
+ * in order, a loaded host can give the opener its late rendering.
  */
 const SLOW_HOST = `"use strict";
 const { createRequire } = require("node:module");
 const pw = createRequire(process.env.SLOW_HOST_ROOT + "/package.json")("@playwright/test");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// Per page: the capture's in-page work has run and no shot has been asked
-// for since; a read of the viewport has come back and no full-page shot has
-// been asked for since; the turn the page's last shot request waits for.
-const states = new WeakMap();
-const state = (page) => {
-  if (!states.has(page))
-    states.set(page, {
-      captured: false,
-      read: false,
-      turn: Promise.resolve(),
-    });
-  return states.get(page);
+// The capture's in-page work has run, and no shot has been asked for since.
+let captured = false;
+// A read of the viewport has come back, and no full-page shot has followed.
+let read = false;
+const slowShot = async (fullPage) => {
+  if (captured) {
+    captured = false;
+    await sleep(${SLOW_SHOT_MS});
+  }
+  if (fullPage && read) {
+    read = false;
+    await sleep(${SLOW_SHOT_MS});
+  }
 };
-// Waits out a shot request's delays in its page's turn. done() marks a
-// read of the viewport come back.
-const slowShot = async (page, fullPage) => {
-  const s = state(page);
-  const late = fullPage && s.read;
-  if (late) s.read = false;
-  s.turn = s.turn.then(async () => {
-    if (s.captured) {
-      s.captured = false;
-      await sleep(${SLOW_SHOT_MS});
-    }
-    if (late) await sleep(${SLOW_SHOT_MS});
-  });
-  await s.turn;
-  return () => {
-    if (!fullPage) s.read = true;
-  };
-};
-const pages = new WeakMap();
 const wrap = (obj, name, make) => {
   const proto = Object.getPrototypeOf(obj);
   const mark = "__slowHost_" + name;
@@ -3607,15 +3590,12 @@ wrap(pw.chromium, "launch", (launch) => async function (...a) {
     const ctx = await newContext.apply(this, b);
     wrap(ctx, "newCDPSession", (newCDPSession) => async function (...c) {
       const session = await newCDPSession.apply(this, c);
-      pages.set(session, c[0]);
       wrap(session, "send", (send) => async function (method, params) {
-        const page = pages.get(this);
-        const shot = method === "Page.captureScreenshot" && !!page;
+        const shot = method === "Page.captureScreenshot";
         const beyond = shot && !!params && params.captureBeyondViewport === true;
-        if (!shot) return send.call(this, method, params);
-        const done = await slowShot(page, beyond);
+        if (shot) await slowShot(beyond);
         const result = await send.call(this, method, params);
-        done();
+        if (shot && !beyond) read = true;
         return result;
       });
       return session;
@@ -3627,13 +3607,14 @@ wrap(pw.chromium, "launch", (launch) => async function (...a) {
         loop();
       });
       wrap(page, "evaluate", (evaluate) => function (fn, ...d) {
-        if (String(fn).includes("__fidelity")) state(this).captured = true;
+        if (String(fn).includes("__fidelity")) captured = true;
         return evaluate.call(this, fn, ...d);
       });
       wrap(page, "screenshot", (screenshot) => async function (opts) {
-        const done = await slowShot(this, !!opts && opts.fullPage === true);
+        const fullPage = !!opts && opts.fullPage === true;
+        await slowShot(fullPage);
         const result = await screenshot.call(this, opts);
-        done();
+        if (!fullPage) read = true;
         return result;
       });
       wrap(page.locator("html"), "click", (click) => async function (...d) {
