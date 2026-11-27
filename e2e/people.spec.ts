@@ -21,14 +21,16 @@ import {
 } from "@playwright/test";
 import sharp from "sharp";
 import loader, { nearestVariant } from "../lib/image-loader";
+import { RANGE_CATEGORIES } from "../content/range";
 import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
 import type { Sections } from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
 import { checkImage } from "../scripts/image-metadata";
+import { buildVariants, type ManifestEntry } from "../scripts/image-variants";
 import { writeVariants } from "../scripts/photos/core";
 import { detectCards } from "./support/cards";
-import { git, prRange, ROOT, type PrRange } from "./support/git";
+import { changedByPr, git, prRange, ROOT, type PrRange } from "./support/git";
 import { HOME_ROUTE } from "./support/home";
 import { stubVercelInsights } from "./support/page";
 import { BUDGET_ROUTES, baselineProblems, firstLoadJs } from "./support/perf";
@@ -68,10 +70,6 @@ async function open(page: Page, route: string, width: Width) {
   return response;
 }
 
-interface ManifestEntry {
-  source: string;
-  variants: { src: string; width: number; height: number }[];
-}
 const manifest = () =>
   JSON.parse(read(MANIFEST)) as { images: Record<string, ManifestEntry> };
 
@@ -216,6 +214,8 @@ const BOARD_PANELS = [
 const OPEN_TO = "Open to Full-time · Contract · Remote or relocation";
 const HIRE = "Or hire us both for your project or idea";
 const ROUTES = [HOME_ROUTE, "/about"] as const;
+/** The photos PRV-8 publishes; later tickets may add others to the manifest. */
+const PRV8_PHOTOS = ["/img/seth", "/img/christine", "/img/us-three"];
 
 const people = (page: Page) => page.locator("section#people");
 
@@ -317,55 +317,91 @@ test("both panels", async ({ page }, testInfo) => {
 
 test("CV hidden until ready", async ({ page, request }, testInfo) => {
   chromiumOnly(testInfo);
-  test.setTimeout(900_000);
-  // As shipped: no CV is ready, so nothing links to /cv/ and no button shows.
-  const shipped = read("content/people.ts");
-  expect(shipped.match(/ready: false/g)).toHaveLength(2);
-  expect(shipped).not.toContain("ready: true");
-  for (const route of ROUTES) {
-    const html = await (await request.get(route)).text();
-    expect(html).not.toContain('href="/cv/');
-    expect(html).not.toContain("Download CV");
-    for (const width of WIDTHS) {
-      await open(page, route, width);
-      await expect(page.locator('a[href^="/cv/"]')).toHaveCount(0);
-      await expect(page.getByText("Download CV")).toHaveCount(0);
+  test.setTimeout(1_200_000);
+  // As shipped by PRV-8: no CV is ready, so nothing links to /cv/ and no
+  // button shows. Checked on PRV-8's own PR only: PRV-19 makes them ready.
+  const own = ownPr();
+  if ("range" in own) {
+    const shipped = read("content/people.ts");
+    expect(shipped.match(/ready: false/g)).toHaveLength(2);
+    expect(shipped).not.toContain("ready: true");
+    for (const route of ROUTES) {
+      const html = await (await request.get(route)).text();
+      expect(html).not.toContain('href="/cv/');
+      expect(html).not.toContain("Download CV");
+      for (const width of WIDTHS) {
+        await open(page, route, width);
+        await expect(page.locator('a[href^="/cv/"]')).toHaveCount(0);
+        await expect(page.getByText("Download CV")).toHaveCount(0);
+      }
     }
   }
 
-  // Fixtures: Seth's CV marked ready, appended to the shipped content.
-  const readySeth = (dir: string) => {
-    const file = path.join(dir, "content/people.ts");
+  // Fixtures set both people's readiness and CV files explicitly, so they
+  // test both states whatever the shipped content says.
+  const PDF = "%PDF-1.4\n%fixture\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n";
+  const fixture = (
+    label: string,
+    ready: { seth: boolean; christine: boolean },
+    files: { seth: "pdf" | "dir" | "none"; christine: "pdf" | "dir" | "none" }
+  ) => {
+    const dir = copyRepo(label);
+    const people = path.join(dir, "content/people.ts");
+    const set = (id: "seth" | "christine") =>
+      `PEOPLE.find((p) => p.id === "${id}")!.cv.ready = ${ready[id]};\n`;
     writeFileSync(
-      file,
-      `${readFileSync(file, "utf8")}\nPEOPLE.find((p) => p.id === "seth")!.cv.ready = true;\n`
+      people,
+      `${readFileSync(people, "utf8")}\n${set("seth")}${set("christine")}`
     );
+    const cvDir = path.join(dir, "public/cv");
+    rmSync(cvDir, { recursive: true, force: true });
+    mkdirSync(cvDir, { recursive: true });
+    for (const id of ["seth", "christine"] as const) {
+      const file = path.join(cvDir, `${id}.pdf`);
+      if (files[id] === "pdf") writeFileSync(file, PDF);
+      if (files[id] === "dir") mkdirSync(file);
+    }
+    return dir;
   };
-
-  // Ready and its PDF absent: the build stops and names the missing CV.
-  const missing = copyRepo("cv-missing");
-  try {
-    readySeth(missing);
-    expect(existsSync(path.join(missing, "public/cv/seth.pdf"))).toBe(false);
-    const result = build(missing);
-    expect(result.status, result.output.slice(-2000)).not.toBe(0);
-    expect(typeof result.status).toBe("number");
-    expect(result.output).toContain(
-      "Seth Palileo's CV is marked ready, but public/cv/seth.pdf is missing"
-    );
-  } finally {
-    rmSync(missing, { recursive: true, force: true });
+  const failing = [
+    // Ready and its PDF absent: the build stops and names the missing CV.
+    {
+      label: "cv-missing",
+      files: { seth: "none", christine: "pdf" },
+      message:
+        "Seth Palileo's CV is marked ready, but public/cv/seth.pdf is missing",
+    },
+    // Ready and a directory where its PDF should be: not a file to serve.
+    {
+      label: "cv-directory",
+      files: { seth: "dir", christine: "pdf" },
+      message:
+        "Seth Palileo's CV is marked ready, but public/cv/seth.pdf is not a file",
+    },
+  ] as const;
+  for (const { label, files, message } of failing) {
+    const dir = fixture(label, { seth: true, christine: false }, files);
+    try {
+      const result = build(dir);
+      expect(typeof result.status, label).toBe("number");
+      expect(result.status, `${label}: ${result.output.slice(-2000)}`).not.toBe(
+        0
+      );
+      expect(result.output, label).toContain(message);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 
-  // Ready with its fixture PDF: the build succeeds, Seth's panel links to
-  // the configured path, and Christine's (not ready) shows no CV link.
-  const present = copyRepo("cv-present");
+  // Seth ready with his fixture PDF, Christine not ready although hers is
+  // there: the build succeeds, Seth's panel links to the configured path,
+  // and Christine's shows no CV link.
+  const present = fixture(
+    "cv-present",
+    { seth: true, christine: false },
+    { seth: "pdf", christine: "pdf" }
+  );
   try {
-    readySeth(present);
-    const pdf = "%PDF-1.4\n%fixture\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n";
-    const cvDir = path.join(present, "public/cv");
-    mkdirSync(cvDir, { recursive: true });
-    writeFileSync(path.join(cvDir, "seth.pdf"), pdf);
     const result = build(present);
     expect(result.status, result.output.slice(-3000)).toBe(0);
     for (const route of ["about", "preview/home"]) {
@@ -417,12 +453,62 @@ function variantOf(pathname: string) {
   return undefined;
 }
 
+/** The manifest entry (its logical src, e.g. `/img/seth`) a variant is of. */
+function entryOf(pathname: string): string | undefined {
+  for (const [key, entry] of Object.entries(manifest().images))
+    if (entry.variants.some((v) => v.src === pathname)) return key;
+  return undefined;
+}
+
+/** A srcset's candidate URLs. Candidates end in a descriptor; Cloudinary URLs hold commas. */
+const candidatesOf = (srcset: string) =>
+  [...srcset.matchAll(/(\S+)\s+\d+(?:\.\d+)?[wx](?:,|$)/g)].map((m) => m[1]);
+
+/**
+ * The source one served image URL stands for: a local variant's manifest
+ * entry, a Cloudinary transform's asset, or undefined for anything else.
+ */
+function sourceOf(url: string): string | undefined {
+  if (url.startsWith("/")) return entryOf(url);
+  return TRANSFORM.test(url) ? assetOf(url) : undefined;
+}
+
+interface Slot {
+  src: string;
+  srcset: string;
+}
+
+/**
+ * What is wrong with one image slot: its fallback must stand for a
+ * committed photo or a Cloudinary asset the content names, and every srcset
+ * candidate must stand for that same source.
+ */
+function slotProblems(slot: Slot, assets: ReadonlySet<string>): string[] {
+  const expected = sourceOf(slot.src);
+  if (!expected)
+    return [`${slot.src} is not a committed variant or a Cloudinary transform`];
+  const problems: string[] = [];
+  if (!expected.startsWith("/") && !assets.has(expected))
+    problems.push(`${slot.src} names an asset no content names`);
+  for (const candidate of candidatesOf(slot.srcset)) {
+    const stands = sourceOf(candidate);
+    if (stands !== expected)
+      problems.push(
+        `${candidate} stands for ${stands ?? "nothing served"}, not ${expected}`
+      );
+  }
+  if (candidatesOf(slot.srcset).length === 0)
+    problems.push(`${slot.src} has no srcset`);
+  return problems;
+}
+
 const SMALLEST = 400;
 
 async function decoded(page: Page, selector: string) {
   const images = page.locator(selector);
   const count = await images.count();
-  const out: { src: string; srcset: string; ok: boolean }[] = [];
+  const out: { src: string; srcset: string; current: string; ok: boolean }[] =
+    [];
   for (let i = 0; i < count; i++) {
     const img = images.nth(i);
     if (!(await img.isVisible())) continue;
@@ -438,6 +524,7 @@ async function decoded(page: Page, selector: string) {
     out.push({
       src: (await img.getAttribute("src")) ?? "",
       srcset: (await img.getAttribute("srcset")) ?? "",
+      current: await img.evaluate((el: HTMLImageElement) => el.currentSrc),
       ok,
     });
   }
@@ -506,41 +593,58 @@ test("sized variants, no optimiser", async ({ browser }, testInfo) => {
         await context.close();
       }
 
-  // Every route in urls.json: no optimiser request, and each next/image
-  // image in view decodes. Cloudinary images keep their asset.
+  // Every route in urls.json at both board widths: no optimiser request,
+  // and each next/image slot in view serves one source throughout (its
+  // fallback and every srcset candidate), and the candidate the browser
+  // picked decodes.
   const assets = contentCloudinary();
   expect(assets.size).toBeGreaterThan(0);
+  // Control: a candidate naming another of the content's own assets is
+  // caught, as is one off the transform.
+  const [one, other] = [...assets];
+  const sized = (asset: string, w: number) =>
+    asset.replace("/upload/", `/upload/f_auto,q_auto,w_${w}/`);
+  const good = {
+    src: sized(one, 640),
+    srcset: `${sized(one, 640)} 640w, ${sized(one, 1080)} 1080w`,
+  };
+  expect(slotProblems(good, assets)).toEqual([]);
+  const swapped = {
+    ...good,
+    srcset: `${sized(one, 640)} 640w, ${sized(other, 1080)} 1080w`,
+  };
+  expect(slotProblems(swapped, assets)).toEqual([
+    `${sized(other, 1080)} stands for ${other}, not ${one}`,
+  ]);
+  const mixed = {
+    src: "/img/seth-400.webp",
+    srcset: "/img/seth-400.webp 1x, /img/christine-800.webp 2x",
+  };
+  expect(slotProblems(mixed, assets)).toEqual([
+    "/img/christine-800.webp stands for /img/christine, not /img/seth",
+  ]);
   let cloudinary = 0;
-  for (const route of URLS) {
-    const context = await browser.newContext({ viewport: SIZES[1440] });
-    const page = await context.newPage();
-    await stubVercelInsights(page);
-    watch(page);
-    const response = await page.goto(route);
-    expect(response?.status(), route).toBe(200);
-    await page.waitForLoadState("networkidle");
-    for (const image of await decoded(page, "img[data-nimg]")) {
-      expect(image.ok, `${route}: ${image.src} decodes`).toBe(true);
-      const sources = [
-        image.src,
-        // Candidates end in a descriptor; Cloudinary URLs hold commas.
-        ...[...image.srcset.matchAll(/(\S+)\s+\d+(?:\.\d+)?[wx](?:,|$)/g)].map(
-          (m) => m[1]
-        ),
-      ];
-      for (const src of sources) {
-        if (src.startsWith("/")) {
-          expect(variantOf(src), `${route}: ${src}`).toBeTruthy();
-        } else {
-          expect(src, route).toMatch(TRANSFORM);
-          const kept = assets.has(assetOf(src));
-          expect(kept, `${route}: ${src} keeps its asset`).toBe(true);
-          cloudinary++;
-        }
+  for (const width of WIDTHS)
+    for (const route of URLS) {
+      const at = `${route} at ${width}`;
+      const context = await browser.newContext({ viewport: SIZES[width] });
+      const page = await context.newPage();
+      await stubVercelInsights(page);
+      watch(page);
+      const response = await page.goto(route);
+      expect(response?.status(), at).toBe(200);
+      await page.waitForLoadState("networkidle");
+      for (const image of await decoded(page, "img[data-nimg]")) {
+        expect(slotProblems(image, assets), `${at}: ${image.src}`).toEqual([]);
+        const offered = [image.src, ...candidatesOf(image.srcset)].map(
+          (u) => new URL(u, page.url()).href
+        );
+        expect(offered, `${at}: the picked candidate`).toContain(image.current);
+        expect(image.ok, `${at}: ${image.current} decodes`).toBe(true);
+        if (!image.src.startsWith("/")) cloudinary++;
       }
+      await context.close();
     }
-    await context.close();
-  }
   expect(cloudinary).toBeGreaterThan(0);
   expect(optimiser).toEqual([]);
 });
@@ -709,7 +813,9 @@ test("variants upright and clean", async ({}, testInfo) => {
   expect(committed.length).toBeGreaterThan(0);
   const strays = committed.filter(
     (f) =>
-      !/^public\/img\/[a-z0-9]+(?:-[a-z0-9]+)*-(400|800|1200)\.webp$/.test(f)
+      !/^public\/img\/(?:[a-z0-9-]+\/)*[a-z0-9]+(?:-[a-z0-9]+)*-\d+\.webp$/.test(
+        f
+      )
   );
   expect(strays).toEqual([]);
   for (const file of committed) {
@@ -725,19 +831,25 @@ test("variants upright and clean", async ({}, testInfo) => {
   expect(checked.status).toBe(0);
 
   // The manifest names committed 400, 800 and 1200 WebP variants of both
-  // portraits and the group photo, each file its declared size.
+  // portraits and the group photo; any entry a later ticket adds names
+  // committed WebP variants too, at the widths it declares. Each file has
+  // its declared size.
   const images = manifest().images;
-  expect(Object.keys(images).sort()).toEqual([
-    "/img/christine",
-    "/img/seth",
-    "/img/us-three",
-  ]);
+  expect(Object.keys(images)).toEqual(expect.arrayContaining(PRV8_PHOTOS));
+  for (const src of PRV8_PHOTOS) {
+    const widths = images[src].variants.map((v) => v.width);
+    expect(widths, src).toEqual([400, 800, 1200]);
+  }
   for (const [src, entry] of Object.entries(images)) {
     expect(["original", "stand-in"]).toContain(entry.source);
-    expect(entry.variants.map((v) => v.width)).toEqual([400, 800, 1200]);
+    const widths = entry.variants.map((v) => v.width);
+    expect(widths.length, src).toBeGreaterThan(0);
+    expect(widths, `${src} narrowest first`).toEqual(
+      [...widths].sort((a, b) => a - b)
+    );
     for (const v of entry.variants) {
       const file = `public${v.src}`;
-      expect(v.src.startsWith(`${src}-`), v.src).toBe(true);
+      expect(v.src, src).toBe(`${src}-${v.width}.webp`);
       expect(committed, src).toContain(file);
       const meta = await sharp(path.join(ROOT, file)).metadata();
       expect(meta.format, file).toBe("webp");
@@ -791,46 +903,156 @@ test("variants upright and clean", async ({}, testInfo) => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+
+  // The pipeline never downgrades: a mistyped originals directory stops the
+  // run, and a photo generated from its original keeps it when a later run
+  // has none for it (or stops, if its variants are gone). Entries for other
+  // photos are kept.
+  const root = mkdtempSync(path.join(tmpdir(), "prv8-pipeline-"));
+  try {
+    cpSync(
+      path.join(ROOT, "docs/boards/img"),
+      path.join(root, "docs/boards/img"),
+      { recursive: true }
+    );
+    mkdirSync(path.join(root, "scripts/photos"), { recursive: true });
+    const sources = () =>
+      Object.fromEntries(
+        Object.entries(
+          (
+            JSON.parse(readFileSync(path.join(root, MANIFEST), "utf8")) as {
+              images: Record<string, ManifestEntry>;
+            }
+          ).images
+        ).map(([k, v]) => [k, v.source])
+      );
+    const typo = path.join(root, "no-such-dir");
+    await expect(buildVariants(root, typo)).rejects.toThrow(
+      `--originals ${typo} is not a directory`
+    );
+    expect(existsSync(path.join(root, MANIFEST))).toBe(false);
+    const originals = path.join(root, "originals");
+    mkdirSync(originals);
+    cpSync(
+      path.join(ROOT, "e2e/fixtures/images/clean.jpg"),
+      path.join(originals, "seth.jpg")
+    );
+    await buildVariants(root, originals);
+    const withOriginal = {
+      "/img/seth": "original",
+      "/img/christine": "stand-in",
+      "/img/us-three": "stand-in",
+    };
+    expect(sources()).toEqual(withOriginal);
+    // A later photo's entry, as PRV-10 or PRV-16 would add it.
+    const file = path.join(root, MANIFEST);
+    const later = JSON.parse(readFileSync(file, "utf8")) as {
+      images: Record<string, ManifestEntry>;
+    };
+    later.images["/img/gallery-one"] = { source: "original", variants: [] };
+    writeFileSync(file, JSON.stringify(later));
+    const sethBefore = readFileSync(
+      path.join(root, "public/img/seth-400.webp")
+    );
+    await buildVariants(root);
+    expect(sources()).toEqual({
+      ...withOriginal,
+      "/img/gallery-one": "original",
+    });
+    expect(
+      readFileSync(path.join(root, "public/img/seth-400.webp")).equals(
+        sethBefore
+      )
+    ).toBe(true);
+    rmSync(path.join(root, "public/img/seth-800.webp"));
+    await expect(buildVariants(root)).rejects.toThrow(
+      "/img/seth was generated from its original, but /img/seth-800.webp are missing"
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
+
+const CREDIT = "Built by Seth · Tested by Christine";
+const categoryTabs = (page: Page) =>
+  page.getByRole("group", { name: "Choose a category" }).getByRole("button");
+
+/** The home at `width` with category `i` picked; returns its drawn plate. */
+async function pickPlate(page: Page, width: Width, i: number) {
+  await open(page, HOME_ROUTE, width);
+  const tab = categoryTabs(page).nth(i);
+  await tab.click();
+  await expect(tab).toHaveAttribute("aria-pressed", "true");
+  const slide = page.locator('[aria-roledescription="slide"]:visible');
+  await expect(slide).toHaveCount(1);
+  return slide;
+}
 
 test("credit lines link the people", async ({ page }, testInfo) => {
   chromiumOnly(testInfo);
-  for (const width of WIDTHS)
-    for (const [name, id, full] of [
-      ["Seth", "seth", "Seth Palileo"],
-      ["Christine", "christine", "Christine Nacar-Palileo"],
-    ] as const) {
-      await open(page, HOME_ROUTE, width);
-      const credit = page
-        .locator('[aria-roledescription="slide"]:visible')
-        .locator("p:visible", {
-          hasText: "Built by Seth · Tested by Christine",
-        });
-      await expect(credit).toHaveCount(1);
-      await expect(credit).toHaveText("Built by Seth · Tested by Christine");
-      const links = credit.getByRole("link");
-      await expect(links).toHaveText(["Seth", "Christine"]);
-      await expect(links.nth(0)).toHaveAttribute("href", "#seth");
-      await expect(links.nth(1)).toHaveAttribute("href", "#christine");
-      await expect(page.locator("#seth")).toHaveCount(1);
-      await expect(page.locator("#christine")).toHaveCount(1);
-      // Following a name lands on that person's visible panel.
-      await credit.getByRole("link", { name, exact: true }).click();
-      await expect(page).toHaveURL(new RegExp(`#${id}$`));
-      const panel = page.locator(`#${id}`);
-      await expect(panel).toBeVisible();
-      await expect(panel).toBeInViewport();
-      await expect(panel.getByRole("heading", { level: 3 })).toHaveText(full);
+  test.setTimeout(600_000);
+  for (const width of WIDTHS) {
+    await open(page, HOME_ROUTE, width);
+    await expect(categoryTabs(page)).toHaveCount(RANGE_CATEGORIES.length);
+    // Every credit line the page holds, drawn or not, links both names.
+    const every = page.locator("p", { hasText: CREDIT });
+    expect(await every.count()).toBeGreaterThan(0);
+    for (const line of await every.all()) {
+      const hrefs = await line
+        .locator("a")
+        .evaluateAll((as) => as.map((a) => a.getAttribute("href")));
+      expect(hrefs).toEqual(["#seth", "#christine"]);
     }
+    // Each plate in turn: a built plate (its fragment drawn) shows one
+    // credit line whose names lead to the visible panels; a plate not built
+    // yet shows none.
+    let built = 0;
+    for (let i = 0; i < RANGE_CATEGORIES.length; i++) {
+      const at = `plate ${i} at ${width}`;
+      let slide = await pickPlate(page, width, i);
+      const drawn = (await slide.locator("figure:visible").count()) > 0;
+      const credit = slide.locator("p:visible", { hasText: CREDIT });
+      if (!drawn) {
+        await expect(credit, at).toHaveCount(0);
+        continue;
+      }
+      built++;
+      for (const [name, id, full] of [
+        ["Seth", "seth", "Seth Palileo"],
+        ["Christine", "christine", "Christine Nacar-Palileo"],
+      ] as const) {
+        slide = await pickPlate(page, width, i);
+        const line = slide.locator("p:visible", { hasText: CREDIT });
+        await expect(line, at).toHaveCount(1);
+        await expect(line, at).toHaveText(CREDIT);
+        const links = line.getByRole("link");
+        await expect(links, at).toHaveText(["Seth", "Christine"]);
+        await expect(links.nth(0), at).toHaveAttribute("href", "#seth");
+        await expect(links.nth(1), at).toHaveAttribute("href", "#christine");
+        await expect(page.locator("#seth")).toHaveCount(1);
+        await expect(page.locator("#christine")).toHaveCount(1);
+        // Following a name lands on that person's visible panel.
+        await line.getByRole("link", { name, exact: true }).click();
+        await expect(page).toHaveURL(new RegExp(`#${id}$`));
+        const panel = page.locator(`#${id}`);
+        await expect(panel, at).toBeVisible();
+        await expect(panel, at).toBeInViewport();
+        await expect(panel.getByRole("heading", { level: 3 })).toHaveText(full);
+      }
+    }
+    expect(built, `built plates at ${width}`).toBeGreaterThan(0);
+  }
 });
 
 test("loader selects variants and rejects unsupported sources", async ({}, testInfo) => {
   chromiumOnly(testInfo);
   test.setTimeout(1_200_000);
   // Local: the narrowest committed variant at least as wide as asked, or the
-  // widest, straight from the generated manifest.
-  for (const [src, entry] of Object.entries(manifest().images)) {
-    const [v400, v800, v1200] = entry.variants;
+  // widest, straight from the generated manifest. PRV-8's photos at their
+  // fixed widths; any other entry against the widths it declares.
+  const images = manifest().images;
+  for (const src of PRV8_PHOTOS) {
+    const [v400, v800, v1200] = images[src].variants;
     const cases: [number, string][] = [
       [16, v400.src],
       [400, v400.src],
@@ -843,6 +1065,19 @@ test("loader selects variants and rejects unsupported sources", async ({}, testI
     for (const [width, want] of cases) {
       expect(loader({ src, width }), `${src} at ${width}`).toBe(want);
       expect(nearestVariant(src, width).src).toBe(want);
+    }
+  }
+  for (const [src, entry] of Object.entries(images)) {
+    const declared = entry.variants;
+    const widest = declared[declared.length - 1];
+    const asks = [
+      1,
+      ...declared.flatMap((v) => [v.width - 1, v.width, v.width + 1]),
+      10_000,
+    ];
+    for (const width of asks) {
+      const want = (declared.find((v) => v.width >= width) ?? widest).src;
+      expect(loader({ src, width }), `${src} at ${width}`).toBe(want);
     }
   }
   expect(() => loader({ src: "/img/nobody", width: 400 })).toThrow(
@@ -863,6 +1098,16 @@ test("loader selects variants and rejects unsupported sources", async ({}, testI
     "http://res.cloudinary.com/dg0t8ipwi/image/upload/v1/a.png",
     "https://res.cloudinary.com/dg0t8ipwi/image/fetch/v1/a.png",
     "data:image/png;base64,AAAA",
+    // Paths that normalise, or a server may decode, outside the account.
+    "https://res.cloudinary.com/dg0t8ipwi/../someoneelse/image/upload/v1/a.png",
+    "https://res.cloudinary.com/dg0t8ipwi/%2e%2e/someoneelse/image/upload/v1/a.png",
+    "https://res.cloudinary.com/dg0t8ipwi/..%2fsomeoneelse/image/upload/v1/a.png",
+    "https://res.cloudinary.com/dg0t8ipwi\\..\\someoneelse/image/upload/v1/a.png",
+    // Not exactly the host, or more than a path.
+    "https://res.cloudinary.com:8443/dg0t8ipwi/image/upload/v1/a.png",
+    "https://user@res.cloudinary.com/dg0t8ipwi/image/upload/v1/a.png",
+    "https://RES.cloudinary.com/dg0t8ipwi/image/upload/v1/a.png",
+    "https://res.cloudinary.com/dg0t8ipwi/image/upload/v1/a.png?x=1",
   ])
     expect(() => loader({ src: bad, width: 640 }), bad).toThrow(
       /Unsupported image source/
@@ -882,9 +1127,13 @@ test("loader selects variants and rejects unsupported sources", async ({}, testI
   const fixtures = [
     ["another host", "https://images.example.com/dg0t8ipwi/"],
     ["another account", "https://res.cloudinary.com/someoneelse/"],
+    [
+      "a path out of the account",
+      "https://res.cloudinary.com/dg0t8ipwi/../someoneelse/",
+    ],
   ] as const;
   for (const [name, replacement] of fixtures) {
-    const dir = copyRepo(name.replace(" ", "-"));
+    const dir = copyRepo(name.replaceAll(" ", "-"));
     try {
       const file = path.join(dir, "content/projects/central-command.mdx");
       const before = readFileSync(file, "utf8");
@@ -942,12 +1191,41 @@ test("JS baseline records measured bytes", async ({
   test.setTimeout(300_000);
   const baseline = JSON.parse(read(BASELINE)) as Baseline;
   expect(baselineProblems(baseline)).toEqual([]);
-  const measured = baseline.measured_sha;
-  const head = git([
-    "rev-parse",
-    process.env.PR_HEAD_SHA?.trim() || "HEAD",
-  ]).trim();
+
+  // Each route's first-load JS, measured on this build.
+  const measuredNow: Record<string, number> = {};
+  for (const route of BUDGET_ROUTES) {
+    const { status, bytes } = await firstLoadJs(browser, baseURL!, route);
+    expect(status, route).toBe(200);
+    measuredNow[route] = bytes;
+  }
+  testInfo.annotations.push({
+    type: "first-load JS",
+    description: JSON.stringify(measuredNow),
+  });
+  // On every run: the inherited budget, within 3% of `current`.
+  const over = BUDGET_ROUTES.filter(
+    (route) => measuredNow[route] > 1.03 * baseline.current[route]
+  );
+  expect(over, JSON.stringify(measuredNow)).toEqual([]);
+
+  // The exact record binds the PR that writes it: PRV-8's own PR, or a
+  // later PR that changes the baseline. A later PR that leaves it alone is
+  // held to the budget above only.
+  const own = ownPr();
+  const range = prRange();
+  const binds =
+    "range" in own || (range !== null && changedByPr(range, BASELINE));
+  testInfo.annotations.push({
+    type: "exact record",
+    description: binds
+      ? "checked: this PR writes the baseline"
+      : "not this PR's",
+  });
+  if (!binds) return;
+  const { base, head } = range!;
   // Measured at an ancestor of the head, with no application change since.
+  const measured = baseline.measured_sha;
   const ancestor = spawnSync(
     "git",
     ["merge-base", "--is-ancestor", measured, head],
@@ -970,37 +1248,21 @@ test("JS baseline records measured bytes", async ({
     "package-lock.json",
   ]).trim();
   expect(since).toBe("");
-
-  // On PRV-8's own PR: the measurement is the PR's, `original` is the base's
-  // and no budget went up.
-  const own = ownPr();
-  if ("range" in own) {
-    const { base } = own.range;
-    const inBase = spawnSync(
-      "git",
-      ["merge-base", "--is-ancestor", measured, base],
-      { cwd: ROOT }
+  // The measurement is the PR's, `original` is the base's and no budget
+  // went up.
+  const inBase = spawnSync(
+    "git",
+    ["merge-base", "--is-ancestor", measured, base],
+    { cwd: ROOT }
+  );
+  expect(inBase.status, "measured_sha is a commit of this PR").not.toBe(0);
+  const before = showJson<Baseline>(base, BASELINE);
+  expect(baseline.original).toEqual(before.original);
+  for (const route of BUDGET_ROUTES)
+    expect(baseline.current[route], route).toBeLessThanOrEqual(
+      before.current[route]
     );
-    expect(inBase.status, "measured_sha is a commit of this PR").not.toBe(0);
-    const before = showJson<Baseline>(base, BASELINE);
-    expect(baseline.original).toEqual(before.original);
-    for (const route of BUDGET_ROUTES)
-      expect(baseline.current[route], route).toBeLessThanOrEqual(
-        before.current[route]
-      );
-  }
-
   // Each route's `current` is exactly the first-load JS this build measures.
-  const measuredNow: Record<string, number> = {};
-  for (const route of BUDGET_ROUTES) {
-    const { status, bytes } = await firstLoadJs(browser, baseURL!, route);
-    expect(status, route).toBe(200);
-    measuredNow[route] = bytes;
-  }
-  testInfo.annotations.push({
-    type: "first-load JS",
-    description: JSON.stringify(measuredNow),
-  });
   expect(measuredNow).toEqual(baseline.current);
 });
 
@@ -1151,7 +1413,7 @@ async function view(
   origin: string,
   route: string,
   width: Width,
-  opts: { drop?: string; only?: string; skipLinks?: RegExp } = {}
+  opts: { drop?: string; only?: string; plate?: number; credit?: boolean } = {}
 ): Promise<View> {
   const context = await browser.newContext({
     viewport: SIZES[width],
@@ -1161,9 +1423,18 @@ async function view(
   await stubVercelInsights(page);
   const response = await page.goto(route);
   await page.waitForLoadState("networkidle");
+  if (opts.plate !== undefined) {
+    // The same plate state on both sides: that category picked.
+    const tab = page
+      .getByRole("group", { name: "Choose a category" })
+      .getByRole("button")
+      .nth(opts.plate);
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-pressed", "true");
+  }
   const snap = () =>
     page.evaluate(
-      ({ drop, only }) => {
+      ({ drop, only, credit }) => {
         const roots = only
           ? [...document.querySelectorAll<HTMLElement>(only)]
           : [document.body];
@@ -1181,17 +1452,28 @@ async function view(
         const within = (el: Element) =>
           roots.some((r) => r.contains(el)) &&
           !hidden.some((h) => h.contains(el));
+        // The credit lines' two person anchors, and no other link.
+        const creditAnchor = (a: HTMLAnchorElement) =>
+          credit &&
+          /^#(seth|christine)$/.test(a.getAttribute("href") ?? "") &&
+          a.parentElement?.tagName === "P" &&
+          a.parentElement.textContent?.replace(/\s+/g, " ").trim() ===
+            "Built by Seth · Tested by Christine";
         const links = [
           ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
         ]
           .filter(within)
+          .filter((a) => !creditAnchor(a))
           .map((a) => a.href);
         const images = [...document.querySelectorAll<HTMLImageElement>("img")]
           .filter(within)
-          .map((i) => i.getAttribute("src") ?? "");
+          .map((i) => ({
+            src: i.getAttribute("src") ?? "",
+            srcset: i.getAttribute("srcset") ?? "",
+          }));
         return { text: text.replace(/\s+/g, " ").trim(), links, images };
       },
-      { drop: opts.drop, only: opts.only }
+      { drop: opts.drop, only: opts.only, credit: opts.credit ?? false }
     );
   // Settled: the same text three reads in a row.
   let last = await snap();
@@ -1208,19 +1490,22 @@ async function view(
       ? `${url.pathname}${url.search}${url.hash}`
       : u;
   };
-  // An image is its asset: Next's optimiser URL or the Cloudinary transform
-  // both stand for the source they name.
+  // An image is its asset: Next's optimiser URL, the Cloudinary transform
+  // and a committed variant all stand for the source they name. Each slot is
+  // its fallback's and every srcset candidate's source, in order.
   const asset = (src: string) => {
     const url = new URL(src, origin);
     if (url.pathname === "/_next/image")
       return url.searchParams.get("url") ?? src;
-    return assetOf(src);
+    return (src.startsWith("/") ? entryOf(src) : undefined) ?? assetOf(src);
   };
   return {
     status: response?.status() ?? 0,
     text: last.text,
-    links: last.links.map(local).filter((l) => !opts.skipLinks?.test(l)),
-    images: last.images.map(asset),
+    links: last.links.map(local),
+    images: last.images.map((slot) =>
+      [slot.src, ...candidatesOf(slot.srcset)].map(asset).join(" | ")
+    ),
   };
 }
 
@@ -1308,20 +1593,23 @@ test("changes stay within scope", async ({ browser }, testInfo) => {
         views.push([route, 1440, { only: CHROME }]);
         views.push([route, 390, { only: CHROME }]);
       } else if (route === HOME_ROUTE) {
-        // Gains "The two of us" and the credit lines' person links.
-        const opts = {
-          drop: "section#people",
-          skipLinks: /#(seth|christine)$/,
-        };
-        views.push([route, 1440, opts]);
-        views.push([route, 390, opts]);
+        // Gains "The two of us" and the credit lines' person links; every
+        // plate state is compared, with only those two anchors set aside.
+        for (const width of WIDTHS)
+          for (let plate = 0; plate < RANGE_CATEGORIES.length; plate++)
+            views.push([
+              route,
+              width,
+              { drop: "section#people", credit: true, plate },
+            ]);
       } else {
         views.push([route, 1440, {}]);
       }
     }
     views.push(["/", 390, {}]);
     for (const [route, width, opts] of views) {
-      const label = `${route} at ${width}`;
+      const plate = opts?.plate === undefined ? "" : `, plate ${opts.plate}`;
+      const label = `${route} at ${width}${plate}`;
       const [was, now] = [
         await view(browser, served.url, route, width, opts),
         await view(browser, headURL, route, width, opts),
