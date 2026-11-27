@@ -20,7 +20,6 @@ import {
   expect,
   test,
   type Browser,
-  type BrowserContext,
   type Locator,
   type Page,
 } from "@playwright/test";
@@ -172,11 +171,16 @@ function childEnv(extra: Record<string, string | undefined> = {}) {
  * boards:regen in a child process. It runs asynchronously so this worker's
  * fixture server can answer the runtime fetch meanwhile.
  */
-const regen = (dir: string, env: Record<string, string>, args: string[] = []) =>
+const regen = (
+  dir: string,
+  env: Record<string, string>,
+  args: string[] = [],
+  script = path.join(ROOT, "scripts/boards-regen.ts")
+) =>
   new Promise<{ status: number | null; stderr: string }>((resolve, reject) => {
     const child = spawn(
       path.join(ROOT, "node_modules/.bin/tsx"),
-      [path.join(ROOT, "scripts/boards-regen.ts"), "--dir", dir, ...args],
+      [script, "--dir", dir, ...args],
       { cwd: ROOT, env: childEnv(env), stdio: ["ignore", "ignore", "pipe"] }
     );
     let stderr = "";
@@ -3093,7 +3097,8 @@ test.describe("real-board regeneration across host speeds", () => {
 
   test("real-board regeneration does not depend on host speed", async () => {
     chromiumOnly();
-    test.setTimeout(30 * 60_000);
+    // The opener case regenerates its board four times.
+    test.setTimeout(90 * 60_000);
 
     // AC1: one root-cause record per capture PRV-27 saw change, and every
     // case cited by a record that names the case's row.
@@ -3130,11 +3135,22 @@ test.describe("real-board regeneration across host speeds", () => {
       merged: readJson<string[]>(path.join(BOARDS, "merged.json")),
     };
     const old = tmp("fidelity-pre-prv29-");
+    const hosts = tmp("fidelity-hosts-");
+    const fast = path.join(hosts, "fast-host.cjs");
+    const slow = path.join(hosts, "slow-host.cjs");
+    writeFileSync(fast, FAST_HOST);
+    writeFileSync(slow, SLOW_HOST);
     const browser = await chromium.launch({ args: RASTER_ARGS });
     try {
       const archive = spawnSync(
         "git",
-        ["archive", "--format=tar", PRE_PRV29, "scripts/boards"],
+        [
+          "archive",
+          "--format=tar",
+          PRE_PRV29,
+          "scripts/boards",
+          "scripts/boards-regen.ts",
+        ],
         { cwd: ROOT, env: cleanEnv(), maxBuffer: 1 << 28 }
       );
       expect(archive.status).toBe(0);
@@ -3142,6 +3158,10 @@ test.describe("real-board regeneration across host speeds", () => {
         input: archive.stdout,
       });
       expect(untar.status).toBe(0);
+      symlinkSync(
+        path.join(ROOT, "node_modules"),
+        path.join(old, "node_modules")
+      );
       const base = createRequire(__filename)(
         path.join(old, "scripts/boards/capture.ts")
       ) as CaptureCode;
@@ -3181,7 +3201,6 @@ test.describe("real-board regeneration across host speeds", () => {
           click: Locator["click"];
         };
         const click = locator.click;
-        let unstall = () => {};
         try {
           if (c.kind === "steps" && condition === "normal") {
             // A host that is never behind: the deck has not moved when the
@@ -3198,15 +3217,6 @@ test.describe("real-board regeneration across host speeds", () => {
               await new Promise((r) => setTimeout(r, SLOW_CLICK_MS));
               return click.apply(this, args);
             };
-          if (c.kind === "shot" && condition === "reproduced") {
-            // A loaded host: the page keeps drawing frames, and the driver
-            // stalls after every read of the viewport and before the shot.
-            await ctx.addInitScript(() => {
-              const loop = () => requestAnimationFrame(loop);
-              loop();
-            });
-            unstall = await stallAfterViewportRead(ctx, page);
-          }
           await code.load(page, `${BOARD_ORIGIN}/${c.board}`, sections.clock);
           const capture = await code.captureState(
             page,
@@ -3216,53 +3226,104 @@ test.describe("real-board regeneration across host speeds", () => {
             "board",
             { hide: plan.hide }
           );
-          if (c.kind === "steps")
-            return JSON.stringify(
-              capture.motion.filter((m) => m.row === c.row)
-            );
-          if (condition === "normal")
-            // A fast host: a frame is drawn the moment the capture ends.
-            await page.screenshot({ animations: "allow", caret: "hide" });
-          else await page.waitForTimeout(SLOW_SHOT_MS);
-          return sha256(
-            await code.shoot(page, capture.rows[c.row]!.box, capture.frame)
-          );
+          return JSON.stringify(capture.motion.filter((m) => m.row === c.row));
         } finally {
           locator.click = click;
-          unstall();
           await ctx.close();
         }
       };
 
+      /** A shot case's two captures in a spec: each one's file and digest. */
+      const filedIn = (spec: SpecFile, c: ShotCase) =>
+        JSON.stringify(
+          [c.key, c.twin].map((key) => {
+            const row = spec.boards[c.board].captures[key].rows[c.row];
+            return { shot: row?.shot, shotSha: row?.shotSha };
+          })
+        );
+
       /**
-       * What one case records under one condition, at one revision. A shot
-       * case shoots both its captures: their shots and how many reference
-       * files regeneration would file them under.
+       * What regeneration files a shot case's two captures under, at one
+       * revision, under one condition: its board regenerated on its own by
+       * that revision's boards:regen, each capture's reference file and WebP
+       * digest read from the spec.json it writes.
        */
-      const observe = async (
-        code: CaptureCode,
-        c: HostSpeedCase,
+      const filed = async (
+        script: string,
+        c: ShotCase,
         condition: "normal" | "reproduced"
       ) => {
-        if (c.kind === "steps") return observeKey(code, c, c.key, condition);
-        const shots: string[] = [];
-        for (const key of [c.key, c.twin])
-          shots.push(await observeKey(code, c, key, condition));
-        return JSON.stringify({ shots, files: new Set(shots).size });
+        const work = tmp("fidelity-host-speed-shot-");
+        try {
+          cpSync(BOARDS, work, {
+            recursive: true,
+            filter: (f) =>
+              !["ref", "spec.json"].includes(path.relative(BOARDS, f)),
+          });
+          const run = await regen(
+            work,
+            {
+              BOARDS_CACHE: path.join(ROOT, ".cache/boards"),
+              SLOW_HOST_ROOT: ROOT,
+              ...(condition === "normal"
+                ? { NODE_OPTIONS: `--require ${fast}` }
+                : { NODE_OPTIONS: `--require ${slow}` }),
+            },
+            ["--board", c.board],
+            script
+          );
+          expect(run.status, `${c.board}, ${condition}: ${run.stderr}`).toBe(0);
+          return filedIn(readSpec(path.join(work, "spec.json")), c);
+        } finally {
+          rmSync(work, { recursive: true, force: true });
+        }
       };
 
       for (const c of HOST_SPEED_CASES)
         await test.step(c.id, async () => {
-          const baseNormal = await observe(base, c, "normal");
-          const baseReproduced = await observe(base, c, "reproduced");
-          const headNormal = await observe(head, c, "normal");
-          const headReproduced = await observe(head, c, "reproduced");
+          if (c.kind === "steps") {
+            const baseNormal = await observeKey(base, c, c.key, "normal");
+            const baseReproduced = await observeKey(
+              base,
+              c,
+              c.key,
+              "reproduced"
+            );
+            const headNormal = await observeKey(head, c, c.key, "normal");
+            const headReproduced = await observeKey(
+              head,
+              c,
+              c.key,
+              "reproduced"
+            );
+            expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
+            expect(headReproduced, `${c.id} at the head`).toBe(headNormal);
+            return;
+          }
+          const committed = filedIn(
+            readSpec(path.join(BOARDS, "spec.json")),
+            c
+          );
+          const shared = (JSON.parse(committed) as { shot: string }[]).map(
+            (r) => r.shot
+          );
+          expect(new Set(shared).size, `${c.id}: one reference file`).toBe(1);
+          const oldScript = path.join(old, "scripts/boards-regen.ts");
+          const headScript = path.join(ROOT, "scripts/boards-regen.ts");
+          const baseNormal = await filed(oldScript, c, "normal");
+          const baseReproduced = await filed(oldScript, c, "reproduced");
+          const headNormal = await filed(headScript, c, "normal");
+          const headReproduced = await filed(headScript, c, "reproduced");
           expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
-          expect(headReproduced, `${c.id} at the head`).toBe(headNormal);
+          expect(headNormal, `${c.id} at the head, normal`).toBe(committed);
+          expect(headReproduced, `${c.id} at the head, reproduced`).toBe(
+            committed
+          );
         });
     } finally {
       await browser.close();
       rmSync(old, { recursive: true, force: true });
+      rmSync(hosts, { recursive: true, force: true });
     }
   });
 
@@ -3446,8 +3507,9 @@ type CaptureCode = {
  * gallery's two-click state records its fades the way the holly deck
  * records its slides, so the holly fix changes it too: it has a case of its
  * own. A "steps" case compares the row's recorded motion. A "shot" case
- * compares the row's shot in two captures that share one reference file
- * when both are drawn alike, and how many files they are filed under.
+ * regenerates the board and compares the reference file and WebP digest
+ * regeneration records for the row in two captures that share one file
+ * when both are drawn alike.
  */
 const HOST_SPEED_CASES = [
   {
@@ -3477,57 +3539,13 @@ const HOST_SPEED_CASES = [
   },
 ] as const;
 type HostSpeedCase = (typeof HOST_SPEED_CASES)[number];
+type ShotCase = Extract<HostSpeedCase, { kind: "shot" }>;
 
 /** Longer than the holly deck's 220 ms slide and 300 ms tuck, and a
  * gallery's 200 ms fade. */
 const SLOW_CLICK_MS = 600;
 /** Long enough for the page's own late rendering to land first. */
 const SLOW_SHOT_MS = 800;
-
-type ShotProto = { screenshot: Page["screenshot"] };
-type SendProto = {
-  send(method: string, params?: Record<string, unknown>): Promise<unknown>;
-};
-
-/**
- * Stalls the driver for SLOW_SHOT_MS between a read of the viewport coming
- * back and the page's next request for a full-page shot, through Playwright
- * or through CDP, while the page draws on. Returns the undo.
- */
-async function stallAfterViewportRead(ctx: BrowserContext, page: Page) {
-  const shotProto = Object.getPrototypeOf(page) as ShotProto;
-  const session = await ctx.newCDPSession(page);
-  const sendProto = Object.getPrototypeOf(session) as SendProto;
-  await session.detach();
-  const screenshot = shotProto.screenshot;
-  const send = sendProto.send;
-  const stall = () => new Promise((r) => setTimeout(r, SLOW_SHOT_MS));
-  let read = false;
-  shotProto.screenshot = async function (this: Page, opts) {
-    if (opts?.fullPage && read) {
-      read = false;
-      await stall();
-    }
-    const shot = await screenshot.call(this, opts);
-    if (!opts?.fullPage) read = true;
-    return shot;
-  };
-  sendProto.send = async function (this: SendProto, method, params) {
-    const shot = method === "Page.captureScreenshot";
-    const beyond = shot && params?.captureBeyondViewport === true;
-    if (beyond && read) {
-      read = false;
-      await stall();
-    }
-    const result = await send.call(this, method, params);
-    if (shot && !beyond) read = true;
-    return result;
-  };
-  return () => {
-    shotProto.screenshot = screenshot;
-    sendProto.send = send;
-  };
-}
 
 /**
  * The slow host for boards:regen, preloaded into the child with
@@ -3620,6 +3638,47 @@ wrap(pw.chromium, "launch", (launch) => async function (...a) {
       wrap(page.locator("html"), "click", (click) => async function (...d) {
         await sleep(${SLOW_CLICK_MS});
         return click.apply(this, d);
+      });
+      return page;
+    });
+    return ctx;
+  });
+  return browser;
+});
+`;
+
+/**
+ * A fast host for boards:regen, preloaded the same way: a frame of the
+ * viewport is read the moment a capture's in-page work has run, and the
+ * first full-page shot follows straight after it.
+ */
+const FAST_HOST = `"use strict";
+const { createRequire } = require("node:module");
+const pw = createRequire(process.env.SLOW_HOST_ROOT + "/package.json")("@playwright/test");
+const captured = new WeakSet();
+const wrap = (obj, name, make) => {
+  const proto = Object.getPrototypeOf(obj);
+  const mark = "__fastHost_" + name;
+  if (proto[mark]) return;
+  proto[mark] = true;
+  proto[name] = make(proto[name]);
+};
+wrap(pw.chromium, "launch", (launch) => async function (...a) {
+  const browser = await launch.apply(this, a);
+  wrap(browser, "newContext", (newContext) => async function (...b) {
+    const ctx = await newContext.apply(this, b);
+    wrap(ctx, "newPage", (newPage) => async function (...c) {
+      const page = await newPage.apply(this, c);
+      wrap(page, "evaluate", (evaluate) => function (fn, ...d) {
+        if (String(fn).includes("__fidelity")) captured.add(this);
+        return evaluate.call(this, fn, ...d);
+      });
+      wrap(page, "screenshot", (screenshot) => async function (opts) {
+        if (opts && opts.fullPage === true && captured.has(this)) {
+          captured.delete(this);
+          await screenshot.call(this, { animations: "allow", caret: "hide" });
+        }
+        return screenshot.call(this, opts);
       });
       return page;
     });
