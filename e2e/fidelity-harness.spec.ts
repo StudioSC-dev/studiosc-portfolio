@@ -3440,13 +3440,18 @@ test.describe("real-board regeneration across host speeds", () => {
         ...capture,
         motion: capture.motion.filter((m) => !recorded(m.row, key)),
       });
-    const scratch = tmp("fidelity-prv29-spec-");
+    // Unpacking drops what it does not know (an unknown field, an unused
+    // table entry): each side must pack back to its own bytes, so nothing
+    // the comparison below cannot see is in either file.
     const specAt = (sha: string) => {
-      const file = path.join(scratch, `${sha}.json`);
-      writeFileSync(file, git(["show", `${sha}:docs/boards/spec.json`]));
-      return readSpec(file);
+      const text = git(["show", `${sha}:docs/boards/spec.json`]);
+      const spec = unpackSpec(text);
+      expect(packSpec(spec), `${sha}: spec.json packs back to its bytes`).toBe(
+        text
+      );
+      return spec;
     };
-    try {
+    {
       const was = specAt(base);
       const now = specAt(head);
       const { boards: wasBoards, ...wasTop } = was;
@@ -3468,8 +3473,6 @@ test.describe("real-board regeneration across host speeds", () => {
       expect(stray, "spec.json changes outside the recorded captures").toEqual(
         []
       );
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
     }
   });
 });
