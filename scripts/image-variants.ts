@@ -10,8 +10,20 @@
  * photo whose original has not arrived uses its stand-in, the copy the boards
  * draw (docs/boards/img), through the same pipeline; rerunning with the
  * original replaces it in place.
+ *
+ * A run never downgrades: a photo already generated from its original keeps
+ * those variants and its manifest entry when this run has no new original
+ * for it, and a named `<dir>` that does not exist stops the run. Manifest
+ * entries for photos outside SITE_PHOTOS (later tickets') are kept as they
+ * are.
  */
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { writeVariants, type Variant } from "./photos/core";
 
@@ -48,20 +60,48 @@ export interface Manifest {
 const EXTENSIONS = /\.(jpe?g|png|webp|heic)$/i;
 
 function originalOf(dir: string | undefined, name: string): string | null {
-  if (!dir || !existsSync(dir)) return null;
+  if (!dir) return null;
   const hit = readdirSync(dir).find(
     (f) => EXTENSIONS.test(f) && path.parse(f).name.toLowerCase() === name
   );
   return hit ? path.join(dir, hit) : null;
 }
 
+/** The manifest as last written under `root`, or none yet. */
+function readManifest(root: string): Manifest | null {
+  const file = path.join(root, MANIFEST);
+  return existsSync(file)
+    ? (JSON.parse(readFileSync(file, "utf8")) as Manifest)
+    : null;
+}
+
 export async function buildVariants(
   root: string,
   originals?: string
 ): Promise<Manifest> {
-  const images: Record<string, ManifestEntry> = {};
+  if (
+    originals !== undefined &&
+    !statSync(originals, { throwIfNoEntry: false })?.isDirectory()
+  )
+    throw new Error(`--originals ${originals} is not a directory`);
+  const before = readManifest(root)?.images ?? {};
+  const images: Record<string, ManifestEntry> = { ...before };
   for (const photo of SITE_PHOTOS) {
+    const key = `${IMG_URL}/${photo.name}`;
     const original = originalOf(originals, photo.name);
+    const kept = before[key];
+    if (!original && kept?.source === "original") {
+      // Generated from the original before: keep it, or stop, never fall
+      // back to the stand-in.
+      const gone = kept.variants.filter(
+        (v) => !existsSync(path.join(root, "public", v.src))
+      );
+      if (gone.length)
+        throw new Error(
+          `${key} was generated from its original, but ${gone.map((v) => v.src).join(", ")} are missing; rerun with --originals holding ${photo.name}`
+        );
+      continue;
+    }
     const input = original ?? path.join(root, photo.standIn);
     const variants = await writeVariants(
       input,
@@ -69,7 +109,7 @@ export async function buildVariants(
       path.join(root, PUBLIC_IMG),
       IMG_URL
     );
-    images[`${IMG_URL}/${photo.name}`] = {
+    images[key] = {
       source: original ? "original" : "stand-in",
       variants,
     };
