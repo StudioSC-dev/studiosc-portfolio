@@ -5,22 +5,34 @@
  *
  *   npx tsx scripts/check-cv.ts
  */
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 import path from "node:path";
 import { PEOPLE, type Person } from "../content/people";
 
-/** One line per ready CV whose file is missing under `root`/public. */
+/**
+ * What is wrong with one ready CV under `root`/public, or null: its path must
+ * resolve inside public/ and name a regular file, not a directory.
+ */
+function cvProblem(person: Person, root: string): string | null {
+  const publicDir = path.resolve(root, "public");
+  const file = path.resolve(publicDir, ...person.cv.path.split("/"));
+  const where = `public${person.cv.path}`;
+  if (!file.startsWith(publicDir + path.sep))
+    return `${person.name}'s CV path ${person.cv.path} is outside public/`;
+  const stat = statSync(file, { throwIfNoEntry: false });
+  if (!stat)
+    return `${person.name}'s CV is marked ready, but ${where} is missing`;
+  if (!stat.isFile())
+    return `${person.name}'s CV is marked ready, but ${where} is not a file`;
+  return null;
+}
+
+/** One line per ready CV whose file is missing, or is not a file, under `root`/public. */
 export function missingCvs(people: readonly Person[], root: string): string[] {
   return people
     .filter((person) => person.cv.ready)
-    .filter(
-      (person) =>
-        !existsSync(path.join(root, "public", ...person.cv.path.split("/")))
-    )
-    .map(
-      (person) =>
-        `${person.name}'s CV is marked ready, but public${person.cv.path} is missing`
-    );
+    .map((person) => cvProblem(person, root))
+    .filter((problem): problem is string => problem !== null);
 }
 
 if (require.main === module) {
