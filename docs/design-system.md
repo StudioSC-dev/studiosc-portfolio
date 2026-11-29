@@ -239,9 +239,13 @@ pairings hold in both themes because the palettes do not change.
   set text 5 to 12px wider than the boards in Linux Chromium; with it the
   widths match. That is one file of 35,540 bytes, and the same pins and
   environment rebuild it byte for byte; D16 records its SHA-256. A cut is a
-  Modified Version under the OFL, which reserves the name "Plex", so every
-  name-table string is renamed "SSC Fragment Sans", except the copyright and
-  the licence URL; the licence sits beside it.
+  Modified Version under the OFL, which reserves the name "Plex", so wherever
+  a name-table string has the family name the recipe writes "SSC Fragment
+  Sans" for "IBM Plex Sans" and "SSCFragmentSans" for "IBMPlexSans", and
+  leaves the rest of the string (a style such as "Regular", an axis such as
+  "Weight") as it is. No string keeps "Plex", and the copyright (ID 0) and the
+  licence URL (ID 14) stay as the Latin file has them; the licence sits beside
+  the font.
 - The boards draw inline code in a system monospace stack
   (`pages-post-work-desktop`: `font-family: ui-monospace, SFMono-Regular, Menlo,
 Consolas, monospace`). The site sets JetBrains Mono there instead, as §2 of the
