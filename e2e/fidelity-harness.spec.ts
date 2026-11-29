@@ -108,6 +108,7 @@ import {
   cleanEnv,
   existsAt,
   git,
+  gitBuffer,
   prRange,
   treeFiles,
   type PrRange,
@@ -2658,6 +2659,44 @@ test.describe("fidelity harness", () => {
           },
           "other bytes under the built family"
         );
+        // PRV-32: the PR base's cut, served under the cut's own URL, is not
+        // the file D16 signs. The failure names its digest against D16's.
+        const baseCut = prv32BaseCut();
+        const d16 = new RegExp(`^${PLEX_BUILT} sha256:([0-9a-f]{64})$`).exec(
+          row.built
+        )?.[1];
+        expect(d16, "D16 signs the committed cut").toBe(
+          sha256(readFileSync(path.join(ROOT, PLEX_CUT)))
+        );
+        expect(sha256(baseCut.bytes), "the PR base's cut differs").not.toBe(
+          d16
+        );
+        const baseProxy = await withFiles(server.url, {
+          [CUT_URL]: baseCut.bytes,
+        });
+        try {
+          expectFailure(
+            (
+              await plexRun(
+                browser,
+                server,
+                baseProxy.url,
+                dir,
+                inCut(rows),
+                rows,
+                [row]
+              )
+            ).failures,
+            {
+              property: `font ${PLEX} 400 600`,
+              expected: `loaded from the signed file alone, sha256 ${d16}`,
+              actual: `${path.basename(CUT_URL)} with sha256 ${sha256(baseCut.bytes)}`,
+            },
+            `the PR base's cut (${baseCut.commit}) under the cut's URL`
+          );
+        } finally {
+          await baseProxy.close();
+        }
         expectFailure(
           (
             await run(
@@ -3615,10 +3654,82 @@ test.describe("fidelity harness", () => {
   test("font rows are exact and signed", () => {
     chromiumOnly();
     // The register as PRV-31 leaves it: later tickets may sign rows of their
-    // own and change D16 (PRV-32), so this runs on PRV-31's PR alone.
+    // own and change D16 (PRV-32), so this runs on PRV-31's PR, and on
+    // PRV-32's for the one cell it changes.
     const range = prRange();
-    test.skip(!range || existsAt(range.base, PRV31_TICKET), PRV31_ONLY);
+    const prv32 =
+      !!range &&
+      existsAt(range.base, PRV31_TICKET) &&
+      !existsAt(range.base, PRV32_TICKET);
+    test.skip(
+      !range || (existsAt(range.base, PRV31_TICKET) && !prv32),
+      `${PRV31_ONLY}, or PRV-32's`
+    );
     const register = loadBoards(BOARDS).deviations;
+    if (prv32) {
+      // PRV-32: D16 binds the rebuilt cut alone. The register at the head is
+      // the register at the event's PR base, character for character, with
+      // only D16's Built digest changed from the base cut's to the head's.
+      const baseText = git([
+        "show",
+        `${range!.base}:docs/boards/deviations.md`,
+      ]);
+      const headText = git([
+        "show",
+        `${range!.head}:docs/boards/deviations.md`,
+      ]);
+      const baseCut = gitBuffer(["show", `${range!.base}:${PLEX_CUT}`]);
+      const headCut = gitBuffer(["show", `${range!.head}:${PLEX_CUT}`]);
+      expect(
+        sha256(headCut),
+        "the head's cut differs from the base's"
+      ).not.toBe(sha256(baseCut));
+      const authorised = d16Rebuilt(baseText, sha256(baseCut), sha256(headCut));
+      expect(headText, "the register: only D16's Built digest changes").toBe(
+        authorised
+      );
+      const head16 = parseDeviations(headText).find((d) => d.id === "D16");
+      expect(head16?.built).toBe(`${PLEX_BUILT} sha256:${sha256(headCut)}`);
+      expect(isAccepted(head16!)).toBe(true);
+      // Controls: any other change to the register's text fails, even one
+      // the parser reads as the same (an expiry of "-" written "none"), and
+      // a base whose digest is not only in D16's Built cell has no
+      // authorised edit.
+      const row = (text: string, id: string) =>
+        text
+          .split("\n")
+          .find((l) => new RegExp(`^\\|\\s*${id}\\s*\\|`).test(l))!;
+      const d1 = row(authorised, "D1");
+      expect(d1, "D1 never expires").toMatch(/\| - \|$/);
+      const relabelled = authorised.replace(
+        d1,
+        d1.replace(/\| - \|$/, "| none |")
+      );
+      expect(parseDeviations(relabelled)).toEqual(parseDeviations(authorised));
+      expect(relabelled).not.toBe(authorised);
+      const d16Row = row(baseText, "D16");
+      expect(() =>
+        d16Rebuilt(
+          baseText.replace(
+            d16Row,
+            d16Row.replace(
+              /(\| )([^|`]+\(owner ruling)/,
+              `$1${sha256(baseCut)} $2`
+            )
+          ),
+          sha256(baseCut),
+          sha256(headCut)
+        )
+      ).toThrow(/once/);
+      expect(() =>
+        d16Rebuilt(
+          baseText.replace(`${PLEX_BUILT} sha256:`, "otherFont sha256:"),
+          sha256(baseCut),
+          sha256(headCut)
+        )
+      ).toThrow(/Built cell/);
+      return;
+    }
     const fonts = register.filter((d) => d.property === "font");
     expect(fonts.map((d) => d.id)).toEqual(["D16"]);
     expect(fonts[0]).toEqual({
@@ -5155,6 +5266,8 @@ type CheckOptionsBoards = Parameters<typeof checkSite>[0]["boards"];
 
 /** PRV-31's ticket. */
 const PRV31_TICKET = "docs/tickets/PRV-31.md";
+/** PRV-32's ticket: it rebuilt the cut, so D16's built hash changed. */
+const PRV32_TICKET = "docs/tickets/PRV-32.md";
 /** The site's IBM Plex Sans cut (lib/fonts.ts), and the family the build serves it under. */
 const PLEX_CUT = "app/fonts/ibm-plex-sans/ibm-plex-sans-latin-peso.woff2";
 const PLEX_BUILT = "ibmPlexSans";
@@ -5165,6 +5278,59 @@ const PLEX = "ibm plex sans";
 const FIXTURE_SITE = path.join(ROOT, "e2e/fixtures/fidelity/site");
 /** Where the proxy in front of the fixture site serves the cut. */
 const CUT_URL = "/cut/ibm-plex-sans-latin-peso.woff2";
+
+/**
+ * The register PRV-32 authorises from `text`, the PR base's: `text` with D16's
+ * Built digest, `from`, written `to`, and nothing else changed. `from` must
+ * occur once in the text, as D16's whole Built cell.
+ */
+function d16Rebuilt(text: string, from: string, to: string): string {
+  if (text.split(from).length !== 2) {
+    throw new Error(`the base cut's digest is not in the register once`);
+  }
+  const d16 = parseDeviations(text).find((d) => d.id === "D16");
+  if (d16?.built !== `${PLEX_BUILT} sha256:${from}`) {
+    throw new Error(`D16's Built cell does not name the base cut`);
+  }
+  return text.replace(from, to);
+}
+
+/**
+ * The cut from before PRV-32: on PRV-32's own PR the event's base; on any
+ * later build the parent of the commit that added PRV-32's ticket, the base
+ * PRV-32 was judged against. Its D16 there names its bytes.
+ */
+function prv32BaseCut(): { commit: string; bytes: Buffer } {
+  const range = prRange();
+  let commit: string;
+  if (range && !existsAt(range.base, PRV32_TICKET)) {
+    commit = range.base;
+  } else {
+    const head = range?.head ?? git(["rev-parse", "HEAD"]).trim();
+    const added = git([
+      "log",
+      "--diff-filter=A",
+      "--format=%H",
+      head,
+      "--",
+      PRV32_TICKET,
+    ])
+      .split("\n")
+      .filter(Boolean)
+      .at(-1);
+    if (!added)
+      throw new Error(`no commit before ${head} adds ${PRV32_TICKET}`);
+    commit = git(["rev-parse", "--verify", `${added}^1`]).trim();
+  }
+  const bytes = gitBuffer(["show", `${commit}:${PLEX_CUT}`]);
+  const d16 = parseDeviations(
+    git(["show", `${commit}:docs/boards/deviations.md`])
+  ).find((d) => d.id === "D16");
+  expect(d16?.built, `${commit}: D16 names its cut`).toBe(
+    `${PLEX_BUILT} sha256:${sha256(bytes)}`
+  );
+  return { commit, bytes };
+}
 
 /** A face under the built family, as next/font/local declares the cut. */
 const plexFace = (url: string, weight = "400 600", before = "") =>
