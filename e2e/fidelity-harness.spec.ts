@@ -21,6 +21,7 @@ import {
   expect,
   test,
   type Browser,
+  type Locator,
   type Page,
 } from "@playwright/test";
 import { checkSite, pairName, type Only } from "../scripts/boards/check";
@@ -171,11 +172,16 @@ function childEnv(extra: Record<string, string | undefined> = {}) {
  * boards:regen in a child process. It runs asynchronously so this worker's
  * fixture server can answer the runtime fetch meanwhile.
  */
-const regen = (dir: string, env: Record<string, string>, args: string[] = []) =>
+const regen = (
+  dir: string,
+  env: Record<string, string>,
+  args: string[] = [],
+  script = path.join(ROOT, "scripts/boards-regen.ts")
+) =>
   new Promise<{ status: number | null; stderr: string }>((resolve, reject) => {
     const child = spawn(
       path.join(ROOT, "node_modules/.bin/tsx"),
-      [path.join(ROOT, "scripts/boards-regen.ts"), "--dir", dir, ...args],
+      [script, "--dir", dir, ...args],
       { cwd: ROOT, env: childEnv(env), stdio: ["ignore", "ignore", "pipe"] }
     );
     let stderr = "";
@@ -1808,6 +1814,74 @@ test.describe("fidelity harness", () => {
             expect(here.map(describeFailure), label).toEqual([]);
           else expectFailure(here, { ...w, ...c }, label);
         }
+      }
+
+      // PRV-29: a holly-style deck whose transition really changes direction
+      // still regenerates to a different spec.json. Each photo slides in on
+      // a CSS transition from its resting offset; the second click of the
+      // two-click state comes back to the first photo, as "Next photo of
+      // Holly" does on the real boards. Only the offset's direction differs.
+      const deck = tmp("fidelity-deck-");
+      try {
+        const cache = path.join(deck, "cache");
+        const env = { BOARDS_CACHE: cache, BOARDS_RUNTIME_BASE: server.url };
+        const board = "fx-desktop.dc.html";
+        const regenDeck = async (offset: string) => {
+          const work = path.join(deck, offset.replace(/\W+/g, "_"));
+          cpSync(CANVAS, work, {
+            recursive: true,
+            filter: (f) => path.relative(CANVAS, f) !== "ref",
+          });
+          const file = path.join(work, board);
+          const html = readFileSync(file, "utf8");
+          const slid = html.replace(
+            "</style>",
+            `.frame.holly img { transform: ${offset}; transition: transform 220ms ease; }\n.frame.holly img.on { transform: none; }\n</style>`
+          );
+          expect(slid, "the deck edit applied").not.toBe(html);
+          writeFileSync(file, slid);
+          const manifest = readJson<Manifest>(path.join(work, "manifest.json"));
+          manifest.boards[board].sha256 = sha256(readFileSync(file));
+          writeFileSync(
+            path.join(work, "manifest.json"),
+            `${JSON.stringify(manifest, null, 2)}\n`
+          );
+          const sections = readJson<Sections>(path.join(work, "sections.json"));
+          const next = { role: "button", name: "Next photo of Holly" };
+          sections.states["holly-3"] = {
+            steps: [{ click: next }, { click: next }],
+            from: "holly-2",
+          };
+          for (const row of sections.rows)
+            if (row.id === "fx/holly") row.states = [...row.states, "holly-3"];
+          writeFileSync(
+            path.join(work, "sections.json"),
+            `${JSON.stringify(sections, null, 2)}\n`
+          );
+          const run = await regen(work, env, ["--board", board]);
+          expect(run.status, run.stderr).toBe(0);
+          const spec = readSpec(path.join(work, "spec.json"));
+          return {
+            json: JSON.stringify(spec.boards[board]),
+            slides: spec.boards[board].captures["light/holly-3"].motion
+              .filter((m) => m.name === "transition:transform")
+              .map((m) => `${m.key} ${m.direction}`),
+          };
+        };
+        const right = await regenDeck("translate(12px, -4px)");
+        const left = await regenDeck("translate(-12px, 4px)");
+        expect(right.slides).toEqual([
+          "image:0 enter x+y-",
+          "image:0 exit x+y-",
+          "row enter x+y-",
+          "row exit x+y-",
+        ]);
+        expect(left.slides).toEqual(
+          right.slides.map((m) => m.replace("x+y-", "x-y+"))
+        );
+        expect(left.json).not.toBe(right.json);
+      } finally {
+        rmSync(deck, { recursive: true, force: true });
       }
     });
 
@@ -3628,6 +3702,557 @@ test.describe("fidelity harness", () => {
     }
   });
 });
+
+/**
+ * PRV-29: regenerating the real boards gives the same output however fast
+ * the host is. These need the pinned canvas runtime in .cache/boards/, which
+ * CI does not have; the root-cause record and the scope check run anywhere.
+ */
+test.describe("real-board regeneration across host speeds", () => {
+  /** The pinned runtime, or null when .cache/boards/ lacks it. */
+  const pinnedRuntime = (): Buffer | null => {
+    const file = path.join(ROOT, ".cache/boards/support.js");
+    if (!existsSync(file)) return null;
+    const bytes = readFileSync(file);
+    const pin = readJson<Manifest>(path.join(BOARDS, "manifest.json")).runtime
+      .sha256;
+    return sha256(bytes) === pin ? bytes : null;
+  };
+  const NO_RUNTIME = "the pinned canvas runtime is not in .cache/boards/";
+
+  test("real-board regeneration does not depend on host speed", async () => {
+    chromiumOnly();
+    // The opener case regenerates its board four times.
+    test.setTimeout(90 * 60_000);
+
+    // AC1: one root-cause record per capture PRV-27 saw change, and every
+    // case cited by a record that names the case's row.
+    const doc = readFileSync(path.join(ROOT, TICKET_29), "utf8");
+    const at = doc.indexOf("\n## Root cause\n");
+    expect(at, "a Root cause section").toBeGreaterThan(0);
+    const records = doc
+      .slice(at)
+      .split(/\n## (?!Root cause)/)[0]
+      .split("\n### ")
+      .slice(1);
+    for (const row of ["home/holly", "home/opener"])
+      expect(
+        records.some((r) => r.startsWith(`\`${row}\``)),
+        `a root-cause record for ${row}`
+      ).toBe(true);
+    for (const c of HOST_SPEED_CASES) {
+      const record = records.find((r) => r.includes(`\`${c.id}\``));
+      expect(record, `a root-cause record cites ${c.id}`).toBeDefined();
+      expect(record, `${c.id}'s record names ${c.row}`).toContain(
+        `\`${c.row}\``
+      );
+    }
+
+    // AC2: the same two conditions, at the base and at the head.
+    const runtime = pinnedRuntime();
+    test.skip(!runtime, NO_RUNTIME);
+    const manifest = readJson<Manifest>(path.join(BOARDS, "manifest.json"));
+    const sections = readJson<Sections>(path.join(BOARDS, "sections.json"));
+    const register = {
+      deviations: parseDeviations(
+        readFileSync(path.join(BOARDS, "deviations.md"), "utf8")
+      ),
+      merged: readJson<string[]>(path.join(BOARDS, "merged.json")),
+    };
+    const old = tmp("fidelity-pre-prv29-");
+    const hosts = tmp("fidelity-hosts-");
+    const slow = path.join(hosts, "slow-host.cjs");
+    writeFileSync(slow, SLOW_HOST);
+    const browser = await chromium.launch({ args: RASTER_ARGS });
+    try {
+      const archive = spawnSync(
+        "git",
+        [
+          "archive",
+          "--format=tar",
+          PRE_PRV29,
+          "scripts/boards",
+          "scripts/boards-regen.ts",
+        ],
+        { cwd: ROOT, env: cleanEnv(), maxBuffer: 1 << 28 }
+      );
+      expect(archive.status).toBe(0);
+      const untar = spawnSync("tar", ["-x", "-C", old], {
+        input: archive.stdout,
+      });
+      expect(untar.status).toBe(0);
+      symlinkSync(
+        path.join(ROOT, "node_modules"),
+        path.join(old, "node_modules")
+      );
+      const base = createRequire(__filename)(
+        path.join(old, "scripts/boards/capture.ts")
+      ) as CaptureCode;
+      const head: CaptureCode = {
+        boardContext,
+        load,
+        captureState,
+        rowQueries,
+        shoot,
+      };
+
+      /** What one capture of a case records under one condition. */
+      const observeKey = async (
+        code: CaptureCode,
+        c: HostSpeedCase,
+        key: string,
+        condition: "normal" | "reproduced"
+      ) => {
+        const width = manifest.boards[c.board].width;
+        const bt = boardThemes(sections, c.board, width).find(
+          (t) => t.theme === c.theme
+        )!;
+        const plan = plannedCaptures(sections, bt, register).find(
+          (p) => p.key === key
+        )!;
+        const row = sections.rows.find((r) => r.id === c.row)!;
+        const ctx = await code.boardContext(
+          browser,
+          sections,
+          BOARDS,
+          manifest,
+          runtime!,
+          { width, reducedMotion: false }
+        );
+        const page = await ctx.newPage();
+        const locator = Object.getPrototypeOf(page.locator("html")) as {
+          click: Locator["click"];
+        };
+        const click = locator.click;
+        try {
+          if (c.kind === "steps" && condition === "normal") {
+            // A host that is never behind: the deck has not moved when the
+            // next click lands.
+            const cdp = await ctx.newCDPSession(page);
+            await cdp.send("Animation.enable");
+            await cdp.send("Animation.setPlaybackRate", {
+              playbackRate: 0.01,
+            });
+          }
+          if (c.kind === "steps" && condition === "reproduced")
+            // A slow driver: each click lands after the last slide ended.
+            locator.click = async function (this: Locator, ...args) {
+              await new Promise((r) => setTimeout(r, SLOW_CLICK_MS));
+              return click.apply(this, args);
+            };
+          await code.load(page, `${BOARD_ORIGIN}/${c.board}`, sections.clock);
+          const capture = await code.captureState(
+            page,
+            sections,
+            code.rowQueries([row], sections.rows, "board"),
+            { state: plan.state, theme: bt.theme, toggle: bt.toggle },
+            "board",
+            { hide: plan.hide }
+          );
+          return JSON.stringify(capture.motion.filter((m) => m.row === c.row));
+        } finally {
+          locator.click = click;
+          await ctx.close();
+        }
+      };
+
+      /** A shot case's two captures in a spec: each one's file and digest. */
+      const filedIn = (spec: SpecFile, c: ShotCase) =>
+        JSON.stringify(
+          [c.key, c.twin].map((key) => {
+            const row = spec.boards[c.board].captures[key].rows[c.row];
+            return { shot: row?.shot, shotSha: row?.shotSha };
+          })
+        );
+
+      /**
+       * What regeneration files a shot case's two captures under, at one
+       * revision, under one condition: its board regenerated on its own by
+       * that revision's boards:regen, each capture's reference file and WebP
+       * digest read from the spec.json it writes. Normal is a plain run;
+       * reproduced preloads SLOW_HOST.
+       */
+      const filed = async (
+        script: string,
+        c: ShotCase,
+        condition: "normal" | "reproduced"
+      ) => {
+        const work = tmp("fidelity-host-speed-shot-");
+        try {
+          cpSync(BOARDS, work, {
+            recursive: true,
+            filter: (f) =>
+              !["ref", "spec.json"].includes(path.relative(BOARDS, f)),
+          });
+          const run = await regen(
+            work,
+            {
+              BOARDS_CACHE: path.join(ROOT, ".cache/boards"),
+              ...(condition === "reproduced"
+                ? { NODE_OPTIONS: `--require ${slow}`, SLOW_HOST_ROOT: ROOT }
+                : {}),
+            },
+            ["--board", c.board],
+            script
+          );
+          expect(run.status, `${c.board}, ${condition}: ${run.stderr}`).toBe(0);
+          return filedIn(readSpec(path.join(work, "spec.json")), c);
+        } finally {
+          rmSync(work, { recursive: true, force: true });
+        }
+      };
+
+      for (const c of HOST_SPEED_CASES)
+        await test.step(c.id, async () => {
+          if (c.kind === "steps") {
+            const baseNormal = await observeKey(base, c, c.key, "normal");
+            const baseReproduced = await observeKey(
+              base,
+              c,
+              c.key,
+              "reproduced"
+            );
+            const headNormal = await observeKey(head, c, c.key, "normal");
+            const headReproduced = await observeKey(
+              head,
+              c,
+              c.key,
+              "reproduced"
+            );
+            expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
+            expect(headReproduced, `${c.id} at the head`).toBe(headNormal);
+            return;
+          }
+          const committed = filedIn(
+            readSpec(path.join(BOARDS, "spec.json")),
+            c
+          );
+          const shared = (JSON.parse(committed) as { shot: string }[]).map(
+            (r) => r.shot
+          );
+          expect(new Set(shared).size, `${c.id}: one reference file`).toBe(1);
+          const oldScript = path.join(old, "scripts/boards-regen.ts");
+          const headScript = path.join(ROOT, "scripts/boards-regen.ts");
+          const baseNormal = await filed(oldScript, c, "normal");
+          const baseReproduced = await filed(oldScript, c, "reproduced");
+          const headNormal = await filed(headScript, c, "normal");
+          const headReproduced = await filed(headScript, c, "reproduced");
+          expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
+          expect(headNormal, `${c.id} at the head, normal`).toBe(committed);
+          expect(headReproduced, `${c.id} at the head, reproduced`).toBe(
+            committed
+          );
+        });
+    } finally {
+      await browser.close();
+      rmSync(old, { recursive: true, force: true });
+      rmSync(hosts, { recursive: true, force: true });
+    }
+  });
+
+  test("pinned-runtime regeneration matches committed outputs across host speeds", async () => {
+    chromiumOnly();
+    const runtime = pinnedRuntime();
+    test.skip(!runtime, NO_RUNTIME);
+    const manifest = readJson<Manifest>(path.join(BOARDS, "manifest.json"));
+    const boards = Object.keys(manifest.boards).sort();
+    // One board per run, twice each: one regen can take minutes.
+    test.setTimeout(boards.length * 2 * 15 * 60_000);
+    const spec = sha256(readFileSync(path.join(BOARDS, "spec.json")));
+    const refs = snapshot(path.join(BOARDS, "ref"));
+    const dir = tmp("fidelity-host-speed-");
+    const preload = path.join(dir, "slow-host.cjs");
+    writeFileSync(preload, SLOW_HOST);
+    const conditions: [string, Record<string, string>][] = [
+      ["normal", {}],
+      [
+        "slow host",
+        { NODE_OPTIONS: `--require ${preload}`, SLOW_HOST_ROOT: ROOT },
+      ],
+    ];
+    try {
+      for (const [label, extra] of conditions) {
+        // One output tree per condition, every board regenerated into it
+        // from nothing, one board per run.
+        const work = path.join(dir, label.replace(/\W+/g, "-"));
+        cpSync(BOARDS, work, {
+          recursive: true,
+          filter: (f) =>
+            !["ref", "spec.json"].includes(path.relative(BOARDS, f)),
+        });
+        for (const board of boards) {
+          const run = await regen(
+            work,
+            { BOARDS_CACHE: path.join(ROOT, ".cache/boards"), ...extra },
+            ["--board", board]
+          );
+          expect(run.status, `${board}, ${label}: ${run.stderr}`).toBe(0);
+        }
+        expect(
+          sha256(readFileSync(path.join(work, "spec.json"))),
+          `${label}: spec.json`
+        ).toBe(spec);
+        expect(snapshot(path.join(work, "ref")), `${label}: ref/`).toEqual(
+          refs
+        );
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("PRV-29 changes only scoped paths", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!range, "a build without PR_HEAD_SHA has no PR to judge");
+    const { base, head } = range!;
+    test.skip(
+      existsAt(base, TICKET_29),
+      `${base} already holds ${TICKET_29}: PRV-29's scope is checked on its own PR`
+    );
+    expect(existsAt(head, TICKET_29), "the PR adds its ticket").toBe(true);
+    const changed = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${base}...${head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    const scope =
+      /^(scripts\/boards\/|e2e\/fidelity-harness\.spec\.ts$|docs\/boards\/spec\.json$|docs\/boards\/ref\/|docs\/tickets\/PRV-29\.md$)/;
+    expect(
+      changed.filter((f) => !scope.test(f)),
+      "outside Scope"
+    ).toEqual([]);
+
+    // Tolerances (compare.ts), row definitions (sections.json), the
+    // deviations register and the manifest equal the base.
+    for (const f of [
+      "scripts/boards/compare.ts",
+      "docs/boards/sections.json",
+      "docs/boards/deviations.md",
+      "docs/boards/manifest.json",
+    ])
+      expect(git(["rev-parse", `${head}:${f}`]), f).toBe(
+        git(["rev-parse", `${base}:${f}`])
+      );
+
+    // No reference file changes. In spec.json only the recorded motion of
+    // the rows and states the root-cause record lists may change; every
+    // other field, frame metadata and the spec's version included, equals
+    // the base.
+    expect(
+      changed.filter((f) => f.startsWith("docs/boards/ref/")),
+      "reference files"
+    ).toEqual([]);
+    const record = git(["show", `${head}:${TICKET_29}`]);
+    for (const [row, states] of Object.entries(RECORDED_CHANGES))
+      expect(record, `the root-cause record lists ${row}`).toContain(
+        `\`${row}\`: ${states.map((st) => `\`${st}\``).join(", ")}.`
+      );
+    const recorded = (row: string | null, key: string) => {
+      const state = key
+        .slice(key.indexOf("/") + 1)
+        .replace(/-rm$/, "")
+        .split("+")[0];
+      return row !== null && !!RECORDED_CHANGES[row]?.includes(state);
+    };
+    const rest = (capture: Capture, key: string) =>
+      JSON.stringify({
+        ...capture,
+        motion: capture.motion.filter((m) => !recorded(m.row, key)),
+      });
+    // Unpacking drops what it does not know (an unknown field, an unused
+    // table entry): each side must pack back to its own bytes, so nothing
+    // the comparison below cannot see is in either file.
+    const specAt = (sha: string) => {
+      const text = git(["show", `${sha}:docs/boards/spec.json`]);
+      const spec = unpackSpec(text);
+      expect(packSpec(spec), `${sha}: spec.json packs back to its bytes`).toBe(
+        text
+      );
+      return spec;
+    };
+    {
+      const was = specAt(base);
+      const now = specAt(head);
+      const { boards: wasBoards, ...wasTop } = was;
+      const { boards: nowBoards, ...nowTop } = now;
+      expect(JSON.stringify(nowTop), "the spec's top level").toBe(
+        JSON.stringify(wasTop)
+      );
+      expect(Object.keys(nowBoards)).toEqual(Object.keys(wasBoards));
+      const stray: string[] = [];
+      for (const [board, b] of Object.entries(nowBoards)) {
+        const { captures: ca, ...restA } = wasBoards[board];
+        const { captures: cb, ...restB } = b;
+        if (JSON.stringify(restA) !== JSON.stringify(restB)) stray.push(board);
+        expect(Object.keys(cb), board).toEqual(Object.keys(ca));
+        for (const [key, capture] of Object.entries(cb))
+          if (rest(capture, key) !== rest(ca[key], key))
+            stray.push(`${board} ${key}`);
+      }
+      expect(stray, "spec.json changes outside the recorded captures").toEqual(
+        []
+      );
+    }
+  });
+});
+
+/** PRV-29's ticket, with the root-cause records. */
+const TICKET_29 = "docs/tickets/PRV-29.md";
+
+/** The capture code PRV-29 starts from: its PR base on main (PRV-4). */
+const PRE_PRV29 = "2473f216fb51a6598b5492e6dd0fdc07bc0254e8";
+
+/**
+ * The captures the PRV-29 fix changes, row by row, as the root-cause record
+ * lists them: their recorded motion is all that changes in spec.json.
+ */
+const RECORDED_CHANGES: Record<string, readonly string[]> = {
+  "home/holly": ["holly-3", "holly-4", "holly-5", "holly-6"],
+  "seth/photos": ["gallery-3", "gallery-4"],
+  "christine/photos": ["gallery-3", "gallery-4"],
+  "post-life/gallery": ["gallery-3", "gallery-4", "gallery-5", "gallery-6"],
+};
+
+/** The capture code one revision exports: what the host-speed cases run. */
+type CaptureCode = {
+  boardContext: typeof boardContext;
+  load: typeof load;
+  captureState: typeof captureState;
+  rowQueries: typeof rowQueries;
+  shoot: typeof shoot;
+};
+
+/**
+ * The two captures PRV-27 saw change between runs, each with the case that
+ * reproduces it: the holly deck's recorded start direction after three
+ * "Next photo" clicks, and the opener's shot once "Sites" is chosen. A
+ * gallery's two-click state records its fades the way the holly deck
+ * records its slides, so the holly fix changes it too: it has a case of its
+ * own. A "steps" case compares the row's recorded motion. A "shot" case
+ * regenerates the board and compares the reference file and WebP digest
+ * regeneration records for the row in two captures that share one file
+ * when both are drawn alike.
+ */
+const HOST_SPEED_CASES = [
+  {
+    id: "holly-start-direction",
+    kind: "steps",
+    row: "home/holly",
+    board: "range-light-desktop.dc.html",
+    theme: "light",
+    key: "light/holly-4",
+  },
+  {
+    id: "gallery-click-mid-fade",
+    kind: "steps",
+    row: "seth/photos",
+    board: "range-profile-seth-desktop.dc.html",
+    theme: "light",
+    key: "light/gallery-3",
+  },
+  {
+    id: "opener-tab-sites-shot",
+    kind: "shot",
+    row: "home/opener",
+    board: "range-dark-desktop.dc.html",
+    theme: "dark",
+    key: "dark/tab-sites",
+    twin: "dark/tab-sites+pre-D11+D13+D14",
+  },
+] as const;
+type HostSpeedCase = (typeof HOST_SPEED_CASES)[number];
+type ShotCase = Extract<HostSpeedCase, { kind: "shot" }>;
+
+/** Longer than the holly deck's 220 ms slide and 300 ms tuck, and a
+ * gallery's 200 ms fade. */
+const SLOW_CLICK_MS = 600;
+/** Long enough for the page's own late rendering to land first. */
+const SLOW_SHOT_MS = 800;
+
+/**
+ * The slow host for boards:regen, preloaded into the child with
+ * NODE_OPTIONS: the page draws frames all the time, every click waits
+ * SLOW_CLICK_MS, the first shot after the capture's in-page work waits
+ * SLOW_SHOT_MS, and so does the first request for a full-page shot after a
+ * read of the viewport comes back. Its state is shared by the whole run, and
+ * its waits do not keep shot requests in order: fixRendering()'s one-pixel
+ * full-page request reaches Chromium while its viewport read still waits.
+ * That order is kept on purpose (PRV-29, Known gaps): with the two requests
+ * in order, a loaded host can give the opener its late rendering.
+ */
+const SLOW_HOST = `"use strict";
+const { createRequire } = require("node:module");
+const pw = createRequire(process.env.SLOW_HOST_ROOT + "/package.json")("@playwright/test");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// The capture's in-page work has run, and no shot has been asked for since.
+let captured = false;
+// A read of the viewport has come back, and no full-page shot has followed.
+let read = false;
+const slowShot = async (fullPage) => {
+  if (captured) {
+    captured = false;
+    await sleep(${SLOW_SHOT_MS});
+  }
+  if (fullPage && read) {
+    read = false;
+    await sleep(${SLOW_SHOT_MS});
+  }
+};
+const wrap = (obj, name, make) => {
+  const proto = Object.getPrototypeOf(obj);
+  const mark = "__slowHost_" + name;
+  if (proto[mark]) return;
+  proto[mark] = true;
+  proto[name] = make(proto[name]);
+};
+wrap(pw.chromium, "launch", (launch) => async function (...a) {
+  const browser = await launch.apply(this, a);
+  wrap(browser, "newContext", (newContext) => async function (...b) {
+    const ctx = await newContext.apply(this, b);
+    wrap(ctx, "newCDPSession", (newCDPSession) => async function (...c) {
+      const session = await newCDPSession.apply(this, c);
+      wrap(session, "send", (send) => async function (method, params) {
+        const shot = method === "Page.captureScreenshot";
+        const beyond = shot && !!params && params.captureBeyondViewport === true;
+        if (shot) await slowShot(beyond);
+        const result = await send.call(this, method, params);
+        if (shot && !beyond) read = true;
+        return result;
+      });
+      return session;
+    });
+    wrap(ctx, "newPage", (newPage) => async function (...c) {
+      const page = await newPage.apply(this, c);
+      await page.addInitScript(() => {
+        const loop = () => requestAnimationFrame(loop);
+        loop();
+      });
+      wrap(page, "evaluate", (evaluate) => function (fn, ...d) {
+        if (String(fn).includes("__fidelity")) captured = true;
+        return evaluate.call(this, fn, ...d);
+      });
+      wrap(page, "screenshot", (screenshot) => async function (opts) {
+        const fullPage = !!opts && opts.fullPage === true;
+        await slowShot(fullPage);
+        const result = await screenshot.call(this, opts);
+        if (!fullPage) read = true;
+        return result;
+      });
+      wrap(page.locator("html"), "click", (click) => async function (...d) {
+        await sleep(${SLOW_CLICK_MS});
+        return click.apply(this, d);
+      });
+      return page;
+    });
+    return ctx;
+  });
+  return browser;
+});
+`;
 
 /** The fidelity harness before PRV-25: PRV-22's merge commit on main. */
 const PRE_FIX = "f0f08ab405cad5a5acf45f9a8e8e8f63b7485f56";
