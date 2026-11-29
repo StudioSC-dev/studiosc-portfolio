@@ -22,6 +22,7 @@ import {
   type Theme,
   type Width,
 } from "./model";
+import { loadSource, recordsLoad, type Hide } from "./plan";
 
 export const INPAGE = path.join(__dirname, "inpage.js");
 export const BOARD_ORIGIN = "http://boards.local";
@@ -322,6 +323,7 @@ type Fid = {
     motionSweep(): void;
     hold(at: number): Promise<[number, number, number, number] | null>;
     hide(e: { selector: string; mode?: string }[]): void;
+    reduce(spec: unknown): unknown;
     measure(spec: unknown): Capture;
   };
 };
@@ -388,6 +390,45 @@ export async function runStepsAtRest(page: Page, steps: Step[]) {
 }
 
 /**
+ * The load motion a board's capture records. A board drawn as a still frame
+ * (a source's `loadMotion` in sections.json) records, for the rows that name
+ * it, the load motion of that board at the same width and motion setting:
+ * the board is loaded on a page of its own in the same context and its load
+ * motion taken as this page's was. The rows' motion keeps that board's
+ * order, after this page's own for every other row.
+ */
+async function boardLoadMotion(
+  page: Page,
+  sections: Sections,
+  rows: RowQuery[],
+  theme: Theme,
+  own: Motion[]
+): Promise<Motion[]> {
+  const url = new URL(page.url());
+  if (url.origin !== BOARD_ORIGIN) return own;
+  const board = decodeURIComponent(url.pathname.slice(1));
+  const vw = page.viewportSize()?.width;
+  const width = (Object.keys(sections.viewports) as Width[]).find(
+    (w) => sections.viewports[w].width === vw
+  );
+  const source = width ? loadSource(sections, board, width, theme) : null;
+  if (!source) return own;
+  const mine = (m: Motion) => m.row !== null && source.rows.includes(m.row);
+  const other = await page.context().newPage();
+  const errors: string[] = [];
+  other.on("pageerror", (e) => errors.push(e.message));
+  try {
+    await load(other, `${BOARD_ORIGIN}/${source.board}`, sections.clock);
+    const motion = await takeMotion(other, rows, sections);
+    if (errors.length) throw new Error(`${source.board}: ${errors.join("; ")}`);
+    return [...own.filter((m) => !mine(m)), ...motion.filter(mine)];
+  } finally {
+    await other.close();
+    await page.bringToFront();
+  }
+}
+
+/**
  * Reaches one state on a loaded page and measures it. The page is left in
  * that state, so the caller can shoot it.
  */
@@ -398,7 +439,11 @@ export async function captureState(
   req: StateRequest,
   side: "board" | "site",
   opts: {
-    hide?: { selector: string; mode?: "hide" | "remove" }[];
+    /**
+     * Board elements to hide ("hide", "remove"), replace by their text
+     * ("unwrap") or leave out ("omit"); see Hide in plan.ts.
+     */
+    hide?: (Omit<Hide, "mode"> & { mode?: Hide["mode"] })[];
     /** The site reads the board's token names at its own scope. */
     tokenNames?: string[];
     /**
@@ -409,9 +454,13 @@ export async function captureState(
     allMotion?: boolean;
   } = {}
 ): Promise<Capture> {
-  const loadMotion = await takeMotion(page, rows, sections);
-  const everything = [...loadMotion];
+  const ownLoad = await takeMotion(page, rows, sections);
   await fid(page).settle();
+  const loadMotion =
+    side === "board" && recordsLoad(req.state, !!opts.allMotion)
+      ? await boardLoadMotion(page, sections, rows, req.theme, ownLoad)
+      : ownLoad;
+  const everything = [...loadMotion];
   const other: Theme = req.theme === "light" ? "dark" : "light";
   if (req.toggle) {
     await runSteps(page, sections.theme[other]);
@@ -421,8 +470,14 @@ export async function captureState(
     await page.waitForTimeout(40);
     everything.push(...(await takeMotion(page, rows, sections)));
   }
-  if (opts.hide?.length) {
-    await fid(page).hide(opts.hide);
+  // Unwrapped and omitted elements are changed once the state is reached,
+  // so its motion and steps are the board's own.
+  const late = (h: { mode?: Hide["mode"] }) =>
+    h.mode === "unwrap" || h.mode === "omit";
+  const hides = (opts.hide ?? []).filter((h) => !late(h));
+  const reduce = (opts.hide ?? []).filter(late);
+  if (hides.length) {
+    await fid(page).hide(hides);
     await frames(page);
   }
   let motion = loadMotion;
@@ -445,6 +500,17 @@ export async function captureState(
   if (!def?.inFlight) {
     await fid(page).settle();
     await page.waitForTimeout(40);
+    await fid(page).settle();
+  }
+  if (reduce.length) {
+    if (def?.inFlight)
+      throw new Error(
+        `${req.state} is held in flight: nothing can be unwrapped or left out`
+      );
+    await page.evaluate(
+      (spec) => (window as unknown as Fid).__fidelity.reduce(spec),
+      { entries: reduce, keys: sections.keys }
+    );
     await fid(page).settle();
   }
   const tokens =
