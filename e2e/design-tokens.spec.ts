@@ -691,11 +691,83 @@ function nameRecords(name: Buffer): NameRecord[] {
   });
 }
 
-/** What PRV-32's checks read from a WOFF2: its tables, axes, character map and names. */
+/** One Unicode subtable of a `cmap`: each character and the glyph it maps to. */
+interface CmapSubtable {
+  platform: number;
+  encoding: number;
+  format: number;
+  map: Map<number, number>;
+}
+
+/**
+ * The Unicode subtables of an OpenType `cmap` (platform 0, and platform 3
+ * encodings 1 and 10), each read on its own, in formats 4 and 12. Any other
+ * format of a Unicode subtable throws, so a map is never read as empty.
+ */
+function cmapSubtables(cmap: Buffer): CmapSubtable[] {
+  const out: CmapSubtable[] = [];
+  const count = cmap.readUInt16BE(2);
+  for (let i = 0; i < count; i++) {
+    const platform = cmap.readUInt16BE(4 + i * 8);
+    const encoding = cmap.readUInt16BE(6 + i * 8);
+    const at = cmap.readUInt32BE(8 + i * 8);
+    const unicode =
+      platform === 0 || (platform === 3 && (encoding === 1 || encoding === 10));
+    if (!unicode) continue;
+    const format = cmap.readUInt16BE(at);
+    if (platform === 0 && format === 14) continue; // variation sequences
+    const map = new Map<number, number>();
+    if (format === 12) {
+      const groups = cmap.readUInt32BE(at + 12);
+      for (let g = 0; g < groups; g++) {
+        const start = cmap.readUInt32BE(at + 16 + g * 12);
+        const end = cmap.readUInt32BE(at + 20 + g * 12);
+        const glyph = cmap.readUInt32BE(at + 24 + g * 12);
+        for (let c = start; c <= end; c++) map.set(c, glyph + c - start);
+      }
+    } else if (format === 4) {
+      const segs = cmap.readUInt16BE(at + 6) / 2;
+      const ends = at + 14;
+      const starts = ends + segs * 2 + 2;
+      const deltas = starts + segs * 2;
+      const ranges = deltas + segs * 2;
+      for (let s = 0; s < segs; s++) {
+        const end = cmap.readUInt16BE(ends + s * 2);
+        const start = cmap.readUInt16BE(starts + s * 2);
+        const delta = cmap.readUInt16BE(deltas + s * 2);
+        const rangeAt = ranges + s * 2;
+        const range = cmap.readUInt16BE(rangeAt);
+        for (let c = start; c <= end && c !== 0xffff; c++) {
+          let glyph: number;
+          if (range === 0) glyph = (c + delta) & 0xffff;
+          else {
+            glyph = cmap.readUInt16BE(rangeAt + range + (c - start) * 2);
+            if (glyph !== 0) glyph = (glyph + delta) & 0xffff;
+          }
+          if (glyph !== 0) map.set(c, glyph);
+        }
+      }
+    } else {
+      throw new Error(
+        `cmap (${platform},${encoding}): format ${format} is not read`
+      );
+    }
+    out.push({ platform, encoding, format, map });
+  }
+  return out;
+}
+
+/**
+ * What PRV-32's checks read from a WOFF2: its tables, axes, character map
+ * (every character, and each Unicode subtable's mapping), glyph count and
+ * names.
+ */
 interface FragmentSansFacts {
   tables: string[];
   axes: FontAxis[];
   codepoints: Set<number>;
+  subtables: CmapSubtable[];
+  glyphs: number;
   names: NameRecord[];
 }
 
@@ -703,11 +775,14 @@ function fragmentSansFacts(font: Buffer): FragmentSansFacts {
   const tables = woff2Tables(font);
   const cmap = tables.get("cmap");
   const name = tables.get("name");
-  if (!cmap || !name) throw new Error("no cmap or name table");
+  const maxp = tables.get("maxp");
+  if (!cmap || !name || !maxp) throw new Error("no cmap, name or maxp table");
   return {
     tables: [...tables.keys()],
     axes: fontAxes(tables.get("fvar")),
     codepoints: fontCodepoints(cmap),
+    subtables: cmapSubtables(cmap),
+    glyphs: maxp.readUInt16BE(4),
     names: nameRecords(name),
   };
 }
@@ -733,6 +808,10 @@ const FRAGMENT_SANS_TABLES = [
  * table, one weight axis from 400 to 600, the Latin file's character map plus
  * U+20B1 (which the Latin Extended file has), no name-table string containing
  * "Plex", and the Latin file's copyright (ID 0) and licence URL (ID 14).
+ * The character map is compared one Unicode subtable at a time, character to
+ * glyph: each of the Latin file's subtables, with the same glyph for every
+ * character (the recipe keeps the Latin file's glyph order), plus U+20B1 on
+ * the glyph the recipe appends, the same one in every subtable.
  */
 function fragmentSansProblems(
   cut: FragmentSansFacts,
@@ -751,11 +830,41 @@ function fragmentSansProblems(
   if (!ext.codepoints.has(0x20b1)) {
     problems.push("the Latin Extended pin has no U+20B1");
   }
-  const want = new Set([...latin.codepoints, 0x20b1]);
-  const missing = [...want].filter((c) => !cut.codepoints.has(c));
-  const extra = [...cut.codepoints].filter((c) => !want.has(c));
-  if (missing.length) problems.push(`missing ${missing.map(u).join(" ")}`);
-  if (extra.length) problems.push(`not in the pins: ${extra.map(u).join(" ")}`);
+  // The appended glyph: one past the Latin file's last.
+  const peso = latin.glyphs;
+  if (cut.glyphs !== latin.glyphs + 1) {
+    problems.push(
+      `${cut.glyphs} glyphs, not the Latin pin's ${latin.glyphs} and one`
+    );
+  }
+  const id = (t: CmapSubtable) => `cmap (${t.platform},${t.encoding})`;
+  const ids = (f: FragmentSansFacts) => f.subtables.map(id).join(", ");
+  if (ids(cut) !== ids(latin)) {
+    problems.push(
+      `subtables [${ids(cut)}], not the Latin pin's [${ids(latin)}]`
+    );
+  }
+  for (const pin of latin.subtables) {
+    const sub = cut.subtables.find((t) => id(t) === id(pin));
+    if (!sub) continue;
+    const want = new Map([...pin.map, [0x20b1, peso]]);
+    const missing = [...want.keys()].filter((c) => !sub.map.has(c));
+    const extra = [...sub.map.keys()].filter((c) => !want.has(c));
+    const moved = [...want].filter(
+      ([c, g]) => sub.map.has(c) && sub.map.get(c) !== g
+    );
+    if (missing.length) {
+      problems.push(`${id(sub)}: missing ${missing.map(u).join(" ")}`);
+    }
+    if (extra.length) {
+      problems.push(`${id(sub)}: not in the pins: ${extra.map(u).join(" ")}`);
+    }
+    for (const [c, g] of moved) {
+      problems.push(
+        `${id(sub)}: ${u(c)} maps to glyph ${sub.map.get(c)}, not ${g}`
+      );
+    }
+  }
   for (const n of cut.names) {
     if (/plex/i.test(n.text)) {
       problems.push(
@@ -1475,23 +1584,101 @@ test.describe("Range design system", () => {
         extPin
       )
     ).toEqual(["axes [wght 400 to 700], not wght 400 to 600"]);
+    // The character map, one Unicode subtable at a time: both of the Latin
+    // pin's, and each character on the Latin pin's glyph.
+    expect(
+      facts.subtables.map((t) => [
+        t.platform,
+        t.encoding,
+        t.format,
+        t.map.size,
+      ]),
+      "the cut's Unicode subtables"
+    ).toEqual(
+      latinPin.subtables.map((t) => [
+        t.platform,
+        t.encoding,
+        t.format,
+        t.map.size + 1,
+      ])
+    );
+    expect(latinPin.subtables.length, "the Latin pin's subtables").toBe(2);
+    const edited = (
+      edit: (map: Map<number, number>) => void,
+      which = (t: CmapSubtable) => t.platform === 3
+    ) => ({
+      ...facts,
+      subtables: facts.subtables.map((t) => {
+        if (!which(t)) return t;
+        const map = new Map(t.map);
+        edit(map);
+        return { ...t, map };
+      }),
+    });
+    const glyphOf = (c: number) => facts.subtables[0].map.get(c)!;
+    expect(glyphOf(0x41), "U+0041 and U+0042 are different glyphs").not.toBe(
+      glyphOf(0x42)
+    );
     expect(
       fragmentSansProblems(
-        {
-          ...facts,
-          codepoints: new Set([...facts.codepoints].filter((c) => c !== 0x41)),
-        },
+        edited((m) => m.delete(0x41)),
+        latinPin,
+        extPin
+      ),
+      "a character gone from one subtable only"
+    ).toEqual(["cmap (3,1): missing U+0041"]);
+    expect(
+      fragmentSansProblems(
+        edited(
+          (m) => m.set(0x0100, glyphOf(0x41)),
+          (t) => t.platform === 0
+        ),
         latinPin,
         extPin
       )
-    ).toEqual(["missing U+0041"]);
+    ).toEqual(["cmap (0,3): not in the pins: U+0100"]);
     expect(
       fragmentSansProblems(
-        { ...facts, codepoints: new Set([...facts.codepoints, 0x0100]) },
+        edited((m) => m.set(0x41, glyphOf(0x42))),
+        latinPin,
+        extPin
+      ),
+      "an existing character remapped"
+    ).toEqual([
+      `cmap (3,1): U+0041 maps to glyph ${glyphOf(0x42)}, not ${glyphOf(0x41)}`,
+    ]);
+    expect(
+      fragmentSansProblems(
+        edited(
+          (m) => m.set(0x20b1, glyphOf(0x50)),
+          () => true
+        ),
+        latinPin,
+        extPin
+      ),
+      "the peso sign on an existing glyph"
+    ).toEqual([
+      `cmap (0,3): U+20B1 maps to glyph ${glyphOf(0x50)}, not ${latinPin.glyphs}`,
+      `cmap (3,1): U+20B1 maps to glyph ${glyphOf(0x50)}, not ${latinPin.glyphs}`,
+    ]);
+    expect(
+      fragmentSansProblems(
+        { ...facts, subtables: facts.subtables.slice(1) },
         latinPin,
         extPin
       )
-    ).toEqual(["not in the pins: U+0100"]);
+    ).toEqual([
+      "subtables [cmap (3,1)], not the Latin pin's [cmap (0,3), cmap (3,1)]",
+    ]);
+    expect(
+      fragmentSansProblems(
+        { ...facts, glyphs: facts.glyphs + 1 },
+        latinPin,
+        extPin
+      )
+    ).toEqual([
+      `${facts.glyphs + 1} glyphs, not the Latin pin's ${latinPin.glyphs} and one`,
+    ]);
     const renamed = (id: number, text: string) => ({
       ...facts,
       names: facts.names.map((n) => (n.id === id ? { ...n, text } : n)),
@@ -1508,7 +1695,8 @@ test.describe("Range design system", () => {
     expect(fragmentSansProblems(latinPin, latinPin, extPin)).toEqual(
       expect.arrayContaining([
         "axes [wght 100 to 700], not wght 400 to 600",
-        "missing U+20B1",
+        "cmap (0,3): missing U+20B1",
+        "cmap (3,1): missing U+20B1",
         'name ID 1 contains "Plex": "IBM Plex Sans"',
       ])
     );
