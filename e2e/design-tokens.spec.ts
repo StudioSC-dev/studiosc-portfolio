@@ -28,6 +28,7 @@ import {
   parseDeviations,
   stateName,
   type Deviation,
+  type SpecFile,
 } from "../scripts/boards/model";
 import * as ts from "typescript";
 import { scanText } from "./support/denylist";
@@ -1069,6 +1070,77 @@ const WIDTH_SAMPLES = [
     oldDiff: 0,
   },
 ] as const;
+
+interface WidthSample {
+  plate: string;
+  section: string;
+  sample: string;
+  where: string;
+  text: string;
+  size: number;
+  weight: number;
+  board: number;
+  oldDiff: number;
+}
+
+/**
+ * How the width samples differ from the boards (PRV-32 AC3): each must be
+ * the IBM Plex Sans key it names in the board capture it names, with that
+ * key's text, size, weight and tracking (0, as measured), and together they
+ * must cover every IBM Plex Sans sample any board capture holds, once each.
+ */
+function widthSampleProblems(
+  samples: readonly WidthSample[],
+  spec: SpecFile
+): string[] {
+  const problems: string[] = [];
+  const plex = "ibm plex sans";
+  const ident = (
+    text: string,
+    size: number,
+    weight: number,
+    tracking: number
+  ) => `"${text}" ${size}px/${weight} tracking ${tracking}`;
+  const measured = new Set<string>();
+  for (const s of samples) {
+    const [board, capture] = s.where.split(" ");
+    const key = spec.boards[`${board}.dc.html`]?.captures[capture]?.rows[
+      s.section
+    ]?.keys.find((k) => k.key === s.sample);
+    const name = `${s.plate} ${s.sample} in ${s.where}`;
+    const got = ident(s.text, s.size, s.weight, 0);
+    if (!key?.type) {
+      problems.push(`${name}: no such sample on the board`);
+    } else if (key.type.family !== plex) {
+      problems.push(`${name}: the board sets it in ${key.type.family}`);
+    } else {
+      const want = ident(
+        key.label,
+        key.type.size,
+        key.type.weight,
+        key.type.tracking
+      );
+      if (want !== got)
+        problems.push(`${name}: the board has ${want}, not ${got}`);
+    }
+    if (measured.has(got)) problems.push(`${got} is measured twice`);
+    measured.add(got);
+  }
+  const onBoards = new Set<string>();
+  for (const ref of Object.values(spec.boards))
+    for (const capture of Object.values(ref.captures))
+      for (const row of Object.values(capture.rows))
+        for (const k of row?.keys ?? [])
+          if (k.type?.family === plex)
+            onBoards.add(
+              ident(k.label, k.type.size, k.type.weight, k.type.tracking)
+            );
+  for (const b of onBoards) {
+    if (!measured.has(b))
+      problems.push(`the boards' sample ${b} is not measured`);
+  }
+  return problems;
+}
 
 // ===========================================================================
 
@@ -3271,6 +3343,53 @@ test.describe("Range design system", () => {
     // PRV-32 AC3: each of PRV-31's samples, set in the cut, is within 0.5px
     // of the board's pinned Latin and Latin Extended pair. Control: the PR
     // base's cut misses by more than 0.5px wherever PRV-31 recorded that.
+    //
+    // First, the samples are the boards' own: all eleven IBM Plex Sans texts
+    // the captures hold, the Finance peso total among them, each as its
+    // board key has it.
+    const spec = loadBoards(path.join(ROOT, "docs/boards")).spec;
+    expect(
+      widthSampleProblems(WIDTH_SAMPLES, spec),
+      "the width samples against the boards"
+    ).toEqual([]);
+    expect(WIDTH_SAMPLES).toHaveLength(11);
+    const total = WIDTH_SAMPLES.find((s) => s.text.includes("₱"));
+    expect(total, "the Finance peso total").toMatchObject({
+      plate: "Finance",
+      sample: "text:2",
+      text: "Available to spend ₱47,650.00",
+    });
+    // Controls: without the peso total, with a changed text, size or
+    // weight, or a sample measured twice, the samples are not the boards'.
+    const totalIdent = '"Available to spend ₱47,650.00" 13px/400 tracking 0';
+    expect(
+      widthSampleProblems(
+        WIDTH_SAMPLES.filter((s) => s !== total),
+        spec
+      )
+    ).toEqual([`the boards' sample ${totalIdent} is not measured`]);
+    const changed = (edit: Partial<WidthSample>) =>
+      widthSampleProblems(
+        WIDTH_SAMPLES.map((s) => (s === total ? { ...s, ...edit } : s)),
+        spec
+      );
+    const totalName = "Finance text:2 in range-phone dark/plate-next";
+    expect(changed({ text: "Available to spend 47,650.00" })).toEqual([
+      `${totalName}: the board has ${totalIdent}, not "Available to spend 47,650.00" 13px/400 tracking 0`,
+      `the boards' sample ${totalIdent} is not measured`,
+    ]);
+    expect(changed({ size: 14 })).toHaveLength(2);
+    expect(changed({ weight: 600 })).toHaveLength(2);
+    expect(changed({ sample: "text:9" })).toEqual([
+      `Finance text:9 in range-phone dark/plate-next: the board sets it in red hat text`,
+    ]);
+    expect(changed({ sample: "text:99" })).toEqual([
+      `Finance text:99 in range-phone dark/plate-next: no such sample on the board`,
+    ]);
+    expect(widthSampleProblems([...WIDTH_SAMPLES, total!], spec)).toEqual([
+      `${totalIdent} is measured twice`,
+    ]);
+
     const pins = plexPins();
     const data = (buf: Buffer) =>
       `data:font/woff2;base64,${buf.toString("base64")}`;
