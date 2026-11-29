@@ -699,12 +699,15 @@ interface CmapSubtable {
   encoding: number;
   format: number;
   map: Map<number, number>;
+  /** Format 14 only: each variation sequence and its glyph ("default" for the base's). */
+  sequences: string[];
 }
 
 /**
  * The Unicode subtables of an OpenType `cmap` (platform 0, and platform 3
- * encodings 1 and 10), each read on its own, in formats 4 and 12. Any other
- * format of a Unicode subtable throws, so a map is never read as empty.
+ * encodings 1 and 10), each read on its own: formats 4 and 12 as maps, and
+ * format 14 as its variation sequences. Any other format of a Unicode
+ * subtable throws, so a map is never read as empty.
  */
 function cmapSubtables(cmap: Buffer): CmapSubtable[] {
   const out: CmapSubtable[] = [];
@@ -717,9 +720,37 @@ function cmapSubtables(cmap: Buffer): CmapSubtable[] {
       platform === 0 || (platform === 3 && (encoding === 1 || encoding === 10));
     if (!unicode) continue;
     const format = cmap.readUInt16BE(at);
-    if (platform === 0 && format === 14) continue; // variation sequences
     const map = new Map<number, number>();
-    if (format === 12) {
+    const sequences: string[] = [];
+    const uni = (c: number) =>
+      `U+${c.toString(16).toUpperCase().padStart(4, "0")}`;
+    const u24 = (o: number) => cmap.readUIntBE(o, 3);
+    if (format === 14) {
+      const records = cmap.readUInt32BE(at + 6);
+      for (let r = 0; r < records; r++) {
+        const rec = at + 10 + r * 11;
+        const selector = u24(rec);
+        const defaults = cmap.readUInt32BE(rec + 3);
+        const others = cmap.readUInt32BE(rec + 7);
+        if (defaults) {
+          const ranges = cmap.readUInt32BE(at + defaults);
+          for (let g = 0; g < ranges; g++) {
+            const start = u24(at + defaults + 4 + g * 4);
+            const extra = cmap.readUInt8(at + defaults + 7 + g * 4);
+            for (let c = start; c <= start + extra; c++)
+              sequences.push(`${uni(c)} ${uni(selector)} default`);
+          }
+        }
+        if (others) {
+          const mappings = cmap.readUInt32BE(at + others);
+          for (let g = 0; g < mappings; g++) {
+            const c = u24(at + others + 4 + g * 5);
+            const glyph = cmap.readUInt16BE(at + others + 7 + g * 5);
+            sequences.push(`${uni(c)} ${uni(selector)} glyph ${glyph}`);
+          }
+        }
+      }
+    } else if (format === 12) {
       const groups = cmap.readUInt32BE(at + 12);
       for (let g = 0; g < groups; g++) {
         const start = cmap.readUInt32BE(at + 16 + g * 12);
@@ -754,9 +785,55 @@ function cmapSubtables(cmap: Buffer): CmapSubtable[] {
         `cmap (${platform},${encoding}): format ${format} is not read`
       );
     }
-    out.push({ platform, encoding, format, map });
+    out.push({ platform, encoding, format, map, sequences });
   }
   return out;
+}
+
+/**
+ * `cmap` with one more subtable, a format 14 at platform 0 encoding 5 that
+ * maps one variation sequence, `base` then `selector`, to `glyph`. The
+ * other subtables keep their bytes.
+ */
+function withVariationSequence(
+  cmap: Buffer,
+  base: number,
+  selector: number,
+  glyph: number
+): Buffer {
+  const count = cmap.readUInt16BE(2);
+  const records = Array.from({ length: count }, (_, i) => ({
+    platform: cmap.readUInt16BE(4 + i * 8),
+    encoding: cmap.readUInt16BE(6 + i * 8),
+    offset: cmap.readUInt32BE(8 + i * 8) + 8,
+  }));
+  const body = cmap.subarray(4 + count * 8);
+  // Header, one selector record, one non-default UVS table with one mapping.
+  const sub = Buffer.alloc(30);
+  sub.writeUInt16BE(14, 0);
+  sub.writeUInt32BE(sub.length, 2);
+  sub.writeUInt32BE(1, 6);
+  sub.writeUIntBE(selector, 10, 3);
+  sub.writeUInt32BE(0, 13);
+  sub.writeUInt32BE(21, 17);
+  sub.writeUInt32BE(1, 21);
+  sub.writeUIntBE(base, 25, 3);
+  sub.writeUInt16BE(glyph, 28);
+  records.push({
+    platform: 0,
+    encoding: 5,
+    offset: 4 + (count + 1) * 8 + body.length,
+  });
+  records.sort((a, b) => a.platform - b.platform || a.encoding - b.encoding);
+  const head = Buffer.alloc(4 + (count + 1) * 8);
+  head.writeUInt16BE(cmap.readUInt16BE(0), 0);
+  head.writeUInt16BE(count + 1, 2);
+  records.forEach((r, i) => {
+    head.writeUInt16BE(r.platform, 4 + i * 8);
+    head.writeUInt16BE(r.encoding, 6 + i * 8);
+    head.writeUInt32BE(r.offset, 8 + i * 8);
+  });
+  return Buffer.concat([head, body, sub]);
 }
 
 /**
@@ -844,6 +921,13 @@ function fragmentSansProblems(
   if (ids(cut) !== ids(latin)) {
     problems.push(
       `subtables [${ids(cut)}], not the Latin pin's [${ids(latin)}]`
+    );
+  }
+  // The Latin pin has no variation sequences (format 14), so the cut has
+  // none either.
+  for (const t of cut.subtables.filter((x) => x.format === 14)) {
+    problems.push(
+      `${id(t)}: variation sequences, which the Latin pin has none of: ${t.sequences.join(", ")}`
     );
   }
   for (const pin of latin.subtables) {
@@ -1764,6 +1848,32 @@ test.describe("Range design system", () => {
       )
     ).toEqual([
       "subtables [cmap (3,1)], not the Latin pin's [cmap (0,3), cmap (3,1)]",
+    ]);
+    // Control: a variation sequence planted in the cut's own cmap bytes,
+    // U+0030 U+FE0F to the glyph for "1", fails: the Latin pin has none.
+    const cmapBytes = woff2Tables(
+      fs.readFileSync(path.join(ROOT, PLEX_FILE))
+    ).get("cmap")!;
+    const planted = cmapSubtables(
+      withVariationSequence(cmapBytes, 0x30, 0xfe0f, glyphOf(0x31))
+    );
+    expect(
+      planted.filter((t) => t.format !== 14),
+      "the planted cmap keeps the cut's own subtables"
+    ).toEqual(facts.subtables);
+    const sequence = `U+0030 U+FE0F glyph ${glyphOf(0x31)}`;
+    expect(
+      planted
+        .filter((t) => t.format === 14)
+        .map((t) => [t.platform, t.encoding, t.sequences]),
+      "the planted variation sequence"
+    ).toEqual([[0, 5, [sequence]]]);
+    expect(
+      fragmentSansProblems({ ...facts, subtables: planted }, latinPin, extPin),
+      "a format 14 subtable"
+    ).toEqual([
+      "subtables [cmap (0,3), cmap (0,5), cmap (3,1)], not the Latin pin's [cmap (0,3), cmap (3,1)]",
+      `cmap (0,5): variation sequences, which the Latin pin has none of: ${sequence}`,
     ]);
     expect(
       fragmentSansProblems(
