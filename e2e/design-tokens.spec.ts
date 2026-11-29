@@ -3520,6 +3520,15 @@ test.describe("Range design system", () => {
       gitOk("cat-file", "-e", `${base}:${TICKET_32}`),
       `${base} already holds ${TICKET_32}: PRV-32's scope is checked on its own PR.`
     );
+    // The scenario applies: its base (PR_BASE_SHA, or the merge base with
+    // origin/main) lacks the ticket. It judges the range it is given, so
+    // both ends must be given, locally too, never the fallbacks.
+    for (const name of ["PR_BASE_SHA", "PR_HEAD_SHA"]) {
+      expect(
+        process.env[name]?.trim(),
+        `PRV-32's scope check is given ${name}`
+      ).toBeTruthy();
+    }
     expect(
       gitOk("cat-file", "-e", `${head}:${TICKET_32}`),
       "the PR introduces its ticket"
