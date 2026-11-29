@@ -26,12 +26,6 @@ interface Manifest {
 
 const manifest: Manifest = manifestJson;
 
-/** The only remote origin and account images may come from. */
-export const CLOUDINARY_HOST = "res.cloudinary.com";
-export const CLOUDINARY_ACCOUNT = "dg0t8ipwi";
-
-const UPLOAD = "/upload/";
-
 /**
  * Fails the render, and so the build, on a source the site does not serve:
  * a local path with no committed variants (run scripts/image-variants.ts), or
@@ -42,11 +36,11 @@ function unsupported(src: string): never {
   throw new Error(`Unsupported image source ${src}`);
 }
 
-/** The committed variants of a local photo, narrowest first. */
+/** The committed variants of a local photo, narrowest first (as written). */
 export function variantsOf(src: string): Variant[] {
   const entry = manifest.images[src];
   if (!entry) unsupported(src);
-  return [...entry.variants].sort((a, b) => a.width - b.width);
+  return entry.variants;
 }
 
 /** The narrowest variant at least `width` wide, or the widest there is. */
@@ -56,38 +50,21 @@ export function nearestVariant(src: string, width: number): Variant {
 }
 
 /**
- * A Cloudinary upload on the studio's account, with the transform inserted
- * right after `/upload/`. The URL is parsed, and taken only when it is
- * already in normal form: HTTPS, exactly the Cloudinary host (no port or
- * credentials), no query or fragment, and a path inside `/dg0t8ipwi/` that no
- * dot segment or encoded slash, backslash or dot can move elsewhere. The rest
- * of the path is kept byte for byte, so the asset stays the same one.
+ * A Cloudinary upload on the studio's account: exactly
+ * `https://res.cloudinary.com/dg0t8ipwi/`, then path segments up to the first
+ * `upload/`, then the asset's segments. A segment is plain characters
+ * (letters, digits, `_`, `.`, `,`, `-`) and never starts with a dot, so no
+ * port, credentials, query, fragment, percent-encoding, backslash, empty or
+ * dot segment can let a browser or Cloudinary normalise the request out of
+ * the account. Group 1 ends at `/upload/`, where the transform goes; group 2
+ * is the asset path, kept byte for byte.
  */
-function cloudinary(src: string, width: number): string {
-  let url: URL;
-  try {
-    url = new URL(src);
-  } catch {
-    return unsupported(src);
-  }
-  const { pathname } = url;
-  const at = pathname.indexOf(UPLOAD);
-  if (
-    url.protocol !== "https:" ||
-    url.host !== CLOUDINARY_HOST ||
-    url.origin + pathname !== src ||
-    !pathname.startsWith(`/${CLOUDINARY_ACCOUNT}/`) ||
-    /%(2f|5c|2e)/i.test(pathname) ||
-    at < 0
-  )
-    unsupported(src);
-  const cut = at + UPLOAD.length;
-  return `${url.origin}${pathname.slice(0, cut)}f_auto,q_auto,w_${width}/${pathname.slice(cut)}`;
-}
+const CLOUDINARY =
+  /^(https:\/\/res\.cloudinary\.com\/dg0t8ipwi\/(?:(?!\.)[\w.,-]+\/)*?upload\/)((?:(?!\.)[\w.,-]+\/)*(?!\.)[\w.,-]+)$/;
 
 export default function imageLoader({ src, width }: ImageLoaderProps): string {
-  if (src.startsWith("/") && !src.startsWith("//"))
-    return nearestVariant(src, width).src;
-  if (/^https?:\/\//i.test(src)) return cloudinary(src, width);
-  return unsupported(src);
+  if (src[0] === "/" && src[1] !== "/") return nearestVariant(src, width).src;
+  const upload = CLOUDINARY.exec(src);
+  if (!upload) unsupported(src);
+  return `${upload[1]}f_auto,q_auto,w_${width}/${upload[2]}`;
 }
