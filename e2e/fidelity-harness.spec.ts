@@ -3544,36 +3544,67 @@ test.describe("fidelity harness", () => {
     );
     const register = loadBoards(BOARDS).deviations;
     if (prv32) {
-      // PRV-32: D16 binds the rebuilt cut alone. Its built hash is the
-      // committed file's, not the base's, and every other cell of D16 and
-      // every other row are as at the PR base.
-      const fork = forkOf(range!);
-      const before = parseDeviations(
-        git(["show", `${fork}:docs/boards/deviations.md`])
+      // PRV-32: D16 binds the rebuilt cut alone. The register at the head is
+      // the register at the event's PR base, character for character, with
+      // only D16's Built digest changed from the base cut's to the head's.
+      const baseText = git([
+        "show",
+        `${range!.base}:docs/boards/deviations.md`,
+      ]);
+      const headText = git([
+        "show",
+        `${range!.head}:docs/boards/deviations.md`,
+      ]);
+      const baseCut = gitBuffer(["show", `${range!.base}:${PLEX_CUT}`]);
+      const headCut = gitBuffer(["show", `${range!.head}:${PLEX_CUT}`]);
+      expect(
+        sha256(headCut),
+        "the head's cut differs from the base's"
+      ).not.toBe(sha256(baseCut));
+      const authorised = d16Rebuilt(baseText, sha256(baseCut), sha256(headCut));
+      expect(headText, "the register: only D16's Built digest changes").toBe(
+        authorised
       );
-      const base16 = before.find((d) => d.id === "D16");
-      const head16 = register.find((d) => d.id === "D16");
-      expect(base16, "D16 at the PR base").toBeDefined();
-      const baseCut = gitBuffer(["show", `${fork}:${PLEX_CUT}`]);
-      const built = (bytes: Buffer) => `${PLEX_BUILT} sha256:${sha256(bytes)}`;
-      expect(base16!.built, "the base's D16 names the base's cut").toBe(
-        built(baseCut)
-      );
-      const cut = readFileSync(path.join(ROOT, PLEX_CUT));
-      expect(head16, "D16 at the head").toEqual({
-        ...base16!,
-        built: built(cut),
-      });
-      expect(head16!.built, "D16 no longer names the base's cut").not.toBe(
-        base16!.built
-      );
+      const head16 = parseDeviations(headText).find((d) => d.id === "D16");
+      expect(head16?.built).toBe(`${PLEX_BUILT} sha256:${sha256(headCut)}`);
       expect(isAccepted(head16!)).toBe(true);
-      for (const d of before.filter((x) => x.id !== "D16"))
-        expect(
-          register.find((x) => x.id === d.id),
-          d.id
-        ).toEqual(d);
-      expect(register.map((d) => d.id)).toEqual(before.map((d) => d.id));
+      // Controls: any other change to the register's text fails, even one
+      // the parser reads as the same (an expiry of "-" written "none"), and
+      // a base whose digest is not only in D16's Built cell has no
+      // authorised edit.
+      const row = (text: string, id: string) =>
+        text
+          .split("\n")
+          .find((l) => new RegExp(`^\\|\\s*${id}\\s*\\|`).test(l))!;
+      const d1 = row(authorised, "D1");
+      expect(d1, "D1 never expires").toMatch(/\| - \|$/);
+      const relabelled = authorised.replace(
+        d1,
+        d1.replace(/\| - \|$/, "| none |")
+      );
+      expect(parseDeviations(relabelled)).toEqual(parseDeviations(authorised));
+      expect(relabelled).not.toBe(authorised);
+      const d16Row = row(baseText, "D16");
+      expect(() =>
+        d16Rebuilt(
+          baseText.replace(
+            d16Row,
+            d16Row.replace(
+              /(\| )([^|`]+\(owner ruling)/,
+              `$1${sha256(baseCut)} $2`
+            )
+          ),
+          sha256(baseCut),
+          sha256(headCut)
+        )
+      ).toThrow(/once/);
+      expect(() =>
+        d16Rebuilt(
+          baseText.replace(`${PLEX_BUILT} sha256:`, "otherFont sha256:"),
+          sha256(baseCut),
+          sha256(headCut)
+        )
+      ).toThrow(/Built cell/);
       return;
     }
     const fonts = register.filter((d) => d.property === "font");
@@ -3798,6 +3829,22 @@ const PLEX = "ibm plex sans";
 const FIXTURE_SITE = path.join(ROOT, "e2e/fixtures/fidelity/site");
 /** Where the proxy in front of the fixture site serves the cut. */
 const CUT_URL = "/cut/ibm-plex-sans-latin-peso.woff2";
+
+/**
+ * The register PRV-32 authorises from `text`, the PR base's: `text` with D16's
+ * Built digest, `from`, written `to`, and nothing else changed. `from` must
+ * occur once in the text, as D16's whole Built cell.
+ */
+function d16Rebuilt(text: string, from: string, to: string): string {
+  if (text.split(from).length !== 2) {
+    throw new Error(`the base cut's digest is not in the register once`);
+  }
+  const d16 = parseDeviations(text).find((d) => d.id === "D16");
+  if (d16?.built !== `${PLEX_BUILT} sha256:${from}`) {
+    throw new Error(`D16's Built cell does not name the base cut`);
+  }
+  return text.replace(from, to);
+}
 
 /**
  * The cut from before PRV-32: on PRV-32's own PR the event's base; on any
