@@ -1,4 +1,9 @@
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import {
+  execFileSync,
+  spawn,
+  spawnSync,
+  type ChildProcess,
+} from "node:child_process";
 import { createHash } from "node:crypto";
 import http from "node:http";
 import fs from "node:fs";
@@ -20,8 +25,10 @@ import { describe, type Failure } from "../scripts/boards/compare";
 import {
   WIDTHS,
   loadBoards,
+  parseDeviations,
   stateName,
   type Deviation,
+  type SpecFile,
 } from "../scripts/boards/model";
 import * as ts from "typescript";
 import { scanText } from "./support/denylist";
@@ -33,8 +40,12 @@ import {
   contrast,
   flattenSurface,
   perfRunProblems,
+  fontAxes,
+  fontCodepoints,
   fontCut,
   plexCutProblems,
+  woff2Tables,
+  type FontAxis,
   docGaps,
   liveAliases,
   expectedFontConfig,
@@ -71,6 +82,7 @@ import {
 import {
   BOARD_WEIGHTS,
   BUDGET_ROUTES,
+  LATIN_RANGE,
   CODE_ROUTE,
   CONTEXT_TOKENS,
   DOTS_OPACITY,
@@ -581,6 +593,653 @@ function perfBinding(
   return range && changedByPr(range, file) ? range : null;
 }
 
+// ---------------------------------------------------------------------------
+// The fragment sans (PRV-32)
+
+const TICKET_32 = "docs/tickets/PRV-32.md";
+const SCOPE_32 = [
+  PLEX_FILE,
+  "scripts/fonts/",
+  DEVIATIONS,
+  DOC,
+  FONTS,
+  SPEC_FILE,
+  "e2e/fidelity-harness.spec.ts",
+  TICKET_32,
+] as const;
+const inScope32 = (file: string) =>
+  SCOPE_32.some((s) => (s.endsWith("/") ? file.startsWith(s) : file === s));
+
+/** The recipe that builds the cut from the board pins (scripts/fonts/README.md). */
+const RECIPE = "scripts/fonts/fragment-sans.py";
+
+/**
+ * The pinned recipe environment's interpreter: FONTS_VENV, or by default
+ * ~/.cache/studiosc-portfolio/fonts-venv (under XDG_CACHE_HOME when set).
+ */
+function recipePython(env: Env = process.env): string {
+  const cache = env.XDG_CACHE_HOME?.trim() || path.join(os.homedir(), ".cache");
+  const venv =
+    env.FONTS_VENV?.trim() ||
+    path.join(cache, "studiosc-portfolio", "fonts-venv");
+  return path.join(venv, "bin", "python");
+}
+
+/**
+ * The board's two pinned IBM Plex Sans files in docs/boards/fonts/google.css:
+ * the `latin` face (its unicode-range opens at U+0000-00FF) and the
+ * `latin-ext` face (the one whose range holds U+20B1). Read from the
+ * stylesheet, never from a file name.
+ */
+function plexPins(): { latin: string; ext: string; blocks: string[] } {
+  const css = read(`${BOARD_FONTS}/google.css`);
+  const blocks = (css.match(/@font-face\s*{[^}]*}/g) ?? []).filter((b) =>
+    /font-family:\s*['"]IBM Plex Sans['"]/.test(b)
+  );
+  const covers = (range: string, c: number) =>
+    range.split(",").some((part) => {
+      const [lo, hi] = part.trim().replace(/^U\+/, "").split("-");
+      const a = parseInt(lo, 16);
+      return c >= a && c <= (hi ? parseInt(hi, 16) : a);
+    });
+  let latin = "";
+  let ext = "";
+  for (const block of blocks) {
+    const file = path.basename(/url\(([^)]+)\)/.exec(block)?.[1] ?? "");
+    const range = /unicode-range:\s*([^;]+);/.exec(block)?.[1] ?? "";
+    if (range.startsWith("U+0000-00FF")) latin = file;
+    else if (covers(range, 0x20b1)) ext = file;
+  }
+  if (!latin || !ext) throw new Error("google.css has no IBM Plex Sans pair");
+  return {
+    latin,
+    ext,
+    blocks: blocks.filter((b) =>
+      [latin, ext].includes(path.basename(/url\(([^)]+)\)/.exec(b)![1]))
+    ),
+  };
+}
+
+interface NameRecord {
+  platform: number;
+  encoding: number;
+  language: number;
+  id: number;
+  text: string;
+}
+
+/** Every string of an OpenType `name` table, decoded. */
+function nameRecords(name: Buffer): NameRecord[] {
+  const count = name.readUInt16BE(2);
+  const strings = name.readUInt16BE(4);
+  return Array.from({ length: count }, (_, i) => {
+    const at = 6 + i * 12;
+    const platform = name.readUInt16BE(at);
+    const length = name.readUInt16BE(at + 8);
+    const offset = name.readUInt16BE(at + 10);
+    const raw = Buffer.from(
+      name.subarray(strings + offset, strings + offset + length)
+    );
+    return {
+      platform,
+      encoding: name.readUInt16BE(at + 2),
+      language: name.readUInt16BE(at + 4),
+      id: name.readUInt16BE(at + 6),
+      text:
+        platform === 1
+          ? raw.toString("latin1")
+          : raw.swap16().toString("utf16le"),
+    };
+  });
+}
+
+/** One Unicode subtable of a `cmap`: each character and the glyph it maps to. */
+interface CmapSubtable {
+  platform: number;
+  encoding: number;
+  format: number;
+  map: Map<number, number>;
+  /** Format 14 only: each variation sequence and its glyph ("default" for the base's). */
+  sequences: string[];
+}
+
+/**
+ * The Unicode subtables of an OpenType `cmap` (platform 0, and platform 3
+ * encodings 1 and 10), each read on its own: formats 4 and 12 as maps, and
+ * format 14 as its variation sequences. Any other format of a Unicode
+ * subtable throws, so a map is never read as empty.
+ */
+function cmapSubtables(cmap: Buffer): CmapSubtable[] {
+  const out: CmapSubtable[] = [];
+  const count = cmap.readUInt16BE(2);
+  for (let i = 0; i < count; i++) {
+    const platform = cmap.readUInt16BE(4 + i * 8);
+    const encoding = cmap.readUInt16BE(6 + i * 8);
+    const at = cmap.readUInt32BE(8 + i * 8);
+    const unicode =
+      platform === 0 || (platform === 3 && (encoding === 1 || encoding === 10));
+    if (!unicode) continue;
+    const format = cmap.readUInt16BE(at);
+    const map = new Map<number, number>();
+    const sequences: string[] = [];
+    const uni = (c: number) =>
+      `U+${c.toString(16).toUpperCase().padStart(4, "0")}`;
+    const u24 = (o: number) => cmap.readUIntBE(o, 3);
+    if (format === 14) {
+      const records = cmap.readUInt32BE(at + 6);
+      for (let r = 0; r < records; r++) {
+        const rec = at + 10 + r * 11;
+        const selector = u24(rec);
+        const defaults = cmap.readUInt32BE(rec + 3);
+        const others = cmap.readUInt32BE(rec + 7);
+        if (defaults) {
+          const ranges = cmap.readUInt32BE(at + defaults);
+          for (let g = 0; g < ranges; g++) {
+            const start = u24(at + defaults + 4 + g * 4);
+            const extra = cmap.readUInt8(at + defaults + 7 + g * 4);
+            for (let c = start; c <= start + extra; c++)
+              sequences.push(`${uni(c)} ${uni(selector)} default`);
+          }
+        }
+        if (others) {
+          const mappings = cmap.readUInt32BE(at + others);
+          for (let g = 0; g < mappings; g++) {
+            const c = u24(at + others + 4 + g * 5);
+            const glyph = cmap.readUInt16BE(at + others + 7 + g * 5);
+            sequences.push(`${uni(c)} ${uni(selector)} glyph ${glyph}`);
+          }
+        }
+      }
+    } else if (format === 12) {
+      const groups = cmap.readUInt32BE(at + 12);
+      for (let g = 0; g < groups; g++) {
+        const start = cmap.readUInt32BE(at + 16 + g * 12);
+        const end = cmap.readUInt32BE(at + 20 + g * 12);
+        const glyph = cmap.readUInt32BE(at + 24 + g * 12);
+        for (let c = start; c <= end; c++) map.set(c, glyph + c - start);
+      }
+    } else if (format === 4) {
+      const segs = cmap.readUInt16BE(at + 6) / 2;
+      const ends = at + 14;
+      const starts = ends + segs * 2 + 2;
+      const deltas = starts + segs * 2;
+      const ranges = deltas + segs * 2;
+      for (let s = 0; s < segs; s++) {
+        const end = cmap.readUInt16BE(ends + s * 2);
+        const start = cmap.readUInt16BE(starts + s * 2);
+        const delta = cmap.readUInt16BE(deltas + s * 2);
+        const rangeAt = ranges + s * 2;
+        const range = cmap.readUInt16BE(rangeAt);
+        for (let c = start; c <= end && c !== 0xffff; c++) {
+          let glyph: number;
+          if (range === 0) glyph = (c + delta) & 0xffff;
+          else {
+            glyph = cmap.readUInt16BE(rangeAt + range + (c - start) * 2);
+            if (glyph !== 0) glyph = (glyph + delta) & 0xffff;
+          }
+          if (glyph !== 0) map.set(c, glyph);
+        }
+      }
+    } else {
+      throw new Error(
+        `cmap (${platform},${encoding}): format ${format} is not read`
+      );
+    }
+    out.push({ platform, encoding, format, map, sequences });
+  }
+  return out;
+}
+
+/**
+ * `cmap` with one more subtable, a format 14 at platform 0 encoding 5 that
+ * maps one variation sequence, `base` then `selector`, to `glyph`. The
+ * other subtables keep their bytes.
+ */
+function withVariationSequence(
+  cmap: Buffer,
+  base: number,
+  selector: number,
+  glyph: number
+): Buffer {
+  const count = cmap.readUInt16BE(2);
+  const records = Array.from({ length: count }, (_, i) => ({
+    platform: cmap.readUInt16BE(4 + i * 8),
+    encoding: cmap.readUInt16BE(6 + i * 8),
+    offset: cmap.readUInt32BE(8 + i * 8) + 8,
+  }));
+  const body = cmap.subarray(4 + count * 8);
+  // Header, one selector record, one non-default UVS table with one mapping.
+  const sub = Buffer.alloc(30);
+  sub.writeUInt16BE(14, 0);
+  sub.writeUInt32BE(sub.length, 2);
+  sub.writeUInt32BE(1, 6);
+  sub.writeUIntBE(selector, 10, 3);
+  sub.writeUInt32BE(0, 13);
+  sub.writeUInt32BE(21, 17);
+  sub.writeUInt32BE(1, 21);
+  sub.writeUIntBE(base, 25, 3);
+  sub.writeUInt16BE(glyph, 28);
+  records.push({
+    platform: 0,
+    encoding: 5,
+    offset: 4 + (count + 1) * 8 + body.length,
+  });
+  records.sort((a, b) => a.platform - b.platform || a.encoding - b.encoding);
+  const head = Buffer.alloc(4 + (count + 1) * 8);
+  head.writeUInt16BE(cmap.readUInt16BE(0), 0);
+  head.writeUInt16BE(count + 1, 2);
+  records.forEach((r, i) => {
+    head.writeUInt16BE(r.platform, 4 + i * 8);
+    head.writeUInt16BE(r.encoding, 6 + i * 8);
+    head.writeUInt32BE(r.offset, 8 + i * 8);
+  });
+  return Buffer.concat([head, body, sub]);
+}
+
+/**
+ * What PRV-32's checks read from a WOFF2: its tables, axes, character map
+ * (every character, and each Unicode subtable's mapping), glyph count and
+ * names.
+ */
+interface FragmentSansFacts {
+  tables: string[];
+  axes: FontAxis[];
+  codepoints: Set<number>;
+  subtables: CmapSubtable[];
+  glyphs: number;
+  names: NameRecord[];
+}
+
+function fragmentSansFacts(font: Buffer): FragmentSansFacts {
+  const tables = woff2Tables(font);
+  const cmap = tables.get("cmap");
+  const name = tables.get("name");
+  const maxp = tables.get("maxp");
+  if (!cmap || !name || !maxp) throw new Error("no cmap, name or maxp table");
+  return {
+    tables: [...tables.keys()],
+    axes: fontAxes(tables.get("fvar")),
+    codepoints: fontCodepoints(cmap),
+    subtables: cmapSubtables(cmap),
+    glyphs: maxp.readUInt16BE(4),
+    names: nameRecords(name),
+  };
+}
+
+/** The tables the recipe keeps: the hinting, the layout and the variations. */
+const FRAGMENT_SANS_TABLES = [
+  "fpgm",
+  "prep",
+  "cvt ",
+  "cvar",
+  "GPOS",
+  "GSUB",
+  "GDEF",
+  "fvar",
+  "gvar",
+  "HVAR",
+  "MVAR",
+  "avar",
+] as const;
+
+/**
+ * What the cut lacks against the board's pinned pair (PRV-32 AC2): every kept
+ * table, one weight axis from 400 to 600, the Latin file's character map plus
+ * U+20B1 (which the Latin Extended file has), no name-table string containing
+ * "Plex", and the Latin file's copyright (ID 0) and licence URL (ID 14).
+ * The character map is compared one Unicode subtable at a time, character to
+ * glyph: each of the Latin file's subtables, with the same glyph for every
+ * character (the recipe keeps the Latin file's glyph order), plus U+20B1 on
+ * the glyph the recipe appends, the same one in every subtable.
+ */
+function fragmentSansProblems(
+  cut: FragmentSansFacts,
+  latin: FragmentSansFacts,
+  ext: FragmentSansFacts
+): string[] {
+  const problems: string[] = [];
+  const u = (c: number) => `U+${c.toString(16).toUpperCase().padStart(4, "0")}`;
+  for (const t of FRAGMENT_SANS_TABLES) {
+    if (!cut.tables.includes(t)) problems.push(`no ${JSON.stringify(t)} table`);
+  }
+  const axes = cut.axes.map((a) => `${a.tag} ${a.min} to ${a.max}`).join(", ");
+  if (axes !== "wght 400 to 600") {
+    problems.push(`axes [${axes}], not wght 400 to 600`);
+  }
+  if (!ext.codepoints.has(0x20b1)) {
+    problems.push("the Latin Extended pin has no U+20B1");
+  }
+  // The appended glyph: one past the Latin file's last.
+  const peso = latin.glyphs;
+  if (cut.glyphs !== latin.glyphs + 1) {
+    problems.push(
+      `${cut.glyphs} glyphs, not the Latin pin's ${latin.glyphs} and one`
+    );
+  }
+  const id = (t: CmapSubtable) => `cmap (${t.platform},${t.encoding})`;
+  const ids = (f: FragmentSansFacts) => f.subtables.map(id).join(", ");
+  if (ids(cut) !== ids(latin)) {
+    problems.push(
+      `subtables [${ids(cut)}], not the Latin pin's [${ids(latin)}]`
+    );
+  }
+  // The Latin pin has no variation sequences (format 14), so the cut has
+  // none either.
+  for (const t of cut.subtables.filter((x) => x.format === 14)) {
+    problems.push(
+      `${id(t)}: variation sequences, which the Latin pin has none of: ${t.sequences.join(", ")}`
+    );
+  }
+  for (const pin of latin.subtables) {
+    const sub = cut.subtables.find((t) => id(t) === id(pin));
+    if (!sub) continue;
+    const want = new Map([...pin.map, [0x20b1, peso]]);
+    const missing = [...want.keys()].filter((c) => !sub.map.has(c));
+    const extra = [...sub.map.keys()].filter((c) => !want.has(c));
+    const moved = [...want].filter(
+      ([c, g]) => sub.map.has(c) && sub.map.get(c) !== g
+    );
+    if (missing.length) {
+      problems.push(`${id(sub)}: missing ${missing.map(u).join(" ")}`);
+    }
+    if (extra.length) {
+      problems.push(`${id(sub)}: not in the pins: ${extra.map(u).join(" ")}`);
+    }
+    for (const [c, g] of moved) {
+      problems.push(
+        `${id(sub)}: ${u(c)} maps to glyph ${sub.map.get(c)}, not ${g}`
+      );
+    }
+  }
+  for (const n of cut.names) {
+    if (/plex/i.test(n.text)) {
+      problems.push(
+        `name ID ${n.id} contains "Plex": ${JSON.stringify(n.text)}`
+      );
+    }
+  }
+  for (const id of [0, 14]) {
+    const of = (f: FragmentSansFacts) =>
+      JSON.stringify(f.names.filter((n) => n.id === id));
+    if (of(latin) === "[]" || of(cut) !== of(latin)) {
+      problems.push(`name ID ${id} is not the board's`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * D16's built SHA-256 in a register's markdown: its Built cell, read through
+ * the register's parser, is exactly the built family and one SHA-256.
+ */
+function d16Sha(markdown: string): string {
+  const d16 = parseDeviations(markdown).find((d) => d.id === "D16");
+  if (!d16) throw new Error("no D16 in the register");
+  const sha = new RegExp(
+    `^${FRAGMENT_FAMILY["IBM Plex Sans"]} sha256:([0-9a-f]{64})$`
+  ).exec(d16.built)?.[1];
+  if (!sha) {
+    throw new Error(
+      `D16's built cell is not "${FRAGMENT_FAMILY["IBM Plex Sans"]} sha256:<hex>": ${JSON.stringify(d16.built)}`
+    );
+  }
+  return sha;
+}
+
+/**
+ * The cut from before PRV-32, from the PR base: on PRV-32's own PR that is
+ * the base itself; on any later build it is the parent of the commit that
+ * added PRV-32's ticket, the base PRV-32 was judged against. Its D16 there
+ * must name its bytes.
+ */
+function preCut(): { commit: string; bytes: Buffer } {
+  const range = prRange();
+  let commit: string;
+  if (range && !gitOk("cat-file", "-e", `${range.base}:${TICKET_32}`)) {
+    commit = range.base;
+  } else {
+    const head = range?.head ?? prHead();
+    const added = git(
+      "log",
+      "--diff-filter=A",
+      "--format=%H",
+      head,
+      "--",
+      TICKET_32
+    )
+      .split("\n")
+      .filter(Boolean)
+      .at(-1);
+    if (!added) throw new Error(`no commit before ${head} adds ${TICKET_32}`);
+    commit = git("rev-parse", "--verify", `${added}^1`);
+  }
+  const bytes = execFileSync("git", ["show", `${commit}:${PLEX_FILE}`], {
+    cwd: ROOT,
+    env: gitEnv(),
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const recorded = d16Sha(git("show", `${commit}:${DEVIATIONS}`));
+  if (sha256Of(bytes) !== recorded) {
+    throw new Error(`${commit}: the cut is not the one its D16 names`);
+  }
+  return { commit, bytes };
+}
+
+/**
+ * PRV-31's width table, every sample row: the IBM Plex Sans texts and
+ * controls the boards' references hold on the AI and Finance plates, with
+ * the board pair's width and the PR base cut's difference from it as PRV-31
+ * measured them in Linux Chromium.
+ */
+const WIDTH_SAMPLES = [
+  {
+    plate: "Finance",
+    section: "home/plate-finance-interior",
+    sample: "control:4",
+    where: "range-dark-desktop dark/plate-next",
+    text: "Bill",
+    size: 13,
+    weight: 400,
+    board: 19,
+    oldDiff: -2,
+  },
+  {
+    plate: "Finance",
+    section: "home/plate-finance-interior",
+    sample: "control:5",
+    where: "range-dark-desktop dark/plate-next",
+    text: "Due",
+    size: 13,
+    weight: 600,
+    board: 24,
+    oldDiff: 1,
+  },
+  {
+    plate: "Finance",
+    section: "home/plate-finance-interior",
+    sample: "control:6",
+    where: "range-dark-desktop dark/plate-next",
+    text: "Amount",
+    size: 13,
+    weight: 400,
+    board: 45,
+    oldDiff: 1,
+  },
+  {
+    plate: "AI",
+    section: "home/plate-ai-interior",
+    sample: "control:0",
+    where: "range-dark-desktop dark/tab-ai",
+    text: "Draft a reply",
+    size: 14,
+    weight: 600,
+    board: 81,
+    oldDiff: 5,
+  },
+  {
+    plate: "AI",
+    section: "home/plate-ai-interior",
+    sample: "text:4",
+    where: "range-dark-desktop dark/tab-ai",
+    text: "Customer message",
+    size: 13,
+    weight: 600,
+    board: 113,
+    oldDiff: 12,
+  },
+  {
+    plate: "AI",
+    section: "home/plate-ai-interior",
+    sample: "text:5",
+    where: "range-dark-desktop dark/tab-ai",
+    text: "Our invoices keep going out late, and tw",
+    size: 15,
+    weight: 400,
+    board: 273,
+    oldDiff: 7,
+  },
+  {
+    plate: "AI",
+    section: "home/plate-ai-interior",
+    sample: "text:6",
+    where: "range-dark-desktop dark/tab-ai",
+    text: "Reply draft",
+    size: 13,
+    weight: 600,
+    board: 68,
+    oldDiff: 5,
+  },
+  {
+    plate: "AI",
+    section: "home/plate-ai-interior",
+    sample: "text:7",
+    where: "range-dark-desktop dark/tab-ai",
+    text: "The draft appears here as it is written.",
+    size: 15,
+    weight: 400,
+    board: 261,
+    oldDiff: 6,
+  },
+  {
+    plate: "AI",
+    section: "home/plate-ai-interior",
+    sample: "text:8",
+    where: "range-dark-desktop dark/tab-ai",
+    text: "Nothing is sent until you say so.",
+    size: 13,
+    weight: 400,
+    board: 179,
+    oldDiff: 6,
+  },
+  {
+    plate: "Finance",
+    section: "home/plate-finance-interior",
+    sample: "text:1",
+    where: "range-phone dark/plate-next",
+    text: "Bills due, December",
+    size: 15,
+    weight: 600,
+    board: 137,
+    oldDiff: 8,
+  },
+  {
+    plate: "Finance",
+    section: "home/plate-finance-interior",
+    sample: "text:2",
+    where: "range-phone dark/plate-next",
+    text: "Available to spend ₱47,650.00",
+    size: 13,
+    weight: 400,
+    board: 183,
+    oldDiff: 0,
+  },
+] as const;
+
+interface WidthSample {
+  plate: string;
+  section: string;
+  sample: string;
+  where: string;
+  text: string;
+  size: number;
+  weight: number;
+  board: number;
+  oldDiff: number;
+}
+
+/**
+ * PRV-31's IBM Plex Sans samples, fixed: the eleven texts its width table
+ * recorded, each with its size, weight and tracking. A sample the boards
+ * gain later is not one of them.
+ */
+const PRV31_SAMPLES = [
+  '"Bill" 13px/400 tracking 0',
+  '"Due" 13px/600 tracking 0',
+  '"Amount" 13px/400 tracking 0',
+  '"Draft a reply" 14px/600 tracking 0',
+  '"Customer message" 13px/600 tracking 0',
+  '"Our invoices keep going out late, and tw" 15px/400 tracking 0',
+  '"Reply draft" 13px/600 tracking 0',
+  '"The draft appears here as it is written." 15px/400 tracking 0',
+  '"Nothing is sent until you say so." 13px/400 tracking 0',
+  '"Bills due, December" 15px/600 tracking 0',
+  '"Available to spend ₱47,650.00" 13px/400 tracking 0',
+] as const;
+
+/**
+ * How the width samples differ from PRV-31's (PRV-32 AC3): together they
+ * are PRV-31's eleven samples, once each, and each is the IBM Plex Sans key
+ * it names in the board capture it names, with that key's text, size,
+ * weight and tracking (0, as measured). The boards only validate the keys:
+ * other IBM Plex Sans samples on them are not PRV-31's and are not required.
+ */
+function widthSampleProblems(
+  samples: readonly WidthSample[],
+  spec: SpecFile
+): string[] {
+  const problems: string[] = [];
+  const plex = "ibm plex sans";
+  const ident = (
+    text: string,
+    size: number,
+    weight: number,
+    tracking: number
+  ) => `"${text}" ${size}px/${weight} tracking ${tracking}`;
+  const measured = new Set<string>();
+  for (const s of samples) {
+    const [board, capture] = s.where.split(" ");
+    const key = spec.boards[`${board}.dc.html`]?.captures[capture]?.rows[
+      s.section
+    ]?.keys.find((k) => k.key === s.sample);
+    const name = `${s.plate} ${s.sample} in ${s.where}`;
+    const got = ident(s.text, s.size, s.weight, 0);
+    if (!key?.type) {
+      problems.push(`${name}: no such sample on the board`);
+    } else if (key.type.family !== plex) {
+      problems.push(`${name}: the board sets it in ${key.type.family}`);
+    } else {
+      const want = ident(
+        key.label,
+        key.type.size,
+        key.type.weight,
+        key.type.tracking
+      );
+      if (want !== got)
+        problems.push(`${name}: the board has ${want}, not ${got}`);
+    }
+    if (measured.has(got)) problems.push(`${got} is measured twice`);
+    measured.add(got);
+  }
+  const fixed = new Set<string>(PRV31_SAMPLES);
+  for (const m of measured) {
+    if (!fixed.has(m)) problems.push(`${m} is not one of PRV-31's samples`);
+  }
+  for (const f of fixed) {
+    if (!measured.has(f)) problems.push(`PRV-31's sample ${f} is not measured`);
+  }
+  return problems;
+}
+
 // ===========================================================================
 
 test.describe("Range design system", () => {
@@ -1023,27 +1682,229 @@ test.describe("Range design system", () => {
     // The binary itself: its weight axis and character map, not the
     // declaration above.
     const cut = fontCut(fs.readFileSync(path.join(ROOT, PLEX_FILE)));
-    expect(plexCutProblems(cut), "the IBM Plex Sans cut").toEqual([]);
+    // PRV-32: the cut's character map is the board Latin pin's plus U+20B1
+    // (checked below), and the pin itself maps five combining marks outside
+    // the Latin range, so those are the only ones the cut has outside it.
+    const u = (c: number) =>
+      `U+${c.toString(16).toUpperCase().padStart(4, "0")}`;
+    const marks = [
+      ...fontCut(
+        fs.readFileSync(path.join(ROOT, BOARD_FONTS, plexPins().latin))
+      ).codepoints,
+    ].filter((c) => !LATIN_RANGE.some(([a, b]) => c >= a && c <= b));
+    expect(
+      marks.map(u),
+      "the board Latin pin's characters outside the Latin range"
+    ).toEqual(["U+0300", "U+0301", "U+0303", "U+0309", "U+0323"]);
+    expect(plexCutProblems(cut), "the IBM Plex Sans cut").toEqual([
+      `outside Latin: ${marks.map(u).join(" ")}`,
+    ]);
+    const latin = {
+      ...cut,
+      codepoints: new Set(
+        [...cut.codepoints].filter((c) => !marks.includes(c))
+      ),
+    };
+    expect(plexCutProblems(latin), "the cut without those marks").toEqual([]);
     // Controls: a static cut with the peso sign, a wider axis, a cut without
     // the peso sign and one with an extra script each fail.
     const wght = cut.axes[0];
     const without = (c: number) =>
-      new Set([...cut.codepoints].filter((p) => p !== c));
-    expect(plexCutProblems({ ...cut, axes: [] })).toEqual([
+      new Set([...latin.codepoints].filter((p) => p !== c));
+    expect(plexCutProblems({ ...latin, axes: [] })).toEqual([
       "axes [], not wght 400 to 600",
     ]);
     expect(
-      plexCutProblems({ ...cut, axes: [{ ...wght, max: 700 }] })
+      plexCutProblems({ ...latin, axes: [{ ...wght, max: 700 }] })
     ).toHaveLength(1);
-    expect(plexCutProblems({ ...cut, codepoints: without(0x20b1) })).toEqual([
+    expect(plexCutProblems({ ...latin, codepoints: without(0x20b1) })).toEqual([
       "no U+20B1",
     ]);
     expect(
       plexCutProblems({
-        ...cut,
-        codepoints: new Set([...cut.codepoints, 0x0410]),
+        ...latin,
+        codepoints: new Set([...latin.codepoints, 0x0410]),
       })
     ).toEqual(["outside Latin: U+0410"]);
+    // PRV-32: the recipe's cut of the board's pinned pair. It keeps the
+    // hinting, layout and variation tables, its character map is the Latin
+    // pin's plus U+20B1 from the Latin Extended pin, and no name says "Plex"
+    // but the copyright and licence URL are the board's.
+    const pins = plexPins();
+    const latinPin = fragmentSansFacts(
+      fs.readFileSync(path.join(ROOT, BOARD_FONTS, pins.latin))
+    );
+    const extPin = fragmentSansFacts(
+      fs.readFileSync(path.join(ROOT, BOARD_FONTS, pins.ext))
+    );
+    const facts = fragmentSansFacts(
+      fs.readFileSync(path.join(ROOT, PLEX_FILE))
+    );
+    expect(
+      fragmentSansProblems(facts, latinPin, extPin),
+      "the fragment sans against the board pins"
+    ).toEqual([]);
+    // Controls: each kept table, a wider axis, a lost or an extra character,
+    // a "Plex" name, and a changed copyright or licence URL each fail.
+    for (const t of FRAGMENT_SANS_TABLES) {
+      expect(
+        fragmentSansProblems(
+          { ...facts, tables: facts.tables.filter((x) => x !== t) },
+          latinPin,
+          extPin
+        ),
+        `without ${t}`
+      ).toEqual([`no ${JSON.stringify(t)} table`]);
+    }
+    expect(
+      fragmentSansProblems(
+        { ...facts, axes: [{ ...facts.axes[0], max: 700 }] },
+        latinPin,
+        extPin
+      )
+    ).toEqual(["axes [wght 400 to 700], not wght 400 to 600"]);
+    // The character map, one Unicode subtable at a time: both of the Latin
+    // pin's, and each character on the Latin pin's glyph.
+    expect(
+      facts.subtables.map((t) => [
+        t.platform,
+        t.encoding,
+        t.format,
+        t.map.size,
+      ]),
+      "the cut's Unicode subtables"
+    ).toEqual(
+      latinPin.subtables.map((t) => [
+        t.platform,
+        t.encoding,
+        t.format,
+        t.map.size + 1,
+      ])
+    );
+    expect(latinPin.subtables.length, "the Latin pin's subtables").toBe(2);
+    const edited = (
+      edit: (map: Map<number, number>) => void,
+      which = (t: CmapSubtable) => t.platform === 3
+    ) => ({
+      ...facts,
+      subtables: facts.subtables.map((t) => {
+        if (!which(t)) return t;
+        const map = new Map(t.map);
+        edit(map);
+        return { ...t, map };
+      }),
+    });
+    const glyphOf = (c: number) => facts.subtables[0].map.get(c)!;
+    expect(glyphOf(0x41), "U+0041 and U+0042 are different glyphs").not.toBe(
+      glyphOf(0x42)
+    );
+    expect(
+      fragmentSansProblems(
+        edited((m) => m.delete(0x41)),
+        latinPin,
+        extPin
+      ),
+      "a character gone from one subtable only"
+    ).toEqual(["cmap (3,1): missing U+0041"]);
+    expect(
+      fragmentSansProblems(
+        edited(
+          (m) => m.set(0x0100, glyphOf(0x41)),
+          (t) => t.platform === 0
+        ),
+        latinPin,
+        extPin
+      )
+    ).toEqual(["cmap (0,3): not in the pins: U+0100"]);
+    expect(
+      fragmentSansProblems(
+        edited((m) => m.set(0x41, glyphOf(0x42))),
+        latinPin,
+        extPin
+      ),
+      "an existing character remapped"
+    ).toEqual([
+      `cmap (3,1): U+0041 maps to glyph ${glyphOf(0x42)}, not ${glyphOf(0x41)}`,
+    ]);
+    expect(
+      fragmentSansProblems(
+        edited(
+          (m) => m.set(0x20b1, glyphOf(0x50)),
+          () => true
+        ),
+        latinPin,
+        extPin
+      ),
+      "the peso sign on an existing glyph"
+    ).toEqual([
+      `cmap (0,3): U+20B1 maps to glyph ${glyphOf(0x50)}, not ${latinPin.glyphs}`,
+      `cmap (3,1): U+20B1 maps to glyph ${glyphOf(0x50)}, not ${latinPin.glyphs}`,
+    ]);
+    expect(
+      fragmentSansProblems(
+        { ...facts, subtables: facts.subtables.slice(1) },
+        latinPin,
+        extPin
+      )
+    ).toEqual([
+      "subtables [cmap (3,1)], not the Latin pin's [cmap (0,3), cmap (3,1)]",
+    ]);
+    // Control: a variation sequence planted in the cut's own cmap bytes,
+    // U+0030 U+FE0F to the glyph for "1", fails: the Latin pin has none.
+    const cmapBytes = woff2Tables(
+      fs.readFileSync(path.join(ROOT, PLEX_FILE))
+    ).get("cmap")!;
+    const planted = cmapSubtables(
+      withVariationSequence(cmapBytes, 0x30, 0xfe0f, glyphOf(0x31))
+    );
+    expect(
+      planted.filter((t) => t.format !== 14),
+      "the planted cmap keeps the cut's own subtables"
+    ).toEqual(facts.subtables);
+    const sequence = `U+0030 U+FE0F glyph ${glyphOf(0x31)}`;
+    expect(
+      planted
+        .filter((t) => t.format === 14)
+        .map((t) => [t.platform, t.encoding, t.sequences]),
+      "the planted variation sequence"
+    ).toEqual([[0, 5, [sequence]]]);
+    expect(
+      fragmentSansProblems({ ...facts, subtables: planted }, latinPin, extPin),
+      "a format 14 subtable"
+    ).toEqual([
+      "subtables [cmap (0,3), cmap (0,5), cmap (3,1)], not the Latin pin's [cmap (0,3), cmap (3,1)]",
+      `cmap (0,5): variation sequences, which the Latin pin has none of: ${sequence}`,
+    ]);
+    expect(
+      fragmentSansProblems(
+        { ...facts, glyphs: facts.glyphs + 1 },
+        latinPin,
+        extPin
+      )
+    ).toEqual([
+      `${facts.glyphs + 1} glyphs, not the Latin pin's ${latinPin.glyphs} and one`,
+    ]);
+    const renamed = (id: number, text: string) => ({
+      ...facts,
+      names: facts.names.map((n) => (n.id === id ? { ...n, text } : n)),
+    });
+    expect(
+      fragmentSansProblems(renamed(1, "IBM Plex Sans"), latinPin, extPin)
+    ).toEqual(['name ID 1 contains "Plex": "IBM Plex Sans"']);
+    for (const id of [0, 14]) {
+      expect(
+        fragmentSansProblems(renamed(id, "changed"), latinPin, extPin)
+      ).toEqual([`name ID ${id} is not the board's`]);
+    }
+    // The board's Latin file itself is not the cut.
+    expect(fragmentSansProblems(latinPin, latinPin, extPin)).toEqual(
+      expect.arrayContaining([
+        "axes [wght 100 to 700], not wght 400 to 600",
+        "cmap (0,3): missing U+20B1",
+        "cmap (3,1): missing U+20B1",
+        'name ID 1 contains "Plex": "IBM Plex Sans"',
+      ])
+    );
     const plexBytes = fs.statSync(path.join(ROOT, PLEX_FILE)).size;
     expect(plexBytes, "IBM Plex Sans file size").toBeLessThanOrEqual(40 * KIB);
     expect(
@@ -1307,12 +2168,18 @@ test.describe("Range design system", () => {
     }
     const withFragments = await fragmentWatch();
     // The fragment faces are self-hosted from PRV-26 on, so their bytes are
-    // the ones PRV-26 recorded, not the Google files PRV-2 recorded.
-    const recorded = (JSON.parse(read(PERF_26)) as PerfRecord)
-      .fragment_font_bytes;
+    // the ones PRV-26 recorded, not the Google files PRV-2 recorded. PRV-32
+    // rebuilt the IBM Plex Sans cut, so its bytes are the committed file's.
+    const recorded: Record<string, number> = {
+      ...(JSON.parse(read(PERF_26)) as PerfRecord).fragment_font_bytes,
+      "IBM Plex Sans": plexBytes,
+    };
     for (const [face, family] of Object.entries(FRAGMENT_FAMILY)) {
       const bytes = bytesOf(withFragments, new RegExp(`^${family}$`));
-      expect(recorded[face], `${PERF} records the ${face} bytes`).toBe(bytes);
+      expect(
+        recorded[face],
+        `${face === "IBM Plex Sans" ? PLEX_FILE : PERF_26} records the ${face} bytes`
+      ).toBe(bytes);
       expect(
         bytes,
         `${face} is requested where its fragment renders`
@@ -2443,6 +3310,444 @@ test.describe("Range design system", () => {
     } finally {
       await proxy.close();
     }
+
+    // PRV-32: D16 binds the rebuilt cut alone. With the PR base's cut served
+    // in its place, the same comparison fails the IBM Plex Sans font pin.
+    const before = preCut();
+    const cut = fs.readFileSync(path.join(ROOT, PLEX_FILE));
+    expect(sha256Of(before.bytes), "the PR base's cut differs").not.toBe(
+      sha256Of(cut)
+    );
+    expect(sha256Of(cut), "D16 names the committed cut").toBe(
+      d16Sha(read(DEVIATIONS))
+    );
+    const old = await swapFontProxy(
+      baseURL!,
+      { sha256: sha256Of(cut), body: before.bytes },
+      FRAGMENT_FIXTURES
+    );
+    try {
+      for (const row of rows) {
+        const result = await checkSite({
+          dir,
+          baseURL: old.url,
+          browser,
+          only: {
+            rows: [row.id],
+            states: [row.states[0]],
+            widths: ["1440"],
+            themes: ["light"],
+            rm: false,
+          },
+          boards: { sections, merged, deviations: boards.deviations },
+        });
+        expect(
+          result.checked,
+          `${row.id} compared with the base cut`
+        ).toHaveLength(1);
+        // The face's pin names the base cut's own digest against D16's.
+        const pins = plexFailures(result.failures)
+          .filter(
+            (f) =>
+              f.property.startsWith(`font ${plex} `) &&
+              String(f.expected).startsWith("loaded from the signed file alone")
+          )
+          .map((f) => ({
+            section: f.section,
+            property: f.property,
+            expected: String(f.expected),
+            actual: String(f.actual).replace(
+              /^\S+\.woff2 with /,
+              "<file> with "
+            ),
+          }));
+        expect(pins, `${row.id}: the base cut fails D16's pin`).toEqual([
+          {
+            section: row.id,
+            property: `font ${plex} 400 600`,
+            expected: `loaded from the signed file alone, sha256 ${d16Sha(read(DEVIATIONS))}`,
+            actual: `<file> with sha256 ${sha256Of(before.bytes)}`,
+          },
+        ]);
+      }
+      expect(old.swapped(), "the cut's bytes were swapped").toBeGreaterThan(0);
+    } finally {
+      await old.close();
+    }
+  });
+
+  test("the committed fragment sans matches the recorded recipe hash", () => {
+    const testInfo = test.info();
+    chromiumOnly(testInfo);
+    // PRV-32 AC1, on every build: D16's built hash is the recipe's output,
+    // and the committed file is that output.
+    const recorded = d16Sha(read(DEVIATIONS));
+    const committed = sha256Of(fs.readFileSync(path.join(ROOT, PLEX_FILE)));
+    testInfo.annotations.push({
+      type: "fragment sans",
+      description: `committed sha256:${committed}, D16 sha256:${recorded}`,
+    });
+    expect(committed, `${PLEX_FILE} against D16 in ${DEVIATIONS}`).toBe(
+      recorded
+    );
+    // Control: a register naming other bytes does not match.
+    expect(d16Sha(read(DEVIATIONS).replace(recorded, "0".repeat(64)))).not.toBe(
+      committed
+    );
+    // Control: the digest outside D16's Built cell is not D16's. With the
+    // Built cell naming another font and the committed digest in the From
+    // cell, the register has no D16 hash.
+    const register = read(DEVIATIONS);
+    const row = register.split("\n").find((l) => /^\|\s*D16\s*\|/.test(l))!;
+    const cell = `\`${FRAGMENT_FAMILY["IBM Plex Sans"]} sha256:${recorded}\``;
+    expect(
+      row.split(cell),
+      "D16's Built cell holds the digest once"
+    ).toHaveLength(2);
+    const wrongCell = row
+      .replace(cell, `\`otherFont sha256:${"0".repeat(64)}\``)
+      .replace(/(\| )the cut keeps /, `$1${cell} the cut keeps `);
+    expect(wrongCell, "the digest moved to the From cell").toContain(
+      `${cell} the cut keeps `
+    );
+    const moved = register.replace(row, wrongCell);
+    expect(parseDeviations(moved).find((d) => d.id === "D16")?.from).toContain(
+      recorded
+    );
+    expect(() => d16Sha(moved), "the digest in the From cell").toThrow(
+      /D16's built cell is not/
+    );
+  });
+
+  test("the fragment sans rebuilds from the board pins", () => {
+    const testInfo = test.info();
+    chromiumOnly(testInfo);
+    test.setTimeout(180_000);
+    // PRV-32 AC1: the recipe, run twice in its pinned environment on the
+    // board pins, writes the committed bytes both times. Only a missing
+    // environment skips; a recipe error or a byte mismatch fails.
+    const python = recipePython();
+    test.skip(
+      !fs.existsSync(python),
+      `the pinned recipe environment is unavailable: no interpreter at ${python} (set FONTS_VENV; see scripts/fonts/README.md)`
+    );
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), "prv32-recipe-"));
+    try {
+      const hashes: string[] = [];
+      for (const n of [1, 2]) {
+        const file = path.join(out, `run-${n}.woff2`);
+        const run = spawnSync(python, ["-I", RECIPE, "--out", file], {
+          cwd: ROOT,
+          env: gitEnv(),
+          encoding: "utf8",
+          timeout: 120_000,
+        });
+        if (
+          run.status === 2 &&
+          run.stderr.startsWith("unpinned environment:")
+        ) {
+          test.skip(
+            true,
+            `the pinned recipe environment is unavailable: ${run.stderr.trim()}`
+          );
+        }
+        expect(
+          run.status,
+          `recipe run ${n}: ${run.stderr || run.error?.message}`
+        ).toBe(0);
+        hashes.push(sha256Of(fs.readFileSync(file)));
+      }
+      const committed = sha256Of(fs.readFileSync(path.join(ROOT, PLEX_FILE)));
+      testInfo.annotations.push({
+        type: "recipe runs",
+        description: `run 1 sha256:${hashes[0]}, run 2 sha256:${hashes[1]}, committed sha256:${committed}`,
+      });
+      expect(hashes[1], "two runs give the same bytes").toBe(hashes[0]);
+      expect(
+        Buffer.compare(
+          fs.readFileSync(path.join(out, "run-1.woff2")),
+          fs.readFileSync(path.join(ROOT, PLEX_FILE))
+        ),
+        "the recipe's output against the committed file, byte for byte"
+      ).toBe(0);
+      expect(hashes[0], "the recipe's output against D16").toBe(
+        d16Sha(read(DEVIATIONS))
+      );
+    } finally {
+      fs.rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  test("the fragment sans sets the boards' widths", async ({ page }) => {
+    const testInfo = test.info();
+    chromiumOnly(testInfo);
+    test.skip(
+      process.platform !== "linux",
+      "the boards were drawn in Linux Chromium, where hinting rounds each advance"
+    );
+    // PRV-32 AC3: each of PRV-31's samples, set in the cut, is within 0.5px
+    // of the board's pinned Latin and Latin Extended pair. Control: the PR
+    // base's cut misses by more than 0.5px wherever PRV-31 recorded that.
+    //
+    // First, the samples are PRV-31's eleven, the Finance peso total among
+    // them, each as its board key has it.
+    const spec = loadBoards(path.join(ROOT, "docs/boards")).spec;
+    expect(
+      widthSampleProblems(WIDTH_SAMPLES, spec),
+      "the width samples against the boards"
+    ).toEqual([]);
+    expect(WIDTH_SAMPLES).toHaveLength(11);
+    const total = WIDTH_SAMPLES.find((s) => s.text.includes("₱"));
+    expect(total, "the Finance peso total").toMatchObject({
+      plate: "Finance",
+      sample: "text:2",
+      text: "Available to spend ₱47,650.00",
+    });
+    // Controls: without the peso total, with a changed text, size or
+    // weight, or a sample measured twice, the samples are not PRV-31's.
+    const totalIdent = '"Available to spend ₱47,650.00" 13px/400 tracking 0';
+    expect(
+      widthSampleProblems(
+        WIDTH_SAMPLES.filter((s) => s !== total),
+        spec
+      )
+    ).toEqual([`PRV-31's sample ${totalIdent} is not measured`]);
+    const changed = (edit: Partial<WidthSample>) =>
+      widthSampleProblems(
+        WIDTH_SAMPLES.map((s) => (s === total ? { ...s, ...edit } : s)),
+        spec
+      );
+    const totalName = "Finance text:2 in range-phone dark/plate-next";
+    const edited = '"Available to spend 47,650.00" 13px/400 tracking 0';
+    expect(changed({ text: "Available to spend 47,650.00" })).toEqual([
+      `${totalName}: the board has ${totalIdent}, not ${edited}`,
+      `${edited} is not one of PRV-31's samples`,
+      `PRV-31's sample ${totalIdent} is not measured`,
+    ]);
+    expect(changed({ size: 14 })).toHaveLength(3);
+    expect(changed({ weight: 600 })).toHaveLength(3);
+    expect(changed({ sample: "text:9" })).toEqual([
+      `Finance text:9 in range-phone dark/plate-next: the board sets it in red hat text`,
+    ]);
+    expect(changed({ sample: "text:99" })).toEqual([
+      `Finance text:99 in range-phone dark/plate-next: no such sample on the board`,
+    ]);
+    expect(widthSampleProblems([...WIDTH_SAMPLES, total!], spec)).toEqual([
+      `${totalIdent} is measured twice`,
+    ]);
+    // Control: a board that gains an IBM Plex Sans sample of its own leaves
+    // PRV-31's samples as they are.
+    const grown = structuredClone(spec);
+    const phone =
+      grown.boards["range-phone.dc.html"].captures["dark/plate-next"].rows[
+        "home/plate-finance-interior"
+      ]!;
+    const like = phone.keys.find((k) => k.key === "text:2")!;
+    phone.keys.push({
+      ...like,
+      key: "text:98",
+      label: "A sample added later",
+      type: { ...like.type!, size: 17 },
+    });
+    expect(
+      grown.boards["range-phone.dc.html"].captures["dark/plate-next"].rows[
+        "home/plate-finance-interior"
+      ]!.keys.some((k) => k.label === "A sample added later"),
+      "the added board sample"
+    ).toBe(true);
+    expect(
+      widthSampleProblems(WIDTH_SAMPLES, grown),
+      "with an IBM Plex Sans sample added to a board"
+    ).toEqual([]);
+
+    const pins = plexPins();
+    const data = (buf: Buffer) =>
+      `data:font/woff2;base64,${buf.toString("base64")}`;
+    const board = pins.blocks.map((block) => {
+      const url = /url\(([^)]+)\)/.exec(block)![1];
+      return block
+        .replace(/font-family:\s*['"]IBM Plex Sans['"]/, "font-family: 'Board'")
+        .replace(
+          url,
+          data(
+            fs.readFileSync(path.join(ROOT, BOARD_FONTS, path.basename(url)))
+          )
+        );
+    });
+    const before = preCut();
+    const cut = fs.readFileSync(path.join(ROOT, PLEX_FILE));
+    expect(sha256Of(before.bytes), "the PR base's cut differs").not.toBe(
+      sha256Of(cut)
+    );
+    // The cut as lib/fonts.ts declares it: one face, weights 400 to 600.
+    const face = (family: string, buf: Buffer) =>
+      `@font-face { font-family: '${family}'; font-style: normal; font-weight: 400 600; src: url(${data(buf)}) format('woff2'); }`;
+    await page.setContent(
+      `<!doctype html><style>${[...board, face("Cut", cut), face("Base", before.bytes)].join("\n")}</style><div id="host"></div>`
+    );
+    const measured = await page.evaluate(async (samples) => {
+      const host = document.getElementById("host")!;
+      const out: Record<string, { width: number; faces: number }>[] = [];
+      for (const s of samples) {
+        const row: Record<string, { width: number; faces: number }> = {};
+        for (const family of ["Board", "Cut", "Base"]) {
+          const faces = await document.fonts.load(
+            `${s.weight} ${s.size}px '${family}'`,
+            s.text
+          );
+          const el = document.createElement("span");
+          el.textContent = s.text;
+          el.style.cssText = `font-family: '${family}'; font-size: ${s.size}px; font-weight: ${s.weight}; letter-spacing: 0; white-space: nowrap`;
+          host.append(el);
+          row[family] = {
+            width: el.getBoundingClientRect().width,
+            faces: faces.filter((f) => f.status === "loaded").length,
+          };
+        }
+        out.push(row);
+      }
+      return out;
+    }, WIDTH_SAMPLES);
+    type Measure = { width: number; faces: number };
+    const rows = WIDTH_SAMPLES.map((s, i) => ({
+      ...s,
+      ...(measured[i] as Record<"Board" | "Cut" | "Base", Measure>),
+    }));
+    const name = (r: (typeof rows)[number]) =>
+      `${r.plate} ${r.sample} "${r.text}" ${r.size}px/${r.weight}`;
+    testInfo.annotations.push({
+      type: "widths (board, cut, base)",
+      description: rows
+        .map(
+          (r) => `${name(r)}: ${r.Board.width}, ${r.Cut.width}, ${r.Base.width}`
+        )
+        .join("; "),
+    });
+    // Every face loaded: the board pair draws the peso sign from its Latin
+    // Extended file, and each cut is one face.
+    for (const r of rows) {
+      expect(
+        [r.Board.faces, r.Cut.faces, r.Base.faces],
+        `${name(r)}: faces loaded`
+      ).toEqual([/₱/.test(r.text) ? 2 : 1, 1, 1]);
+    }
+    expect(
+      rows
+        .filter((r) => Math.abs(r.Cut.width - r.Board.width) > 0.5)
+        .map((r) => `${name(r)}: cut ${r.Cut.width}, board ${r.Board.width}`),
+      "samples the cut sets more than 0.5px from the board pair"
+    ).toEqual([]);
+    const controls = rows.filter((r) => Math.abs(r.oldDiff) > 0.5);
+    expect(controls.length, "rows PRV-31 recorded as off").toBe(10);
+    expect(
+      controls
+        .filter((r) => Math.abs(r.Base.width - r.Board.width) <= 0.5)
+        .map((r) => `${name(r)}: base ${r.Base.width}, board ${r.Board.width}`),
+      `control: samples the PR base's cut (${before.commit}) sets within 0.5px`
+    ).toEqual([]);
+  });
+
+  test("changes stay within PRV-32 scope", async () => {
+    const testInfo = test.info();
+    chromiumOnly(testInfo);
+    // PRV-32 AC5. A pull request build must carry both SHAs.
+    if (
+      process.env.CI &&
+      process.env.GITHUB_EVENT_NAME?.startsWith("pull_request")
+    ) {
+      for (const name of ["PR_BASE_SHA", "PR_HEAD_SHA"]) {
+        expect(
+          process.env[name]?.trim(),
+          `a pull request build sets ${name}`
+        ).toBeTruthy();
+      }
+    }
+    const range = prRange();
+    test.skip(!range, `${NO_PR}: PRV-32's scope is checked on its own PR.`);
+    const { base, head } = range as PrRange;
+    test.skip(
+      gitOk("cat-file", "-e", `${base}:${TICKET_32}`),
+      `${base} already holds ${TICKET_32}: PRV-32's scope is checked on its own PR.`
+    );
+    // The scenario applies: its base (PR_BASE_SHA, or the merge base with
+    // origin/main) lacks the ticket. It judges the range it is given, so
+    // both ends must be given, locally too, never the fallbacks.
+    for (const name of ["PR_BASE_SHA", "PR_HEAD_SHA"]) {
+      expect(
+        process.env[name]?.trim(),
+        `PRV-32's scope check is given ${name}`
+      ).toBeTruthy();
+    }
+    expect(
+      gitOk("cat-file", "-e", `${head}:${TICKET_32}`),
+      "the PR introduces its ticket"
+    ).toBe(true);
+    expect(
+      gitOk("merge-base", base, head),
+      `the merge base of ${base} and ${head}`
+    ).toBe(true);
+
+    // Files: only Scope's, both paths of a rename, from the merge base.
+    const changed = execFileSync(
+      "git",
+      ["diff", "--name-only", "--no-renames", `${base}...${head}`],
+      { cwd: ROOT, encoding: "utf8", env: gitEnv() }
+    )
+      .split("\n")
+      .filter(Boolean);
+    expect(changed, "the PR's ticket is in its diff").toContain(TICKET_32);
+    expect(
+      changed.filter((f) => !inScope32(f)),
+      "files changed outside PRV-32's Scope"
+    ).toEqual([]);
+    // Control: a path outside Scope, and one beside a Scope directory, fail.
+    expect(
+      [
+        "docs/perf/prv-26.json",
+        "scripts/fontsx.py",
+        "scripts/fonts/x.py",
+      ].filter((f) => !inScope32(f))
+    ).toEqual(["docs/perf/prv-26.json", "scripts/fontsx.py"]);
+
+    // The ibmPlexSans declaration and every option as at the base.
+    const before = git("show", `${base}:${FONTS}`);
+    const after = git("show", `${head}:${FONTS}`);
+    const problems = (source: string) => {
+      const out: string[] = [];
+      const decl = declaration(source, "ibmPlexSans");
+      if (!decl) return ["no ibmPlexSans declaration"];
+      if (decl !== declaration(before, "ibmPlexSans"))
+        out.push("the declaration differs from the base");
+      if (
+        !sameOptions(
+          astOptions(source, "ibmPlexSans"),
+          astOptions(before, "ibmPlexSans")
+        )
+      )
+        out.push("the options differ from the base");
+      return out;
+    };
+    expect(problems(after), "ibmPlexSans at the head").toEqual([]);
+    // Controls: a changed option and a changed loader each fail.
+    expect(
+      problems(
+        after.replace(
+          'variable: "--font-ibm-plex-sans",\n  display: "swap",\n  preload: false,',
+          'variable: "--font-ibm-plex-sans",\n  display: "swap",\n  preload: true,'
+        )
+      )
+    ).toEqual([
+      "the declaration differs from the base",
+      "the options differ from the base",
+    ]);
+    expect(
+      problems(
+        after.replace(
+          '= localFont({\n  src: "../app/fonts/ibm',
+          '= Manrope({\n  src: "../app/fonts/ibm'
+        )
+      )
+    ).toEqual(["the declaration differs from the base"]);
   });
 
   test("changes stay within PRV-26 scope", async () => {
