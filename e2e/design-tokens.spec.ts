@@ -25,6 +25,7 @@ import { describe, type Failure } from "../scripts/boards/compare";
 import {
   WIDTHS,
   loadBoards,
+  parseDeviations,
   stateName,
   type Deviation,
 } from "../scripts/boards/model";
@@ -882,13 +883,21 @@ function fragmentSansProblems(
   return problems;
 }
 
-/** D16's built SHA-256 in a register's markdown. */
+/**
+ * D16's built SHA-256 in a register's markdown: its Built cell, read through
+ * the register's parser, is exactly the built family and one SHA-256.
+ */
 function d16Sha(markdown: string): string {
-  const d16 = markdown.split("\n").find((l) => /^\|\s*D16\s*\|/.test(l));
+  const d16 = parseDeviations(markdown).find((d) => d.id === "D16");
+  if (!d16) throw new Error("no D16 in the register");
   const sha = new RegExp(
-    `\`${FRAGMENT_FAMILY["IBM Plex Sans"]} sha256:([0-9a-f]{64})\``
-  ).exec(d16 ?? "")?.[1];
-  if (!sha) throw new Error("no D16 built hash in the register");
+    `^${FRAGMENT_FAMILY["IBM Plex Sans"]} sha256:([0-9a-f]{64})$`
+  ).exec(d16.built)?.[1];
+  if (!sha) {
+    throw new Error(
+      `D16's built cell is not "${FRAGMENT_FAMILY["IBM Plex Sans"]} sha256:<hex>": ${JSON.stringify(d16.built)}`
+    );
+  }
   return sha;
 }
 
@@ -3167,6 +3176,29 @@ test.describe("Range design system", () => {
     // Control: a register naming other bytes does not match.
     expect(d16Sha(read(DEVIATIONS).replace(recorded, "0".repeat(64)))).not.toBe(
       committed
+    );
+    // Control: the digest outside D16's Built cell is not D16's. With the
+    // Built cell naming another font and the committed digest in the From
+    // cell, the register has no D16 hash.
+    const register = read(DEVIATIONS);
+    const row = register.split("\n").find((l) => /^\|\s*D16\s*\|/.test(l))!;
+    const cell = `\`${FRAGMENT_FAMILY["IBM Plex Sans"]} sha256:${recorded}\``;
+    expect(
+      row.split(cell),
+      "D16's Built cell holds the digest once"
+    ).toHaveLength(2);
+    const wrongCell = row
+      .replace(cell, `\`otherFont sha256:${"0".repeat(64)}\``)
+      .replace(/(\| )the cut keeps /, `$1${cell} the cut keeps `);
+    expect(wrongCell, "the digest moved to the From cell").toContain(
+      `${cell} the cut keeps `
+    );
+    const moved = register.replace(row, wrongCell);
+    expect(parseDeviations(moved).find((d) => d.id === "D16")?.from).toContain(
+      recorded
+    );
+    expect(() => d16Sha(moved), "the digest in the From cell").toThrow(
+      /D16's built cell is not/
     );
   });
 
