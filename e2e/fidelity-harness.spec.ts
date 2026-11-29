@@ -2576,6 +2576,44 @@ test.describe("fidelity harness", () => {
           },
           "other bytes under the built family"
         );
+        // PRV-32: the PR base's cut, served under the cut's own URL, is not
+        // the file D16 signs. The failure names its digest against D16's.
+        const baseCut = prv32BaseCut();
+        const d16 = new RegExp(`^${PLEX_BUILT} sha256:([0-9a-f]{64})$`).exec(
+          row.built
+        )?.[1];
+        expect(d16, "D16 signs the committed cut").toBe(
+          sha256(readFileSync(path.join(ROOT, PLEX_CUT)))
+        );
+        expect(sha256(baseCut.bytes), "the PR base's cut differs").not.toBe(
+          d16
+        );
+        const baseProxy = await withFiles(server.url, {
+          [CUT_URL]: baseCut.bytes,
+        });
+        try {
+          expectFailure(
+            (
+              await plexRun(
+                browser,
+                server,
+                baseProxy.url,
+                dir,
+                inCut(rows),
+                rows,
+                [row]
+              )
+            ).failures,
+            {
+              property: `font ${PLEX} 400 600`,
+              expected: `loaded from the signed file alone, sha256 ${d16}`,
+              actual: `${path.basename(CUT_URL)} with sha256 ${sha256(baseCut.bytes)}`,
+            },
+            `the PR base's cut (${baseCut.commit}) under the cut's URL`
+          );
+        } finally {
+          await baseProxy.close();
+        }
         expectFailure(
           (
             await run(
@@ -3760,6 +3798,43 @@ const PLEX = "ibm plex sans";
 const FIXTURE_SITE = path.join(ROOT, "e2e/fixtures/fidelity/site");
 /** Where the proxy in front of the fixture site serves the cut. */
 const CUT_URL = "/cut/ibm-plex-sans-latin-peso.woff2";
+
+/**
+ * The cut from before PRV-32: on PRV-32's own PR the event's base; on any
+ * later build the parent of the commit that added PRV-32's ticket, the base
+ * PRV-32 was judged against. Its D16 there names its bytes.
+ */
+function prv32BaseCut(): { commit: string; bytes: Buffer } {
+  const range = prRange();
+  let commit: string;
+  if (range && !existsAt(range.base, PRV32_TICKET)) {
+    commit = range.base;
+  } else {
+    const head = range?.head ?? git(["rev-parse", "HEAD"]).trim();
+    const added = git([
+      "log",
+      "--diff-filter=A",
+      "--format=%H",
+      head,
+      "--",
+      PRV32_TICKET,
+    ])
+      .split("\n")
+      .filter(Boolean)
+      .at(-1);
+    if (!added)
+      throw new Error(`no commit before ${head} adds ${PRV32_TICKET}`);
+    commit = git(["rev-parse", "--verify", `${added}^1`]).trim();
+  }
+  const bytes = gitBuffer(["show", `${commit}:${PLEX_CUT}`]);
+  const d16 = parseDeviations(
+    git(["show", `${commit}:docs/boards/deviations.md`])
+  ).find((d) => d.id === "D16");
+  expect(d16?.built, `${commit}: D16 names its cut`).toBe(
+    `${PLEX_BUILT} sha256:${sha256(bytes)}`
+  );
+  return { commit, bytes };
+}
 
 /** A face under the built family, as next/font/local declares the cut. */
 const plexFace = (url: string, weight = "400 600", before = "") =>

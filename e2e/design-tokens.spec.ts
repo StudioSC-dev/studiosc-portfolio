@@ -3194,6 +3194,9 @@ test.describe("Range design system", () => {
     expect(sha256Of(before.bytes), "the PR base's cut differs").not.toBe(
       sha256Of(cut)
     );
+    expect(sha256Of(cut), "D16 names the committed cut").toBe(
+      d16Sha(read(DEVIATIONS))
+    );
     const old = await swapFontProxy(
       baseURL!,
       { sha256: sha256Of(cut), body: before.bytes },
@@ -3218,12 +3221,30 @@ test.describe("Range design system", () => {
           result.checked,
           `${row.id} compared with the base cut`
         ).toHaveLength(1);
-        expect(
-          plexFailures(result.failures)
-            .filter((f) => f.property.startsWith(`font ${plex} `))
-            .map((f) => f.section),
-          `${row.id}: the base cut fails D16's pin`
-        ).toContain(row.id);
+        // The face's pin names the base cut's own digest against D16's.
+        const pins = plexFailures(result.failures)
+          .filter(
+            (f) =>
+              f.property.startsWith(`font ${plex} `) &&
+              String(f.expected).startsWith("loaded from the signed file alone")
+          )
+          .map((f) => ({
+            section: f.section,
+            property: f.property,
+            expected: String(f.expected),
+            actual: String(f.actual).replace(
+              /^\S+\.woff2 with /,
+              "<file> with "
+            ),
+          }));
+        expect(pins, `${row.id}: the base cut fails D16's pin`).toEqual([
+          {
+            section: row.id,
+            property: `font ${plex} 400 600`,
+            expected: `loaded from the signed file alone, sha256 ${d16Sha(read(DEVIATIONS))}`,
+            actual: `<file> with sha256 ${sha256Of(before.bytes)}`,
+          },
+        ]);
       }
       expect(old.swapped(), "the cut's bytes were swapped").toBeGreaterThan(0);
     } finally {
