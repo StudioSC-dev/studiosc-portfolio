@@ -73,6 +73,7 @@ import {
   RASTER_ARGS,
   boardContext,
   captureState,
+  contentType,
   load,
   pickShot,
   rowQueries,
@@ -4697,6 +4698,173 @@ test.describe("fidelity harness", () => {
     }
   });
 
+  test("PRV-28 cases hold through the site check", async ({ browser }) => {
+    chromiumOnly();
+    test.skip(!onPrv28(prRange()), PRV28_ONLY);
+    test.setTimeout(60 * 60_000);
+    // One case per outcome through checkSite, the site-mode path: a board
+    // variant served as a site page, its row's site selector the board's,
+    // the check picking the reference. For D15's expiry, a copy of the
+    // boards with PRV-8 added to merged.json is regenerated and read.
+    const runtime = pinnedRuntime();
+    if (!runtime) {
+      test
+        .info()
+        .annotations.push({ type: "partial", description: NO_RUNTIME });
+      return;
+    }
+    const head = inputsAt(null);
+    const texts = OMITTED.map(
+      (id) => head.register.deviations.find((d) => d.id === id)!.board
+    );
+    const source = (board: string) =>
+      readFileSync(path.join(BOARDS, board), "utf8");
+    const run = async (
+      dir: string,
+      board: string,
+      html: string,
+      row: string,
+      width: Width,
+      theme: Theme
+    ) => {
+      const site = await boardSite(html, runtime);
+      try {
+        return await checkSite({
+          dir,
+          baseURL: site.url,
+          browser,
+          only: {
+            rows: [row],
+            states: ["default"],
+            widths: [width],
+            themes: [theme],
+            rm: false,
+          },
+          boards: { sections: servedSections(head.sections, row) },
+        });
+      } finally {
+        await site.close();
+      }
+    };
+    const summary = (r: { failures: Failure[] }) =>
+      r.failures.map(describeFailure);
+
+    // AC1: the dark opener plays the light board's load motion.
+    const dark = source(RANGE_DARK);
+    const still = "const seen = !!st.seen || true;";
+    const playing = dark.replace(still, "const seen = !!st.seen || false;");
+    expect(playing).not.toBe(dark);
+    const plays = await run(
+      BOARDS,
+      RANGE_DARK,
+      playing,
+      "home/opener",
+      "1440",
+      "dark"
+    );
+    expect(plays.checked).toEqual(["home/opener default 1440 dark"]);
+    expect(summary(plays), "dark opener that plays").toEqual([]);
+    const skips = await run(
+      BOARDS,
+      RANGE_DARK,
+      dark,
+      "home/opener",
+      "1440",
+      "dark"
+    );
+    const notRun = skips.failures.filter((f) => f.actual === "does not run");
+    expect(notRun.length, summary(skips).join("\n")).toBeGreaterThan(0);
+    expect(
+      notRun.map((f) => f.property.split(" ").pop()).sort(),
+      "dark opener held still"
+    ).toEqual(expect.arrayContaining(["fade-in", "rise"]));
+
+    // AC2: the Dashboards credit as plain text before PRV-8, linked after.
+    const light = source(RANGE_LIGHT);
+    const linked =
+      /Built by <a href="#seth">Seth<\/a> · Tested by <a href="#christine">Christine<\/a>/g;
+    const bare = withoutTexts(light, texts, RANGE_LIGHT);
+    const plain = bare.replace(linked, CREDIT);
+    expect(plain).not.toBe(bare);
+    const plainBefore = await run(
+      BOARDS,
+      RANGE_LIGHT,
+      plain,
+      DASHBOARDS,
+      "1440",
+      "light"
+    );
+    expect(plainBefore.checked).toEqual([`${DASHBOARDS} default 1440 light`]);
+    expect(summary(plainBefore), "plain credit before PRV-8").toEqual([]);
+    const linkedBefore = await run(
+      BOARDS,
+      RANGE_LIGHT,
+      bare,
+      DASHBOARDS,
+      "1440",
+      "light"
+    );
+    const linkedBeforeText = summary(linkedBefore).join("\n");
+    expect(linkedBeforeText, "linked credit before PRV-8").toMatch(/Seth/);
+    expect(linkedBeforeText, "linked credit before PRV-8").toMatch(/Christine/);
+    const after = tmp("fidelity-prv8-");
+    try {
+      cpSync(BOARDS, after, { recursive: true });
+      const merged = readJson<string[]>(path.join(after, "merged.json"));
+      writeFileSync(
+        path.join(after, "merged.json"),
+        `${JSON.stringify([...merged, "PRV-8"])}\n`
+      );
+      const made = await regen(after, { BOARDS_CACHE: runtimeCache() }, [
+        "--board",
+        RANGE_LIGHT,
+      ]);
+      expect(made.status, made.stderr).toBe(0);
+      const linkedAfter = await run(
+        after,
+        RANGE_LIGHT,
+        bare,
+        DASHBOARDS,
+        "1440",
+        "light"
+      );
+      expect(summary(linkedAfter), "linked credit after PRV-8").toEqual([]);
+      const plainAfter = await run(
+        after,
+        RANGE_LIGHT,
+        plain,
+        DASHBOARDS,
+        "1440",
+        "light"
+      );
+      const plainAfterText = summary(plainAfter).join("\n");
+      expect(plainAfterText, "plain credit after PRV-8").toMatch(/Seth/);
+      expect(plainAfterText, "plain credit after PRV-8").toMatch(/Christine/);
+    } finally {
+      rmSync(after, { recursive: true, force: true });
+    }
+
+    // AC3: the work list without the "Sample" badge, and with it.
+    const work = "pages-work-desktop.dc.html";
+    const list = source(work);
+    const clean = withoutTexts(list, ["Sample"], work);
+    expect(clean).not.toBe(list);
+    const without = await run(
+      BOARDS,
+      work,
+      clean,
+      "work/list",
+      "1440",
+      "light"
+    );
+    expect(without.checked).toEqual(["work/list default 1440 light"]);
+    expect(summary(without), "work list without the badge").toEqual([]);
+    const shown = await run(BOARDS, work, list, "work/list", "1440", "light");
+    expect(summary(shown).length, "work list with the badge").toBeGreaterThan(
+      0
+    );
+  });
+
   test("PRV-28 changes only scoped paths", () => {
     chromiumOnly();
     const range = prRange();
@@ -5965,6 +6133,82 @@ function withoutPrv28(sections: Sections): Sections {
     }
   }
   return out;
+}
+
+/**
+ * Sections for serving a board as the site: only `id` is built, at `/`;
+ * every row's site selectors are its board ones, the site's palette is read
+ * where the board's is, the theme needs no toggle (the page is the board of
+ * that theme), and the row opens no views.
+ */
+function servedSections(sections: Sections, id: string): Sections {
+  const out = structuredClone(sections);
+  out.rows = out.rows.map((r) => ({
+    ...r,
+    built: r.id === id,
+    route: r.id === id ? "/" : r.route,
+    site: r.board,
+    keys: r.keys
+      ? Object.fromEntries(
+          Object.entries(r.keys).map(([n, k]) => [n, { ...k, site: k.board }])
+        )
+      : undefined,
+    links: r.id === id ? undefined : r.links,
+  }));
+  out.tokens = { ...out.tokens, site: out.tokens.board };
+  out.theme = { light: [], dark: [] };
+  return out;
+}
+
+/**
+ * A board page served as a site: `html` at `/`, the pinned runtime, the
+ * board photos and the committed fonts, all from the one origin.
+ */
+async function boardSite(
+  html: string,
+  runtime: Buffer
+): Promise<{ url: string; close: () => Promise<void> }> {
+  const fonts = path.join(BOARDS, "fonts");
+  const manifest = readJson<Manifest>(path.join(BOARDS, "manifest.json"));
+  const page = html.replace(
+    /href="https:\/\/fonts\.googleapis\.com\/css2\?[^"]*"/,
+    'href="/fonts.css"'
+  );
+  expect(page, "the board's font stylesheet").not.toBe(html);
+  const css = readFileSync(path.join(fonts, manifest.fontCss), "utf8").replace(
+    /https:\/\/fonts\.gstatic\.com\/s\/[^)]*\/([^/)]+\.woff2)/g,
+    "/fonts/$1"
+  );
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://site.local");
+    const send = (body: Buffer | string, type: string) => {
+      res.writeHead(200, { "content-type": type, "cache-control": "no-store" });
+      res.end(body);
+    };
+    const rel = decodeURIComponent(url.pathname);
+    if (rel === "/") return send(page, contentType("x.html"));
+    if (rel === "/fonts.css") return send(css, contentType("x.css"));
+    if (rel === "/support.js") return send(runtime, contentType("x.js"));
+    const font = /^\/fonts\/([^/]+\.woff2)$/.exec(rel)?.[1];
+    if (font && font in manifest.fonts)
+      return send(readFileSync(path.join(fonts, font)), contentType(font));
+    const img = /^\/img\/([^/]+)$/.exec(rel)?.[1];
+    if (img && img in manifest.images)
+      return send(
+        readFileSync(path.join(BOARDS, "img", img)),
+        contentType(img)
+      );
+    res.writeHead(404);
+    res.end();
+  });
+  const port = await freePort();
+  await new Promise<void>((resolve) =>
+    server.listen(port, "127.0.0.1", resolve)
+  );
+  return {
+    url: `http://127.0.0.1:${port}`,
+    close: () => new Promise((resolve) => server.close(() => resolve())),
+  };
 }
 
 /** PRV-28's ticket: its PR-boundary checks run on the PR that adds it. */
