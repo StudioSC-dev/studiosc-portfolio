@@ -1227,6 +1227,9 @@ test("changes stay within PRV-10 scope", async ({
         now.header.filter(([text]) => added.has(text)),
         `header at ${width}`
       ).toEqual([
+        // The desktop navigation and the phone menu each gain both links.
+        ["Seth", "/seth"],
+        ["Christine", "/christine"],
         ["Seth", "/seth"],
         ["Christine", "/christine"],
       ]);
