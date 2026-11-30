@@ -33,9 +33,12 @@ function token(name: string, fallback: string): string {
   return value || fallback;
 }
 
+/** The frame the Writing boards draw round a diagram. */
+const FRAME = "mt-8 rounded-photo border border-rule bg-peek p-4 md:p-6";
+
 function DiagramError({ message }: { message: string }) {
   return (
-    <div className="my-8 border-l-2 border-danger py-2 pl-4 font-mono text-sm text-danger">
+    <div className="mt-8 border-l-2 border-danger py-2 pl-4 font-mono text-[0.875rem] leading-5 text-danger">
       <p className="mb-2">Mermaid render error</p>
       <pre className="whitespace-pre-wrap">{message}</pre>
     </div>
@@ -82,16 +85,16 @@ export default function Mermaid({ children, chart }: MermaidProps) {
         startOnLoad: false,
         theme: "base",
         darkMode: theme === "dark",
-        fontFamily: "var(--font-inter), system-ui, sans-serif",
+        fontFamily: "var(--font-red-hat-text), system-ui, sans-serif",
         themeVariables: {
-          background: token("--paper", "#fafaf9"),
-          primaryColor: token("--sunken", "#f5f5f4"),
-          primaryTextColor: token("--ink", "#1c1917"),
-          primaryBorderColor: token("--line-strong", "#d6d3d1"),
-          secondaryColor: token("--surface", "#ffffff"),
-          tertiaryColor: token("--sunken", "#f5f5f4"),
-          lineColor: token("--muted", "#78716c"),
-          textColor: token("--body", "#44403c"),
+          background: token("--peek", "#f4f5f6"),
+          primaryColor: token("--plate", "#ffffff"),
+          primaryTextColor: token("--ink", "#1d1f23"),
+          primaryBorderColor: token("--ink", "#1d1f23"),
+          secondaryColor: token("--peek", "#f4f5f6"),
+          tertiaryColor: token("--peek", "#f4f5f6"),
+          lineColor: token("--muted", "#5e636b"),
+          textColor: token("--ink", "#1d1f23"),
         },
       });
 
@@ -123,12 +126,13 @@ export default function Mermaid({ children, chart }: MermaidProps) {
   }
 
   if (state.status === "loading") {
-    return <div className="my-8 h-32 animate-pulse rounded-sm bg-sunken" />;
+    // A still placeholder: nothing on a Writing page animates on load.
+    return <figure className={`${FRAME} h-32`} aria-busy="true" />;
   }
 
   return (
-    <div
-      className="my-8 flex justify-center overflow-auto border border-line bg-surface p-6"
+    <figure
+      className={`${FRAME} flex justify-center overflow-auto`}
       dangerouslySetInnerHTML={{ __html: state.svg }}
     />
   );

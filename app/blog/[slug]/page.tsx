@@ -1,11 +1,25 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { getBlogPost, getBlogPosts, getProject } from "@/lib/mdx";
-import { MDXRemote } from "next-mdx-remote/rsc";
+import {
+  getBlogPost,
+  getBlogPosts,
+  getBlogPostsByCategory,
+  getProject,
+} from "@/lib/mdx";
+import { compileMDX } from "next-mdx-remote/rsc";
 import remarkGfm from "remark-gfm";
 import Image from "next/image";
 import Link from "next/link";
 import { SocialPost, Mermaid } from "@/components/blog/ClientComponents";
+import Dots from "@/components/blog/Dots";
+import PostMore, { Arrow } from "@/components/blog/PostMore";
+import { rehypeHeadingIds, type PostHeading } from "@/components/blog/headings";
+import {
+  WRITING_VIEWS,
+  neighbours,
+  postDate,
+  projectName,
+} from "@/components/blog/writing";
 import { Children, isValidElement } from "react";
 
 interface BlogPostPageProps {
@@ -76,16 +90,20 @@ const components = {
     }
 
     return (
-      <div className="my-8">
+      <div className="mt-8">
         <Image
           src={src}
           alt={alt || ""}
           width={width || 800}
           height={height || 600}
-          className="h-auto w-full rounded-sm"
+          className="h-auto w-full rounded-photo"
           loading="lazy"
         />
-        {alt && <p className="label mt-3 text-center">{alt}</p>}
+        {alt && (
+          <p className="m-0 mt-3 text-center text-[0.875rem] leading-5 text-muted">
+            {alt}
+          </p>
+        )}
       </div>
     );
   },
@@ -115,27 +133,29 @@ const components = {
 
     if (!id) {
       return (
-        <div className="my-8 border-l-2 border-danger py-2 pl-4 text-sm text-danger">
+        <div className="mt-8 border-l-2 border-danger py-2 pl-4 text-[0.875rem] leading-5 text-danger">
           Invalid YouTube video ID or URL provided
         </div>
       );
     }
 
     return (
-      <div className="my-8">
+      <div className="mt-8">
         <div className="relative w-full" style={{ paddingBottom: "56.25%" }}>
           <iframe
             src={`https://www.youtube.com/embed/${id}`}
             title="YouTube video player"
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
             allowFullScreen
-            className="absolute top-0 left-0 w-full h-full rounded-lg"
+            className="absolute top-0 left-0 h-full w-full rounded-photo"
           />
         </div>
       </div>
     );
   },
 };
+
+const LINK = "underline decoration-1 underline-offset-[0.2em] hover:text-muted";
 
 export default async function BlogPostPage({ params }: BlogPostPageProps) {
   const { slug } = await params;
@@ -145,71 +165,144 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
     notFound();
   }
 
-  // Get project if this blog post is linked to a project
-  const project = post.projectSlug ? await getProject(post.projectSlug) : null;
+  const view = WRITING_VIEWS[post.category];
+  const board = `post-${post.category}`;
+  const { older, newer } = neighbours(
+    await getBlogPostsByCategory(post.category),
+    post.slug
+  );
 
-  const formattedDate = new Date(post.date).toLocaleDateString("en-US", {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
+  // The project this post belongs to, for the date line and the rail.
+  const project = post.projectSlug ? await getProject(post.projectSlug) : null;
+  const projectLabel = project
+    ? projectName(project.slug, project.title)
+    : null;
+
+  // Compile first: the plugin notes each H2 as it gives it an anchor, and the
+  // "On this page" rail is made from that list.
+  const headings: PostHeading[] = [];
+  const { content } = await compileMDX({
+    source: post.content,
+    components,
+    options: {
+      mdxOptions: {
+        remarkPlugins: [remarkGfm],
+        rehypePlugins: [rehypeHeadingIds(headings)],
+      },
+    },
   });
 
   return (
-    <div className="mx-auto max-w-3xl px-6 py-16">
-      <article>
-        <header className="mb-12 border-b border-line pb-12">
+    <>
+      <header
+        aria-labelledby="post-title"
+        data-board-section={`${board}/header`}
+        className="relative px-4 pt-2 md:p-0"
+      >
+        <Dots />
+        <div className="relative md:mx-auto md:box-content md:max-w-page md:px-10 md:pt-6">
           <Link
-            href="/blog"
-            className="label mb-8 inline-block transition-colors hover:text-ink"
+            href={view.href}
+            className="inline-flex min-h-11 items-center gap-1.5 text-small font-semibold no-underline hover:text-muted"
           >
-            ← Back to Blog
+            <Arrow direction="back" />
+            {view.title}
           </Link>
-          <h1 className="font-serif text-4xl leading-[1.1] text-ink sm:text-5xl">
+          <p className="m-0 mt-4 text-[0.875rem] leading-5 text-muted md:mt-6 md:text-small">
+            <span className="tabular-nums">{postDate(post.date, "long")}</span>
+            {project && (
+              <>
+                {" · "}
+                <Link
+                  href={`/work/${project.slug}`}
+                  className={`font-semibold ${LINK}`}
+                >
+                  {projectLabel}
+                </Link>
+              </>
+            )}
+          </p>
+          <h1
+            id="post-title"
+            className="m-0 mt-2 max-w-[56rem] text-[2rem] leading-10 font-semibold tracking-[-0.025em] md:mt-3 md:text-[3.5rem] md:leading-16 md:tracking-[-0.03em]"
+          >
             {post.title}
           </h1>
-          {post.description && (
-            <p className="mt-6 text-lg leading-relaxed text-body">
-              {post.description}
-            </p>
-          )}
-          <p className="label mt-8">
-            {formattedDate}
-            {post.readingTime ? ` · ${post.readingTime} min read` : ""}
-            {` · ${post.category === "technical" ? "Technical" : "Non-Technical"} · By ${post.author}`}
+          <p className="m-0 mt-3 max-w-[46rem] text-[1.0625rem] leading-[1.625rem] text-muted md:mt-5 md:text-[1.25rem] md:leading-[1.875rem]">
+            {post.description}
           </p>
-        </header>
-
-        <div className="prose prose-lg max-w-none">
-          <MDXRemote
-            source={post.content}
-            components={components}
-            options={{
-              mdxOptions: {
-                remarkPlugins: [remarkGfm],
-              },
-            }}
-          />
         </div>
+      </header>
 
-        {/* Project Link Section */}
-        {project && (
-          <div className="mt-16 border-t border-line pt-12">
-            <p className="label mb-4">Related Project</p>
-            <h2 className="mb-3 font-serif text-2xl text-ink">
-              {project.title}
-            </h2>
-            <p className="mb-6 max-w-xl leading-relaxed text-body">
-              {project.description}
-            </p>
-            <Link
-              href={`/work/${project.slug}`}
-              className="text-sm text-ink underline decoration-line-strong underline-offset-4 transition-colors hover:decoration-ink"
-            >
-              View project details →
-            </Link>
-          </div>
+      <div className="md:mx-auto md:box-content md:grid md:max-w-page md:grid-cols-[minmax(0,46rem)_minmax(0,1fr)] md:items-start md:gap-20 md:px-10 md:pt-6">
+        <article
+          aria-labelledby="post-title"
+          data-board-section={`${board}/article`}
+          className="prose prose-post max-w-none px-4 pt-2 md:p-0"
+        >
+          {content}
+        </article>
+
+        {(headings.length > 0 || project) && (
+          <aside
+            aria-label="On this page"
+            data-board-section={`${board}/toc`}
+            className="sticky top-6 mt-6 hidden md:block"
+          >
+            {headings.length > 0 && (
+              <>
+                <p className="m-0 text-[0.875rem] leading-5 font-semibold text-muted">
+                  On this page
+                </p>
+                <ul className="m-0 mt-2 list-none border-b border-rule p-0 text-small">
+                  {headings.map((heading) => (
+                    <li key={heading.id} className="border-t border-rule py-2">
+                      <a
+                        href={`#${heading.id}`}
+                        className="no-underline hover:text-muted"
+                      >
+                        {heading.text}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {project && (
+              <>
+                <p className="m-0 mt-6 text-[0.875rem] leading-5 font-semibold text-muted">
+                  From the project
+                </p>
+                <p className="m-0 mt-1 text-small">
+                  <Link
+                    href={`/work/${project.slug}`}
+                    className={`font-semibold ${LINK}`}
+                  >
+                    {`${projectLabel} case study`}
+                  </Link>
+                </p>
+                <p className="m-0 mt-2 text-[0.875rem] leading-5 font-semibold">
+                  {"Built by "}
+                  <Link href="/seth" className={LINK}>
+                    Seth
+                  </Link>
+                  {" · Tested by "}
+                  <Link href="/christine" className={LINK}>
+                    Christine
+                  </Link>
+                </p>
+              </>
+            )}
+          </aside>
         )}
-      </article>
-    </div>
+      </div>
+
+      <PostMore
+        view={view}
+        older={older}
+        newer={newer}
+        boardSection={`${board}/more`}
+      />
+    </>
   );
 }
