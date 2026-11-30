@@ -7,6 +7,12 @@ import {
   pointsAtObsoleteAccount,
   projectFrontmatterSchema,
 } from "./projects-schema";
+import {
+  POST_SLUG,
+  RESERVED_POST_SLUGS,
+  postFrontmatterSchema,
+  type PostCategory,
+} from "./posts-schema";
 import { RANGE_CATEGORIES, validateRange } from "../content/range";
 
 const blogDirectory = join(process.cwd(), "content/blog");
@@ -24,37 +30,101 @@ function stripLeadingH1(content: string): string {
   return content.replace(/^\s*#\s+.*(\r?\n)+/, "");
 }
 
-export async function getBlogPosts(): Promise<BlogPost[]> {
-  try {
-    const files = await readdir(blogDirectory);
-    const mdxFiles = files.filter((file) => file.endsWith(".mdx"));
+/** The projects a post may name: one per file in `content/projects/`. */
+async function projectSlugs(directory: string): Promise<Set<string>> {
+  const files = await readdir(directory);
+  return new Set(
+    files.filter((f) => f.endsWith(".mdx")).map((f) => f.replace(/\.mdx$/, ""))
+  );
+}
 
-    const posts = await Promise.all(
-      mdxFiles.map(async (file) => {
-        const filePath = join(blogDirectory, file);
-        const fileContents = await readFile(filePath, "utf8");
-        const { data, content } = matter(fileContents);
+function invalidPost(file: string, reason: string): never {
+  throw new Error(`Invalid post frontmatter in ${file}: ${reason}`);
+}
 
-        return {
-          slug: file.replace(/\.mdx$/, ""),
-          title: data.title || "Untitled",
-          description: data.description || "",
-          date: data.date || new Date().toISOString(),
-          author: data.author || "StudioSC",
-          category: data.category || "technical",
-          readingTime: calculateReadingTime(content),
-          projectSlug: data.projectSlug,
-        } as BlogPost;
-      })
-    );
-
-    return posts.sort(
-      (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
-    );
-  } catch (error) {
-    console.error("Error reading blog posts:", error);
-    return [];
+/**
+ * One post, parsed through the schema. A bad file throws an error that names
+ * it, so it fails the build instead of quietly dropping out of the lists.
+ */
+function parsePost(
+  file: string,
+  fileContents: string,
+  projects: ReadonlySet<string>
+) {
+  const slug = file.replace(/\.mdx$/, "");
+  if (!POST_SLUG.test(slug)) {
+    invalidPost(file, "the file name must be lowercase words and dashes");
   }
+  if (RESERVED_POST_SLUGS.includes(slug)) {
+    invalidPost(
+      file,
+      `the slug "${slug}" is reserved for the /blog/${slug} list`
+    );
+  }
+  if (!hasFrontmatterFences(fileContents)) {
+    invalidPost(file, "missing opening or closing --- delimiter");
+  }
+  let parsedFile: ReturnType<typeof matter>;
+  try {
+    parsedFile = matter(fileContents);
+  } catch (error) {
+    return invalidPost(
+      file,
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+  const { data, content } = parsedFile;
+  const parsed = postFrontmatterSchema.safeParse(data);
+  if (!parsed.success) {
+    return invalidPost(
+      file,
+      parsed.error.issues
+        .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
+        .join("; ")
+    );
+  }
+  const frontmatter = parsed.data;
+  if (frontmatter.projectSlug && !projects.has(frontmatter.projectSlug)) {
+    invalidPost(file, `projectSlug: no project "${frontmatter.projectSlug}"`);
+  }
+  if (
+    frontmatter.cover &&
+    !frontmatter.cover.src.startsWith(`/blog/${slug}/`)
+  ) {
+    invalidPost(file, `cover.src: must be under /blog/${slug}/`);
+  }
+  const post: BlogPost = {
+    slug,
+    ...frontmatter,
+    readingTime: calculateReadingTime(content),
+  };
+  return { post, content };
+}
+
+/**
+ * Read every post, newest first. Malformed frontmatter throws, naming the
+ * file, so a bad file fails the build.
+ */
+export async function getBlogPosts(
+  directory: string = blogDirectory,
+  projectsDir: string = projectsDirectory
+): Promise<BlogPost[]> {
+  const [files, projects] = await Promise.all([
+    readdir(directory),
+    projectSlugs(projectsDir),
+  ]);
+  const posts = await Promise.all(
+    files
+      .filter((file) => file.endsWith(".mdx"))
+      .map(async (file) => {
+        const fileContents = await readFile(join(directory, file), "utf8");
+        return parsePost(file, fileContents, projects).post;
+      })
+  );
+
+  return posts.sort(
+    (a, b) => b.date.localeCompare(a.date) || a.slug.localeCompare(b.slug)
+  );
 }
 
 export async function getBlogPostsByProject(
@@ -64,27 +134,37 @@ export async function getBlogPostsByProject(
   return posts.filter((post) => post.projectSlug === projectSlug);
 }
 
-export async function getBlogPost(slug: string) {
-  try {
-    const filePath = join(blogDirectory, `${slug}.mdx`);
-    const fileContents = await readFile(filePath, "utf8");
-    const { data, content } = matter(fileContents);
+/** The posts of one view, newest first. */
+export async function getBlogPostsByCategory(
+  category: PostCategory
+): Promise<BlogPost[]> {
+  const posts = await getBlogPosts();
+  return posts.filter((post) => post.category === category);
+}
 
-    return {
-      slug,
-      title: data.title || "Untitled",
-      description: data.description || "",
-      date: data.date || new Date().toISOString(),
-      author: data.author || "StudioSC",
-      category: data.category || "technical",
-      readingTime: calculateReadingTime(content),
-      projectSlug: data.projectSlug,
-      content: stripLeadingH1(content),
-    };
+/** One post by slug: `null` when there is no such file, a throw when it is malformed. */
+export async function getBlogPost(
+  slug: string,
+  directory: string = blogDirectory,
+  projectsDir: string = projectsDirectory
+) {
+  // A slug that is not lowercase words and dashes can name no post, and never
+  // reaches the file system.
+  if (!POST_SLUG.test(slug)) return null;
+  const file = `${slug}.mdx`;
+  let fileContents: string;
+  try {
+    fileContents = await readFile(join(directory, file), "utf8");
   } catch (error) {
-    console.error(`Error reading blog post ${slug}:`, error);
-    return null;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
   }
+  const { post, content } = parsePost(
+    file,
+    fileContents,
+    await projectSlugs(projectsDir)
+  );
+  return { ...post, content: stripLeadingH1(content) };
 }
 
 /**
