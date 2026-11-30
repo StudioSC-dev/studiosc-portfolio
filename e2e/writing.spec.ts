@@ -742,7 +742,49 @@ main();
 
   test("rows and entries as drawn", async ({ page }, testInfo) => {
     chromiumOnly(testInfo);
-    const noExtras = async (route: string) => {
+    /**
+     * Arrows in the row and entry chrome: svg or icon elements, arrow glyphs
+     * in text, and pseudo-element content, outside each title and summary
+     * (an author's own words are content).
+     */
+    const chromeArrows = (descriptions: string[]) =>
+      page.evaluate((summaries) => {
+        const GLYPH =
+          /[\u2190-\u21ff\u27f0-\u27ff\u2900-\u297f\u2b00-\u2bff\u279c\u2794\u00bb\u00ab\u203a\u2039]/;
+        const found: string[] = [];
+        const rows = document.querySelectorAll("main ol > li, main article");
+        for (const row of rows) {
+          for (const el of [row, ...row.querySelectorAll("*")]) {
+            if (el.closest("h2")) continue;
+            const own = [...el.childNodes]
+              .filter((n) => n.nodeType === Node.TEXT_NODE)
+              .map((n) => n.textContent ?? "")
+              .join("")
+              .trim();
+            if (own && summaries.some((d) => own.startsWith(d))) continue;
+            const tag = el.tagName.toLowerCase();
+            if (
+              tag === "svg" ||
+              (tag === "img" && /\.svg/.test(el.getAttribute("src") ?? ""))
+            )
+              found.push(`${tag}`);
+            if (GLYPH.test(own)) found.push(`text ${own}`);
+            for (const pseudo of ["::before", "::after"]) {
+              const content = getComputedStyle(el, pseudo).content;
+              if (
+                content &&
+                content !== "none" &&
+                content !== "normal" &&
+                content !== '""'
+              )
+                found.push(`${tag}${pseudo} ${content}`);
+            }
+          }
+        }
+        return found;
+      }, descriptions);
+    const noExtras = async (route: string, descriptions: string[]) => {
+      expect(await chromeArrows(descriptions), `${route}: arrows`).toEqual([]);
       const text = (await page.locator("main").innerText()).replace(
         /\s+/g,
         " "
@@ -754,6 +796,47 @@ main();
       const cards = await detectCards(page, "main");
       expect(cards.grids, `${route}: card grid`).toEqual([]);
     };
+
+    // Control: arrows planted in the chrome are caught; the same glyph in a
+    // summary is content and is not.
+    await open(page, "/blog/work");
+    const summaries = WORK().map((p) => p.description);
+    const planted = async (mutate: () => void) => {
+      await page.evaluate(mutate);
+      return chromeArrows(summaries);
+    };
+    expect(await chromeArrows(summaries)).toEqual([]);
+    expect(
+      await planted(() => {
+        const date = document.querySelector("main ol > li p")!;
+        date.append(" \u2192");
+      })
+    ).toEqual([expect.stringContaining("text")]);
+    await open(page, "/blog/work");
+    expect(
+      await planted(() => {
+        document
+          .querySelector("main ol > li")!
+          .insertAdjacentHTML("beforeend", "<svg width='8' height='8'></svg>");
+      })
+    ).toEqual(["svg"]);
+    await open(page, "/blog/work");
+    expect(
+      await planted(() => {
+        const style = document.createElement("style");
+        style.textContent =
+          "main ol > li p:first-child::after{content:'\\2192'}";
+        document.head.append(style);
+      })
+    ).toHaveLength(WORK().length);
+    await open(page, "/blog/work");
+    expect(
+      await planted(() => {
+        const summary =
+          document.querySelector("main ol > li h2")!.nextElementSibling!;
+        summary.append(" \u2192");
+      })
+    ).toEqual([]);
 
     for (const width of [1440, 390] as const) {
       await open(page, "/blog/work", width);
@@ -794,7 +877,10 @@ main();
         els.map((el) => getComputedStyle(el).borderTopWidth)
       );
       expect(new Set(rules)).toEqual(new Set(["1px"]));
-      await noExtras(`/blog/work at ${width}`);
+      await noExtras(
+        `/blog/work at ${width}`,
+        work.map((p) => p.description)
+      );
     }
 
     for (const width of [1440, 390] as const) {
@@ -829,7 +915,10 @@ main();
       );
       if (width === 1440) expect(lefts[0]).not.toBe(lefts[1]);
       else expect(lefts[0]).toBe(lefts[1]);
-      await noExtras(`/blog/life at ${width}`);
+      await noExtras(
+        `/blog/life at ${width}`,
+        LIFE().map((p) => p.description)
+      );
       // Both covers load and decode.
       const decoded = await page
         .locator("main article img")

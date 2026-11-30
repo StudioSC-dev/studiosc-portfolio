@@ -215,6 +215,7 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
                 {" · "}
                 <Link
                   href={`/work/${project.slug}`}
+                  prefetch={false}
                   className={`font-semibold text-ink ${LINK}`}
                 >
                   {projectLabel}
@@ -276,6 +277,7 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
                 <p className="m-0 mt-1 text-small">
                   <Link
                     href={`/work/${project.slug}`}
+                    prefetch={false}
                     className={`font-semibold ${LINK}`}
                   >
                     {`${projectLabel} case study`}
