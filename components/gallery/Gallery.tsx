@@ -1,0 +1,153 @@
+"use client";
+
+import Image from "next/image";
+import { useState } from "react";
+
+/**
+ * One photo of a gallery. `src` is a key of scripts/photos/manifest.json, so
+ * every request is a committed variant (lib/image-loader.ts); `width` and
+ * `height` are the photo's intrinsic size, from its widest variant.
+ */
+export interface GalleryPhoto {
+  src: string;
+  width: number;
+  height: number;
+  alt: string;
+  caption: string;
+}
+
+/**
+ * The mini gallery: one photo at a time with its caption and an "n / N"
+ * counter, previous and next that wrap, and thumbnails that pick a photo. A
+ * pick crossfades over 200 ms, and instantly under reduced motion (the
+ * `data-fade` rule in globals.css). It is drawn on the person pages
+ * (range-profile-*-desktop, pages-seth-phone, pages-christine-phone) and in
+ * `pages-post-life-*`; PRV-16 registers the same component for posts.
+ */
+export default function Gallery({
+  photos,
+  label = "Photos",
+}: {
+  photos: readonly GalleryPhoto[];
+  /** The figure's accessible name. */
+  label?: string;
+}) {
+  const [active, setActive] = useState(0);
+  const count = photos.length;
+  const pick = (index: number) => setActive((index + count) % count);
+  const current = photos[active];
+
+  const arrow =
+    "inline-flex size-11 cursor-pointer appearance-none items-center justify-center rounded-control border border-ink bg-transparent p-0 text-ink";
+
+  return (
+    <figure
+      aria-label={label}
+      data-gallery=""
+      className="m-0 mt-5 md:max-w-[40rem]"
+    >
+      <div className="relative box-border aspect-[4/3] overflow-hidden rounded-photo border border-rule bg-peek">
+        {photos.map((photo, index) => (
+          <Image
+            key={photo.src}
+            src={photo.src}
+            alt={index === active ? photo.alt : ""}
+            width={photo.width}
+            height={photo.height}
+            sizes="(min-width: 768px) 40rem, 100vw"
+            data-fade=""
+            data-gallery-photo=""
+            style={{ color: "inherit" }}
+            className={`absolute inset-0 block size-full object-contain transition-opacity duration-200 ease-[ease] ${
+              index === active ? "opacity-100" : "opacity-0"
+            }`}
+          />
+        ))}
+      </div>
+      <figcaption
+        aria-live="polite"
+        className="mt-2 text-[0.875rem] leading-5 text-muted"
+      >
+        {current.caption}
+      </figcaption>
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-x-4">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            aria-label="Previous photo"
+            onClick={() => pick(active - 1)}
+            className={arrow}
+          >
+            <svg
+              aria-hidden="true"
+              width="20"
+              height="20"
+              viewBox="0 0 20 20"
+              fill="none"
+            >
+              <path
+                d="M12 4.5L6.5 10L12 15.5"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+          <p
+            data-gallery-counter=""
+            className="m-0 min-w-12 text-center text-small font-semibold tabular-nums"
+          >
+            {active + 1} / {count}
+          </p>
+          <button
+            type="button"
+            aria-label="Next photo"
+            onClick={() => pick(active + 1)}
+            className={arrow}
+          >
+            <svg
+              aria-hidden="true"
+              width="20"
+              height="20"
+              viewBox="0 0 20 20"
+              fill="none"
+            >
+              <path
+                d="M8 4.5L13.5 10L8 15.5"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+        </div>
+        <div className="mt-3 flex basis-full gap-1.5 md:mt-0 md:basis-auto md:gap-2">
+          {photos.map((photo, index) => (
+            <button
+              key={photo.src}
+              type="button"
+              aria-label={`Photo ${index + 1} of ${count}`}
+              aria-pressed={index === active}
+              onClick={() => pick(index)}
+              className={`box-border size-12 flex-none cursor-pointer appearance-none overflow-hidden rounded-control border-2 bg-peek p-0 md:size-[4.5rem] ${
+                index === active ? "border-ink" : "border-rule"
+              }`}
+            >
+              <Image
+                src={photo.src}
+                alt=""
+                width={photo.width}
+                height={photo.height}
+                sizes="(min-width: 768px) 4.5rem, 3rem"
+                style={{ color: "inherit" }}
+                className="block size-full object-cover"
+              />
+            </button>
+          ))}
+        </div>
+      </div>
+    </figure>
+  );
+}
