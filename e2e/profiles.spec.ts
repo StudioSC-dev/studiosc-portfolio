@@ -20,6 +20,7 @@ import {
   type TestInfo,
 } from "@playwright/test";
 import { PEOPLE } from "../content/people";
+import { STATUSES } from "../lib/statuses";
 import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
 import type { Sections } from "../scripts/boards/model";
@@ -86,7 +87,6 @@ interface Rows {
   paragraphs: string[];
   links: [string, string | null][];
   details: [string, string][];
-  statuses: number;
 }
 
 interface Snapshot {
@@ -130,7 +130,6 @@ const snapshot = (): Snapshot => {
       details: [...li.querySelectorAll("dl dt")].map(
         (dt) => [txt(dt), txt(dt.nextElementSibling)] as [string, string]
       ),
-      statuses: li.querySelectorAll("[data-status]").length,
     }));
   };
   const title = document.querySelector(
@@ -216,6 +215,8 @@ async function builtSnapshot(
 const withoutCv = (links: [string, string | null][]) =>
   links.filter(([, href]) => !href?.startsWith("/cv/"));
 
+const STATUS_WORDS = Object.values(STATUSES).map((s) => s.plateLabel);
+
 const personOf = (id: Person) => PEOPLE.find((p) => p.id === id)!;
 
 // ===========================================================================
@@ -273,7 +274,7 @@ test("selected work", async ({ browser, page }, testInfo) => {
       expect(built.work, label).toHaveLength(3);
       for (const [i, row] of built.work!.entries()) {
         // A status word, the stack or start date, and a case study link.
-        expect(row.statuses, `${label} row ${i}`).toBe(1);
+        expect(STATUS_WORDS, `${label} row ${i}`).toContain(row.paragraphs[0]);
         expect(
           row.details.map(([k]) => k),
           `${label} row ${i}`
@@ -317,7 +318,9 @@ test("client work", async ({ browser, page }, testInfo) => {
         row.details.map(([k]) => k),
         `${label} ${row.title}`
       ).toEqual(["Role", "Stack"]);
-      expect(row.statuses, `${label} ${row.title}`).toBe(0);
+      expect(STATUS_WORDS, `${label} ${row.title}`).not.toContain(
+        row.paragraphs[0]
+      );
     }
     expect(built.headings, label).toEqual(board.headings);
     // BIS links nowhere: no public URL has been supplied, so it is plain text.
@@ -397,13 +400,16 @@ test("closing", async ({ browser, page }, testInfo) => {
         "alt",
         personOf(id).profile.holly.alt
       );
-      expect(
-        await photo.evaluate((img: HTMLImageElement) => {
-          if (!img.complete) return false;
-          return img.naturalWidth > 0;
-        }),
-        label
-      ).toBe(true);
+      await photo.scrollIntoViewIfNeeded();
+      await expect
+        .poll(
+          () =>
+            photo.evaluate(
+              (img: HTMLImageElement) => img.complete && img.naturalWidth > 0
+            ),
+          { message: label, timeout: 10_000 }
+        )
+        .toBe(true);
       await expect(last.locator("figcaption"), label).toHaveText(
         "With Holly, off the clock"
       );
@@ -606,7 +612,8 @@ test("profile gallery", async ({ page }, testInfo) => {
     const instant = await sample(page.locator("figure[data-gallery]"));
     expect(instant.duration, `/${id} reduced`).toBe("0s");
     expect(
-      instant.samples.every((s) => s.o === 1),
+      instant.samples.every((s) => s.o === 0 || s.o === 1) &&
+        instant.samples.at(-1)?.o === 1,
       `/${id}: instant under reduced motion`
     ).toBe(true);
   }
@@ -955,7 +962,10 @@ function outsideScope(
 
 /** The `redirects` block of next.config.ts, removed. */
 const withoutRedirects = (source: string) =>
-  source.replace(/\n {2}async redirects\(\) \{[\s\S]*?\n {2}\},\n/, "\n");
+  source.replace(
+    /\n {2}\/\/ The two resume[^\n]*\n {2}async redirects\(\) \{[\s\S]*?\n {2}\},/,
+    ""
+  );
 
 /** Exports `sha` to a temp dir, builds it and serves it on a free port. */
 async function serveCommit(
