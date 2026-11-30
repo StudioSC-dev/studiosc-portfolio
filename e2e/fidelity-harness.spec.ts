@@ -3465,8 +3465,6 @@ test.describe("fidelity harness", () => {
 
   test("regenerates the affected board references exactly", async () => {
     chromiumOnly();
-    const runtime = pinnedRuntime();
-    test.skip(!runtime, NO_RUNTIME);
     const range = prRange();
     // On PRV-27's PR, and on PRV-28's (PRV-28 extends it).
     test.skip(
@@ -3518,20 +3516,29 @@ test.describe("fidelity harness", () => {
       const kept = Object.keys(now).filter((k) => !keys.includes(k));
       const keptSince = Object.keys(was).filter((k) => !keys.includes(k));
       expect(kept.sort(), board).toEqual(keptSince.sort());
+      // The paths changed captures held at the base.
+      const displaced = new Set(shots(base.spec, board, keys));
       for (const k of kept) {
         if (prv28) {
           // PRV-28: an unchanged plan renders as at the base, but where its
           // shot is filed may move. Regen files each digest once, at the
-          // first capture's path, and a changed capture filed earlier no
-          // longer holds those bytes. The file it names holds them.
+          // first capture's path, so a shot moves only when the path it was
+          // filed at belonged to a changed capture and no longer holds those
+          // bytes. The file it names holds them.
           expect(withoutPaths(now[k]), `${board} ${k}`).toBe(
             withoutPaths(was[k])
           );
-          for (const row of Object.values(now[k].rows))
-            if (row?.shot)
-              expect(sha256(blobAt(range!.head, row.shot)), row.shot).toBe(
-                row.shotSha
-              );
+          for (const [id, row] of Object.entries(now[k].rows)) {
+            if (!row?.shot) continue;
+            const at = `${board} ${k} ${id}`;
+            expect(sha256(blobAt(range!.head, row.shot)), at).toBe(row.shotSha);
+            const from = was[k].rows[id]!.shot!;
+            if (row.shot === from) continue;
+            expect(displaced.has(from), `${at} moved off ${from}`).toBe(true);
+            expect(headBlobs.get(from), `${at} moved off ${from}`).not.toBe(
+              baseBlobs.get(from)
+            );
+          }
           continue;
         }
         const entry = JSON.stringify(now[k]);
@@ -3569,8 +3576,35 @@ test.describe("fidelity harness", () => {
         if (f.startsWith(prefix))
           expect(headBlobs.get(f), f).toBe(baseBlobs.get(f));
     }
+    // PRV-28: every opener tab-sites capture of the range boards keeps its
+    // base path and digest (owner, 2026-11-27), whatever else moves.
+    if (prv28) {
+      let tabSites = 0;
+      for (const board of RANGE_BOARDS)
+        for (const [k, cap] of Object.entries(
+          base.spec.boards[board].captures
+        )) {
+          if (!/^(light|dark)\/tab-sites(\+pre-[^-]+)?(-rm)?$/.test(k))
+            continue;
+          const was = cap.rows["home/opener"];
+          if (!was?.shot) continue;
+          const now = head.spec.boards[board].captures[k]?.rows["home/opener"];
+          const at = `${board} ${k} home/opener`;
+          expect(now?.shot, at).toBe(was.shot);
+          expect(now?.shotSha, at).toBe(was.shotSha);
+          expect(headBlobs.get(was.shot), at).toBe(baseBlobs.get(was.shot));
+          tabSites++;
+        }
+      expect(tabSites).toBeGreaterThan(0);
+    }
     // Regenerated from the committed tree with the pinned runtime: every
     // changed capture's entry, reference paths and bytes are the committed ones.
+    if (!pinnedRuntime()) {
+      test
+        .info()
+        .annotations.push({ type: "partial", description: NO_RUNTIME });
+      return;
+    }
     const dir = tmp("fidelity-prv27-");
     try {
       const archive = spawnSync(
@@ -3599,6 +3633,9 @@ test.describe("fidelity harness", () => {
         "the regenerated tree"
       );
       const fresh = snapshot(work);
+      // On PRV-28, the whole regenerated tree (spec.json's bytes, every
+      // reference file, nothing extra) is the committed one.
+      if (prv28) expect(fresh).toEqual(committed);
       // On PRV-28, every capture of an affected board (moved shots too).
       for (const board of affected)
         for (const k of prv28
