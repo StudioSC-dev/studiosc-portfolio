@@ -715,8 +715,14 @@ body {
   line-height: 1.75rem;
 }
 
-.prose.prose-post :is(p, ul, ol, blockquote, pre, table, figure, hr) {
+.prose.prose-post :is(p, ul, ol, blockquote, pre, table, hr) {
   margin-top: 1.25rem;
+  margin-bottom: 0;
+}
+
+/* A diagram's frame sits 2rem below the text, as the boards draw it. */
+.prose.prose-post figure {
+  margin-top: 2rem;
   margin-bottom: 0;
 }
 
