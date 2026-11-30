@@ -4145,12 +4145,17 @@ test.describe("fidelity harness", () => {
     // D15 as signed, its expiry included, before anything can skip: a D15
     // expiring with a ticket already merged fails here rather than skipping.
     expect(d15Problems(deviations), "D15 as signed").toEqual([]);
-    expect(merged.length, "a merged ticket for the control").toBeGreaterThan(0);
+    // The control expires D15 with a merged ticket other than its own.
+    const other = merged.find((t) => t !== D15_SIGNED.expires);
+    expect(
+      other,
+      `a merged ticket other than ${D15_SIGNED.expires} for the control`
+    ).toBeDefined();
     const early = deviations.map((d) =>
-      d.id === "D15" ? { ...d, expires: merged[0] } : d
+      d.id === "D15" ? { ...d, expires: other! } : d
     );
     expect(d15Problems(early), "D15 expiring with a merged ticket").toEqual([
-      `D15 expires: expected "PRV-8", got ${JSON.stringify(merged[0])}`,
+      `D15 expires: expected "PRV-8", got ${JSON.stringify(other)}`,
     ]);
     const d15 = deviations.find((d) => d.id === "D15")!;
     test.skip(merged.includes(d15.expires!), "PRV-8 has merged: D15 expired");
