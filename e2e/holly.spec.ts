@@ -740,10 +740,12 @@ const RANGE_HOME = "components/home/RangeHome.tsx";
 const PRINT_VARIANT = /^public\/img\/holly-[a-z-]+-(400|800)\.webp$/;
 
 const PHOTO_MANIFEST = "scripts/photos/manifest.json";
+const PEOPLE_SPEC = "e2e/people.spec.ts";
 
 const SCOPE = [
   "components/holly/",
   PHOTO_MANIFEST,
+  PEOPLE_SPEC,
   "content/holly.ts",
   RANGE_HOME,
   "app/not-found.tsx",
@@ -962,6 +964,26 @@ test("changes stay within PRV-9 scope", async ({ browser }, testInfo) => {
       (k) => !(k in before.images)
     );
     expect(added.sort()).toEqual(HOLLY_PRINTS.map((p) => p.src).sort());
+  }
+  // people.spec.ts: only the sized-variants scenario and its helper change.
+  if (files.includes(PEOPLE_SPEC)) {
+    const parts = (sha: string) => {
+      const text = git(["show", `${sha}:${PEOPLE_SPEC}`]);
+      const helpers = text.indexOf("const SMALLEST = 400;");
+      const decoded = text.indexOf("async function decoded");
+      const scenario = text.indexOf('test("sized variants, no optimiser"');
+      const after = text.indexOf("\ntest(", scenario + 1);
+      expect(
+        [helpers, decoded, scenario, after].every((i) => i > 0),
+        sha
+      ).toBe(true);
+      return {
+        before: text.slice(0, helpers),
+        decoded: text.slice(decoded, scenario),
+        after: text.slice(after),
+      };
+    };
+    expect(parts(head)).toEqual(parts(base));
   }
   // Control: another ticket's path, a Holly variant of another width and a
   // file beside the scoped ones are all caught.
