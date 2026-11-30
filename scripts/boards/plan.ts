@@ -240,10 +240,48 @@ export interface Register {
 }
 
 /**
+ * The tickets whose merging changes a reference: each unmerged ticket a
+ * `later` row expires with, and each a `copy` row that leaves text out
+ * (built value ``) expires with. Sorted.
+ */
+export function expiringTickets(register: Register): string[] {
+  const out = new Set<string>();
+  for (const d of register.deviations)
+    if (
+      d.expires &&
+      !register.merged.includes(d.expires) &&
+      (d.property === "later" || (d.property === "copy" && d.built === ""))
+    )
+      out.add(d.expires);
+  return [...out].sort();
+}
+
+/**
+ * Every expiry stage: each set of the expiring tickets that may have merged
+ * (the empty set, today's register, first), each as the merged list the
+ * register would then read.
+ */
+export function expiryStages(register: Register): string[][] {
+  const tickets = expiringTickets(register);
+  const out: string[][] = [];
+  for (let mask = 0; mask < 1 << tickets.length; mask++)
+    out.push([
+      ...register.merged,
+      ...tickets.filter((_, i) => mask & (1 << i)),
+    ]);
+  return out;
+}
+
+/**
  * Every capture regen makes for one board in one theme: each state with
  * motion on and reduced, and for each, the partial-build variants the
  * register calls for: one hiding every later entry the register lists, and
- * one hiding only the accepted ones (when they differ).
+ * one hiding only the accepted ones (when they differ). Then, for every
+ * expiry stage, the variant the check reads once those tickets have merged:
+ * it hides the entries still pending then and leaves out what the copy rows
+ * in force then leave out. A key the check reads at some stage is rendered
+ * as at that stage; two stages that need one key rendered differently stop
+ * the plan.
  */
 export function plannedCaptures(
   sections: Sections,
@@ -255,7 +293,51 @@ export function plannedCaptures(
   ].sort();
   const active = activeDeviations(register.deviations, register.merged);
   const source = loadSource(sections, boardOf(bt), bt.width, bt.theme);
+  const capture = (
+    state: string,
+    rm: boolean,
+    pending: string[],
+    hide: Hide[]
+  ): PlannedCapture => ({
+    state,
+    rm,
+    pending,
+    key: `${bt.theme}/${stateName(state, { rm, pending })}`,
+    hide,
+    ...(source && recordsLoad(state, rm) ? { loadFrom: source } : {}),
+  });
+  const stages = expiryStages(register);
+  // What the check reads at each expiry stage, and the stage that reads it.
+  const requested = new Map<string, { plan: PlannedCapture; at: string[] }>();
+  for (const state of states)
+    for (const rm of [false, true]) {
+      const where = {
+        state: stateName(state, { rm }),
+        width: bt.width,
+        theme: bt.theme,
+      };
+      for (const merged of stages) {
+        const then = activeDeviations(register.deviations, merged);
+        const pending = laterFor(then, merged, bt.rows, where);
+        const plan = capture(state, rm, pending, [
+          ...hiddenFor(register.deviations, merged, bt.rows, where, pending),
+          ...omittedFor(then, bt.rows, where),
+        ]);
+        const had = requested.get(plan.key);
+        if (had && JSON.stringify(had.plan) !== JSON.stringify(plan))
+          throw new Error(
+            `${boardOf(bt)} ${plan.key}: the expiry stages [${had.at.join(", ")}] and [${merged.join(", ")}] need different references`
+          );
+        if (!had) requested.set(plan.key, { plan, at: merged });
+      }
+    }
   const out: PlannedCapture[] = [];
+  const seen = new Set<string>();
+  const add = (plan: PlannedCapture) => {
+    if (seen.has(plan.key)) return;
+    seen.add(plan.key);
+    out.push(requested.get(plan.key)?.plan ?? plan);
+  };
   for (const state of states)
     for (const rm of [false, true]) {
       const where = {
@@ -268,17 +350,9 @@ export function plannedCaptures(
         laterFor(register.deviations, register.merged, bt.rows, where),
         laterFor(active, register.merged, bt.rows, where),
       ];
-      const seen = new Set<string>();
-      for (const pending of sets) {
-        const key = `${bt.theme}/${stateName(state, { rm, pending })}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({
-          state,
-          rm,
-          pending,
-          key,
-          hide: [
+      for (const pending of sets)
+        add(
+          capture(state, rm, pending, [
             ...hiddenFor(
               register.deviations,
               register.merged,
@@ -287,11 +361,12 @@ export function plannedCaptures(
               pending
             ),
             ...omittedFor(active, bt.rows, where),
-          ],
-          ...(source && recordsLoad(state, rm) ? { loadFrom: source } : {}),
-        });
-      }
+          ])
+        );
     }
+  // The expiry-stage variants after every variant made before them, so a
+  // shot they share with one is filed where it was.
+  for (const { plan } of requested.values()) add(plan);
   return out;
 }
 

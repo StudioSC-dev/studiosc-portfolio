@@ -95,6 +95,7 @@ import {
   laterFor,
   laterSelector,
   omittedFor,
+  pendingFor,
   plannedCaptures,
   rowStates,
   type BoardTheme,
@@ -3232,6 +3233,7 @@ test.describe("fidelity harness", () => {
     const dirs: string[] = [];
     try {
       let checked = 0;
+      const covered = new Set<string>();
       for (const width of d9.width as Width[])
         for (const theme of d9.theme as Theme[]) {
           const board = row.sources[width]![theme].board;
@@ -3239,10 +3241,14 @@ test.describe("fidelity harness", () => {
             (b) => b.theme === theme
           )!;
           const plans = plannedCaptures(inputs.sections, bt, inputs.register);
+          // Every D9 variant: today's, and each expiry stage's (PRV-30).
           const partial = plans.filter((p) => p.pending.includes("D9"));
           const states = partial.map((p) => stateName(p.state, { rm: p.rm }));
           const listed = [...d9.state].sort();
-          expect(states.sort(), `${board} ${theme}`).toEqual(listed);
+          expect([...new Set(states)].sort(), `${board} ${theme}`).toEqual(
+            listed
+          );
+          for (const s of states) covered.add(`${width} ${theme} ${s}`);
           // The control: the same board with the Seth and Christine list
           // items left out of its source. The phone header draws neither.
           const html = readFileSync(path.join(BOARDS, board), "utf8");
@@ -3314,7 +3320,8 @@ test.describe("fidelity harness", () => {
           }
         }
       const cases = d9.width.length * d9.theme.length * d9.state.length;
-      expect(checked).toBe(cases);
+      expect(covered.size).toBe(cases);
+      expect(checked).toBeGreaterThanOrEqual(cases);
     } finally {
       await browser.close();
       for (const d of dirs) rmSync(d, { recursive: true, force: true });
@@ -3467,12 +3474,20 @@ test.describe("fidelity harness", () => {
   test("regenerates the affected board references exactly", async () => {
     chromiumOnly();
     const range = prRange();
-    // On PRV-27's PR, and on PRV-28's (PRV-28 extends it).
+    // On PRV-27's PR, and on PRV-28's and PRV-30's (each extends it).
     test.skip(
-      !range || (existsAt(range.base, PRV27_TICKET) && !onPrv28(range)),
-      `${PRV27_ONLY}; ${PRV28_ONLY}`
+      !range ||
+        (existsAt(range.base, PRV27_TICKET) &&
+          !onPrv28(range) &&
+          !onPrv30(range)),
+      `${PRV27_ONLY}; ${PRV28_ONLY}; ${PRV30_ONLY}`
     );
     test.setTimeout(60 * 60_000);
+    if (onPrv30(range)) {
+      test.setTimeout(RANGE_BOARDS.length * 45 * 60_000);
+      await prv30RegeneratesExactly(range!);
+      return;
+    }
     const prv28 = onPrv28(range);
     const fork = forkOf(range!);
     const base = inputsAt(fork);
@@ -4941,6 +4956,293 @@ test.describe("fidelity harness", () => {
       expect(files(range!.head, board), board).toBe(files(fork, board));
     }
   });
+
+  test("every expiry stage resolves its reference", () => {
+    chromiumOnly();
+    // Every set of merged expiring tickets (read from the register's later
+    // rows), every row, width, theme and state the check compares: the key
+    // the check's own lookup asks for is committed, with its shots.
+    const boards = loadBoards(BOARDS);
+    const tickets = laterTickets(boards.deviations, boards.merged);
+    const stages = mergeStages(boards.deviations, boards.merged);
+    expect(stages.length).toBe(2 ** tickets.length);
+    const requests = stageRequests(boards);
+    for (const s of stages)
+      expect(
+        requests.filter((r) => r.stage.join("+") === s.tickets.join("+"))
+          .length,
+        `[${s.tickets.join(", ")}]`
+      ).toBeGreaterThan(0);
+    test.info().annotations.push({
+      type: "expiry stages",
+      description: `${tickets.join(", ")}: ${stages.length} stages, ${new Set(requests.map((r) => `${r.board} ${r.key}`)).size} references`,
+    });
+    expect(unresolved(boards.spec, requests, BOARDS)).toEqual([]);
+    // The scenario sees a gap: a variant only a later stage reads, taken
+    // out of a copy of the spec, is reported missing, and a shot whose
+    // recorded digest is off is reported.
+    const today = new Set(
+      requests.filter((r) => !r.stage.length).map((r) => `${r.board} ${r.key}`)
+    );
+    const later = requests.find(
+      (r) => r.stage.length && !today.has(`${r.board} ${r.key}`)
+    );
+    if (later) {
+      const gap = structuredClone(boards.spec);
+      delete gap.boards[later.board].captures[later.key];
+      expect(unresolved(gap, requests, BOARDS)).toContainEqual(
+        expect.stringContaining(`${later.board} ${later.key}: missing`)
+      );
+      const off = structuredClone(boards.spec);
+      const row = Object.values(
+        off.boards[later.board].captures[later.key].rows
+      ).find((r) => r?.shot)!;
+      row.shotSha = "0".repeat(64);
+      expect(unresolved(off, requests, BOARDS)).toContainEqual(
+        expect.stringContaining("holds other bytes")
+      );
+    }
+  });
+
+  test("expiry-stage variants hide only pending rows", () => {
+    chromiumOnly();
+    const boards = loadBoards(BOARDS);
+    const { sections, spec, deviations } = boards;
+    const tickets = laterTickets(deviations, boards.merged);
+    const byId = (id: string) => deviations.find((d) => d.id === id)!;
+    const problems: string[] = [];
+    let pairs = 0;
+    // For each stage and each ticket still to merge: what merging it
+    // changes in the reference the check reads. The rows its later rows
+    // (and the copy rows that expire with it) name, with their ancestors
+    // and descendants, draw something more; every other row draws the same
+    // text and keys, and the palette is the same.
+    for (const [board, pin] of Object.entries(boards.manifest.boards))
+      for (const bt of boardThemes(sections, board, pin.width)) {
+        const states = new Set([
+          "default",
+          ...bt.rows.flatMap((r) => rowStates(sections, r, bt.width)),
+        ]);
+        const onBoard = (s: string) => bt.rows.some((r) => r.id === s);
+        for (const state of states)
+          for (const rm of [false, true]) {
+            const where = {
+              state: stateName(state, { rm }),
+              width: bt.width,
+              theme: bt.theme,
+            };
+            const keyAt = (merged: string[]) => {
+              const pending = pendingFor({ ...boards, merged }, bt.rows, where);
+              return {
+                pending,
+                key: `${bt.theme}/${stateName(state, { rm, pending })}`,
+              };
+            };
+            for (const stage of mergeStages(deviations, boards.merged))
+              for (const t of tickets.filter(
+                (x) => !stage.tickets.includes(x)
+              )) {
+                const a = keyAt(stage.merged);
+                const b = keyAt([...stage.merged, t]);
+                const lifted = a.pending.filter((d) => !b.pending.includes(d));
+                const copies = deviations
+                  .filter(
+                    (d) =>
+                      d.property === "copy" &&
+                      d.built === "" &&
+                      d.expires === t &&
+                      isAccepted(d) &&
+                      d.section.some(onBoard) &&
+                      d.state.includes(where.state) &&
+                      d.width.includes(where.width) &&
+                      d.theme.includes(where.theme)
+                  )
+                  .map((d) => d.id);
+                if (a.key === b.key && !copies.length) continue;
+                const at = `${board} [${stage.tickets.join(", ")}] ${a.key} +${t} ${b.key}`;
+                if (a.key === b.key) {
+                  problems.push(`${at}: one key for two references`);
+                  continue;
+                }
+                for (const d of b.pending)
+                  if (!a.pending.includes(d))
+                    problems.push(`${at}: ${d} pending only after ${t}`);
+                for (const d of lifted)
+                  if (byId(d).expires !== t)
+                    problems.push(`${at}: ${d} lifted by ${t}`);
+                const ca = spec.boards[board]?.captures[a.key];
+                const cb = spec.boards[board]?.captures[b.key];
+                if (!ca || !cb) {
+                  problems.push(`${at}: a reference is missing`);
+                  continue;
+                }
+                const ids = [...lifted, ...copies];
+                const touched = new Set(
+                  ids
+                    .flatMap((id) => byId(id).section.filter(onBoard))
+                    .flatMap((s) => [...lineage(sections, s)])
+                );
+                for (const row of bt.rows)
+                  if (
+                    !touched.has(row.id) &&
+                    drawn(ca.rows[row.id]) !== drawn(cb.rows[row.id])
+                  )
+                    problems.push(`${at}: ${row.id} changes`);
+                for (const id of ids)
+                  if (
+                    !byId(id)
+                      .section.filter(onBoard)
+                      .some(
+                        (s) => measured(ca.rows[s]) !== measured(cb.rows[s])
+                      )
+                  )
+                    problems.push(`${at}: ${id} draws nothing more`);
+                // A copy row that expires with t: its text is left out
+                // before and drawn after, wherever its row is drawn.
+                for (const id of copies) {
+                  const d = byId(id);
+                  const drawnIn = (c: Capture) =>
+                    d.section
+                      .filter(onBoard)
+                      .some((s) => !!c.rows[s]?.copy.includes(d.board));
+                  if (drawnIn(ca))
+                    problems.push(`${at}: ${id}'s text drawn before ${t}`);
+                  if (!drawnIn(cb))
+                    problems.push(`${at}: ${id}'s text not drawn after ${t}`);
+                }
+                if (JSON.stringify(ca.tokens) !== JSON.stringify(cb.tokens))
+                  problems.push(`${at}: the palette changes`);
+                pairs++;
+              }
+          }
+      }
+    expect(problems).toEqual([]);
+    expect(pairs).toBeGreaterThan(0);
+
+    // The ticket's case: with D9 expired and D5 pending, chrome/header
+    // shows the Seth and Christine list items (as the board draws them with
+    // nothing pending) and home/people omits the CV links (as today); with
+    // D5 expired as well, both are drawn.
+    const d9 = byId("D9");
+    const d5 = byId("D5");
+    const header = sections.rows.find((r) => r.id === "chrome/header")!;
+    const exact = (row: RowMeasure | null | undefined) =>
+      row ? JSON.stringify({ copy: row.copy, keys: row.keys }) : "absent";
+    let named = 0;
+    for (const width of d9.width as Width[])
+      for (const theme of d9.theme as Theme[]) {
+        if (boards.merged.includes(d9.expires!)) break;
+        if (boards.merged.includes(d5.expires!)) break;
+        const board = header.sources[width]![theme].board;
+        const bt = boardThemes(sections, board, width).find(
+          (b) => b.theme === theme
+        )!;
+        expect(
+          bt.rows.some((r) => r.id === "home/people"),
+          `${board} ${theme}`
+        ).toBe(true);
+        for (const rm of [false, true]) {
+          const where = { state: stateName("default", { rm }), width, theme };
+          const key = (merged: string[]) =>
+            `${theme}/${stateName("default", {
+              rm,
+              pending: pendingFor({ ...boards, merged }, bt.rows, where),
+            })}`;
+          const now = boards.merged;
+          const k9 = key([...now, d9.expires!]);
+          const k95 = key([...now, d9.expires!, d5.expires!]);
+          const kNow = key(now);
+          const kAll = key([...now, ...tickets]);
+          const at = `${board} ${k9}`;
+          expect(k9, at).toMatch(/\+pre-.*D5/);
+          expect(k9, at).not.toMatch(/D9/);
+          expect(k95, at).not.toMatch(/D5|D9/);
+          const caps = spec.boards[board].captures;
+          const row = (k: string, id: string) => caps[k]?.rows[id];
+          // The header as the board draws it with D9 expired.
+          expect(exact(row(k9, header.id)), at).toBe(
+            exact(row(kAll, header.id))
+          );
+          expect(exact(row(k95, header.id)), at).toBe(
+            exact(row(kAll, header.id))
+          );
+          if (width === "1440") {
+            const labels = row(k9, header.id)!.keys.map((k) => k.label);
+            expect(labels, at).toEqual(
+              expect.arrayContaining(["Seth", "Christine"])
+            );
+            expect(
+              row(kNow, header.id)!.keys.map((k) => k.label),
+              at
+            ).not.toContain("Seth");
+          }
+          // The CV links: omitted while D5 is pending, drawn once it expires.
+          const cv = (k: string) => row(k, "home/people")!.copy.includes("CV");
+          expect(cv(kAll), `${board} ${kAll}`).toBe(true);
+          expect(cv(kNow), `${board} ${kNow}`).toBe(false);
+          expect(cv(k9), at).toBe(false);
+          expect(cv(k95), `${board} ${k95}`).toBe(true);
+          expect(drawn(row(k9, "home/people")), at).toBe(
+            drawn(row(kNow, "home/people"))
+          );
+          expect(drawn(row(k95, "home/people")), `${board} ${k95}`).toBe(
+            drawn(row(kAll, "home/people"))
+          );
+          named++;
+        }
+      }
+    if (
+      !boards.merged.includes(d9.expires!) &&
+      !boards.merged.includes(d5.expires!)
+    )
+      expect(named).toBe(d9.width.length * d9.theme.length * 2);
+  });
+
+  test("PRV-30 changes only scoped paths", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv30(range), PRV30_ONLY);
+    const fork = forkOf(range!);
+    const changed = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${range!.base}...${range!.head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    expect(changed).toContain(PRV30_TICKET);
+    expect(
+      changed.filter(
+        (f) => !PRV30_SCOPE.includes(f) && !f.startsWith("docs/boards/ref/")
+      )
+    ).toEqual([]);
+    // The manifest, the register, the sections, merged.json and the
+    // comparison (every tolerance in it) as at the base.
+    const object = (sha: string, p: string) =>
+      git(["rev-parse", `${sha}:${p}`]).trim();
+    for (const p of [
+      "docs/boards/manifest.json",
+      "docs/boards/deviations.md",
+      "docs/boards/sections.json",
+      "docs/boards/merged.json",
+      "scripts/boards/compare.ts",
+    ])
+      expect(object(range!.head, p), p).toBe(object(fork, p));
+    // Every pre-existing spec.json entry and reference file as at the base,
+    // judged with each side's planner; only the expiry-stage variants are
+    // added, on the boards whose plans change.
+    const { affected, added, replanned, problems } = prv30Changes(range!);
+    expect(problems).toEqual([]);
+    expect(affected).toEqual([...RANGE_BOARDS].sort());
+    for (const board of affected) {
+      expect(added[board].length, board).toBeGreaterThan(0);
+      test.info().annotations.push({
+        type: board,
+        description: `${added[board].length} variants added; re-planned (an expiring copy row no longer leaves its text out): ${replanned[board].join(", ") || "none"}`,
+      });
+    }
+  });
 });
 
 /**
@@ -6332,4 +6634,440 @@ function blobAt(sha: string, rel: string): Buffer {
   });
   expect(out.status, rel).toBe(0);
   return out.stdout;
+}
+
+const PRV30_TICKET = "docs/tickets/PRV-30.md";
+const PRV30_ONLY = "PRV-30's checks run on the PR that adds its ticket";
+/**
+ * The paths PRV-30's PR may change, beside docs/boards/ref/: the harness
+ * files AC4 names and the planner the ticket's Scope names
+ * (`scripts/boards/plan.ts`, which AC4's list leaves out; see the ticket's
+ * Known gaps).
+ */
+const PRV30_SCOPE = [
+  "scripts/boards/check.ts",
+  "scripts/boards/capture.ts",
+  "scripts/boards/inpage.js",
+  "scripts/boards/regen.ts",
+  "scripts/boards/plan.ts",
+  "docs/boards/spec.json",
+  "e2e/fidelity-harness.spec.ts",
+  PRV30_TICKET,
+];
+
+/** Whether the run is PRV-30's PR: its head adds the ticket. */
+const onPrv30 = (range: PrRange | null) =>
+  !!range &&
+  !existsAt(range.base, PRV30_TICKET) &&
+  existsAt(range.head, PRV30_TICKET);
+
+/**
+ * The expiring tickets: the unmerged tickets named in the `expires` cells
+ * of the register's `later` rows, read from the register.
+ */
+const laterTickets = (deviations: Deviation[], merged: string[]) =>
+  [
+    ...new Set(
+      deviations
+        .filter((d) => d.property === "later" && d.expires)
+        .map((d) => d.expires!)
+        .filter((t) => !merged.includes(t))
+    ),
+  ].sort();
+
+/**
+ * Every expiry stage: each set of the expiring tickets that may have
+ * merged, the empty set first, as the tickets and the merged list the check
+ * then reads.
+ */
+function mergeStages(deviations: Deviation[], merged: string[]) {
+  const tickets = laterTickets(deviations, merged);
+  const out: { tickets: string[]; merged: string[] }[] = [];
+  for (let mask = 0; mask < 1 << tickets.length; mask++) {
+    const set = tickets.filter((_, i) => mask & (1 << i));
+    out.push({ tickets: set, merged: [...merged, ...set] });
+  }
+  return out;
+}
+
+/** One reference the fidelity check asks for at one expiry stage. */
+interface StageRequest {
+  stage: string[];
+  board: string;
+  width: Width;
+  theme: Theme;
+  state: string;
+  rm: boolean;
+  /** The rows that compare against it. */
+  rows: string[];
+  key: string;
+}
+
+/**
+ * Every reference the check asks for at every expiry stage: for each row
+ * (as if built, since a later ticket builds it), width and theme the
+ * sections map, each state the check runs for it with motion on and
+ * reduced, the key checkSite looks up (the production pendingFor over every
+ * row the board draws there).
+ */
+function stageRequests(boards: BoardsDir): StageRequest[] {
+  const { sections } = boards;
+  const out = new Map<string, StageRequest>();
+  for (const stage of mergeStages(boards.deviations, boards.merged)) {
+    const at: BoardsDir = { ...boards, merged: stage.merged };
+    for (const width of WIDTHS)
+      for (const theme of THEMES)
+        for (const row of sections.rows) {
+          const src = row.sources[width];
+          if (!src) continue;
+          const board = src[theme].board;
+          const onBoard = sections.rows.filter(
+            (r) => r.sources[width]?.[theme].board === board
+          );
+          const states = new Set([
+            "default",
+            ...rowStates(sections, row, width),
+          ]);
+          for (const state of states)
+            for (const rm of [false, true]) {
+              const where = { state: stateName(state, { rm }), width, theme };
+              const pending = pendingFor(at, onBoard, where);
+              const key = `${theme}/${stateName(state, { rm, pending })}`;
+              const id = `${stage.tickets.join("+")}|${board}|${key}`;
+              const had = out.get(id);
+              if (had) had.rows.push(row.id);
+              else
+                out.set(id, {
+                  stage: stage.tickets,
+                  board,
+                  width,
+                  theme,
+                  state,
+                  rm,
+                  rows: [row.id],
+                  key,
+                });
+            }
+        }
+  }
+  return [...out.values()];
+}
+
+/**
+ * The requests a spec cannot answer: a capture missing, a row it does not
+ * measure, or a shot whose file is missing or holds other bytes.
+ */
+function unresolved(
+  spec: SpecFile,
+  requests: StageRequest[],
+  dir: string
+): string[] {
+  const problems: string[] = [];
+  const files = new Map<string, string | null>();
+  const digest = (rel: string) => {
+    if (!files.has(rel)) {
+      const f = path.join(dir, rel);
+      files.set(rel, existsSync(f) ? sha256(readFileSync(f)) : null);
+    }
+    return files.get(rel);
+  };
+  for (const r of requests) {
+    const at = `[${r.stage.join(", ")}] ${r.board} ${r.key}`;
+    const cap = spec.boards[r.board]?.captures[r.key];
+    if (!cap) {
+      problems.push(`${at}: missing (${r.rows.join(", ")})`);
+      continue;
+    }
+    for (const id of r.rows)
+      if (!(id in cap.rows)) problems.push(`${at}: ${id} not measured`);
+    for (const [id, row] of Object.entries(cap.rows)) {
+      if (!row?.shot) continue;
+      const got = digest(row.shot);
+      if (got === null) problems.push(`${at}: ${id} ${row.shot} missing`);
+      else if (got !== row.shotSha)
+        problems.push(`${at}: ${id} ${row.shot} holds other bytes`);
+    }
+  }
+  return problems;
+}
+
+/** What a row draws, beside where it sits: its text and its keys' labels. */
+const drawn = (row: RowMeasure | null | undefined) =>
+  row
+    ? JSON.stringify({
+        copy: row.copy,
+        keys: row.keys.map((k) => `${k.key} ${k.label}`),
+      })
+    : "absent";
+
+/** Everything a row's measure holds but its place on the page. */
+const measured = (row: RowMeasure | null | undefined) =>
+  row
+    ? JSON.stringify({
+        copy: row.copy,
+        keys: row.keys,
+        shows: row.shows,
+        shotSha: row.shotSha,
+      })
+    : "absent";
+
+/** A row's ancestors and descendants in sections.json, and itself. */
+function lineage(sections: Sections, id: string): Set<string> {
+  const parent = new Map(sections.rows.map((r) => [r.id, r.parent]));
+  const up = (x: string) => {
+    const out: string[] = [];
+    for (let p = parent.get(x); p; p = parent.get(p)) out.push(p);
+    return out;
+  };
+  return new Set([
+    id,
+    ...up(id),
+    ...sections.rows.filter((r) => up(r.id).includes(id)).map((r) => r.id),
+  ]);
+}
+
+/**
+ * A runner that prints every board's capture plans, keyed by board and
+ * capture key, as the planner in a scripts/boards copy makes them from a
+ * boards directory.
+ */
+const PLANS_RUNNER = `const path = require("node:path");
+const { readFileSync } = require("node:fs");
+const [scripts, dir] = process.argv.slice(2);
+const plan = require(path.join(scripts, "plan.ts"));
+const model = require(path.join(scripts, "model.ts"));
+const manifest = model.readJson(path.join(dir, "manifest.json"));
+const sections = model.readJson(path.join(dir, "sections.json"));
+const register = {
+  deviations: model.parseDeviations(readFileSync(path.join(dir, "deviations.md"), "utf8")),
+  merged: model.readJson(path.join(dir, "merged.json")),
+};
+const out = {};
+for (const [board, pin] of Object.entries(manifest.boards)) {
+  out[board] = {};
+  for (const bt of plan.boardThemes(sections, board, pin.width))
+    for (const p of plan.plannedCaptures(sections, bt, register))
+      out[board][p.key] = JSON.stringify({ toggle: bt.toggle, plan: p });
+}
+process.stdout.write(JSON.stringify(out));
+`;
+
+/**
+ * Every board's capture plans at a commit, each made by that commit's own
+ * planner from that commit's board inputs: board → key → plan.
+ */
+function plansAt(sha: string): Record<string, Record<string, string>> {
+  const dir = tmp("fidelity-plans-");
+  try {
+    const archive = spawnSync(
+      "git",
+      [
+        "archive",
+        "--format=tar",
+        sha,
+        "scripts/boards",
+        ...[
+          "manifest.json",
+          "sections.json",
+          "deviations.md",
+          "merged.json",
+        ].map((f) => `docs/boards/${f}`),
+      ],
+      { cwd: ROOT, env: cleanEnv(), maxBuffer: 1 << 28 }
+    );
+    expect(archive.status, `git archive ${sha}`).toBe(0);
+    const untar = spawnSync("tar", ["-x", "-C", dir], {
+      input: archive.stdout,
+    });
+    expect(untar.status).toBe(0);
+    const runner = path.join(dir, "plans.cts");
+    writeFileSync(runner, PLANS_RUNNER);
+    const run = spawnSync(
+      path.join(ROOT, "node_modules/.bin/tsx"),
+      [runner, path.join(dir, "scripts/boards"), path.join(dir, "docs/boards")],
+      { cwd: ROOT, env: childEnv(), encoding: "utf8", maxBuffer: 1 << 28 }
+    );
+    expect(run.status, `plans at ${sha}: ${run.stderr}`).toBe(0);
+    return JSON.parse(run.stdout) as Record<string, Record<string, string>>;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** The blob of every committed file under docs/boards/ref/, by path. */
+const refBlobs = (sha: string) =>
+  new Map(
+    git(["ls-tree", "-r", sha, "--", "docs/boards/ref/"])
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => {
+        const [meta, file] = l.split("\t");
+        return [file.slice("docs/boards/".length), meta.split(" ")[2]];
+      })
+  );
+
+/**
+ * What PRV-30's PR changed in the committed references, judged with each
+ * side's own planner: the boards whose plans differ, the captures the head
+ * adds, the captures whose plan the head changes (re-planned), and every
+ * problem: a pre-existing capture whose plan is unchanged but whose entry,
+ * shot path or reference bytes differ; a re-planned capture whose plan
+ * changed beyond dropping what an expiring copy row leaves out; a capture
+ * the head drops; an unaffected board whose entry or files differ; and an
+ * opener `tab-sites` capture off its base path or digest.
+ */
+function prv30Changes(range: PrRange) {
+  const fork = forkOf(range);
+  const base = inputsAt(fork);
+  const head = inputsAt(range.head);
+  const before = plansAt(fork);
+  const after = plansAt(range.head);
+  const boards = Object.keys(head.manifest.boards).sort();
+  const affected = boards.filter(
+    (b) => JSON.stringify(before[b]) !== JSON.stringify(after[b])
+  );
+  const added: Record<string, string[]> = {};
+  const replanned: Record<string, string[]> = {};
+  const problems: string[] = [];
+  const baseBlobs = refBlobs(fork);
+  const headBlobs = refBlobs(range.head);
+  const prefix = (board: string) => `ref/${board.replace(/\.dc\.html$/, "")}/`;
+  // The texts a copy row with an expiry leaves out: once it expires, the
+  // reference draws them again.
+  const expiringOmits = new Set(
+    head.register.deviations
+      .filter((d) => d.property === "copy" && d.built === "" && d.expires)
+      .map((d) => d.board)
+  );
+  for (const board of boards) {
+    if (!affected.includes(board)) {
+      if (
+        JSON.stringify(head.spec.boards[board]) !==
+        JSON.stringify(base.spec.boards[board])
+      )
+        problems.push(`${board}: its spec.json entry differs from the base`);
+      for (const f of new Set([...baseBlobs.keys(), ...headBlobs.keys()]))
+        if (
+          f.startsWith(prefix(board)) &&
+          baseBlobs.get(f) !== headBlobs.get(f)
+        )
+          problems.push(`${f}: differs from the base`);
+      continue;
+    }
+    const { captures: was, ...wasMeta } = base.spec.boards[board];
+    const { captures: now, ...nowMeta } = head.spec.boards[board];
+    if (JSON.stringify(nowMeta) !== JSON.stringify(wasMeta))
+      problems.push(`${board}: its pins or photos differ from the base`);
+    added[board] = Object.keys(after[board]).filter(
+      (k) => !(k in before[board])
+    );
+    replanned[board] = Object.keys(before[board]).filter(
+      (k) => k in after[board] && after[board][k] !== before[board][k]
+    );
+    for (const k of Object.keys(before[board]))
+      if (!(k in after[board]))
+        problems.push(`${board} ${k}: no longer planned`);
+    for (const k of Object.keys(after[board]))
+      if (!now[k]) problems.push(`${board} ${k}: planned, not in spec.json`);
+    for (const k of Object.keys(was)) {
+      if (!now[k]) {
+        problems.push(`${board} ${k}: dropped from spec.json`);
+        continue;
+      }
+      if (replanned[board].includes(k)) {
+        // Only the omissions an expiring copy row makes may go.
+        type Planned = { toggle: boolean; plan: PlannedCapture };
+        const a = JSON.parse(before[board][k]) as Planned;
+        const b = JSON.parse(after[board][k]) as Planned;
+        const left = [...a.plan.hide.map((h) => JSON.stringify(h))];
+        for (const h of b.plan.hide) {
+          const i = left.indexOf(JSON.stringify(h));
+          if (i < 0)
+            problems.push(`${board} ${k}: adds the hide ${h.selector}`);
+          else left.splice(i, 1);
+        }
+        for (const h of left.map((s) => JSON.parse(s) as Hide))
+          if (h.mode !== "omit" || !expiringOmits.has(h.text ?? ""))
+            problems.push(`${board} ${k}: drops the hide ${h.selector}`);
+        if (
+          JSON.stringify({ ...a, plan: { ...a.plan, hide: [] } }) !==
+          JSON.stringify({ ...b, plan: { ...b.plan, hide: [] } })
+        )
+          problems.push(`${board} ${k}: its plan changed beyond its hides`);
+        continue;
+      }
+      // A pre-existing variant: its entry, shot paths included, and its
+      // reference files as at the base.
+      if (JSON.stringify(now[k]) !== JSON.stringify(was[k]))
+        problems.push(`${board} ${k}: its entry differs from the base`);
+      for (const [id, row] of Object.entries(now[k].rows))
+        if (row?.shot && headBlobs.get(row.shot) !== baseBlobs.get(row.shot))
+          problems.push(
+            `${board} ${k} ${id}: ${row.shot} differs from the base`
+          );
+    }
+  }
+  // Every opener tab-sites capture keeps its base path and digest (owner,
+  // 2026-11-27).
+  let tabSites = 0;
+  for (const board of RANGE_BOARDS)
+    for (const [k, cap] of Object.entries(base.spec.boards[board].captures)) {
+      if (!/^(light|dark)\/tab-sites(\+pre-[^-]+)?(-rm)?$/.test(k)) continue;
+      const was = cap.rows["home/opener"];
+      if (!was?.shot) continue;
+      const now = head.spec.boards[board].captures[k]?.rows["home/opener"];
+      if (
+        now?.shot !== was.shot ||
+        now?.shotSha !== was.shotSha ||
+        headBlobs.get(was.shot) !== baseBlobs.get(was.shot)
+      )
+        problems.push(`${board} ${k} home/opener: off its base path or digest`);
+      tabSites++;
+    }
+  if (!tabSites) problems.push("no opener tab-sites capture at the base");
+  return { fork, base, head, affected, added, replanned, problems };
+}
+
+/**
+ * PRV-30's part of "regenerates the affected board references exactly".
+ * Committed: every pre-existing capture whose plan is unchanged keeps its
+ * entry, shot paths and reference bytes, and every opener tab-sites capture
+ * its base path and digest. With the pinned runtime: regenerating the
+ * affected boards from the head's committed tree, one board per run,
+ * reproduces spec.json byte for byte and every reference path and byte,
+ * with nothing extra.
+ */
+async function prv30RegeneratesExactly(range: PrRange) {
+  const { affected, problems } = prv30Changes(range);
+  expect(problems).toEqual([]);
+  expect(affected.length).toBeGreaterThan(0);
+  if (!pinnedRuntime()) {
+    test.info().annotations.push({ type: "partial", description: NO_RUNTIME });
+    return;
+  }
+  const dir = tmp("fidelity-prv30-");
+  try {
+    const archive = spawnSync(
+      "git",
+      ["archive", "--format=tar", range.head, "docs/boards"],
+      { cwd: ROOT, env: cleanEnv(), maxBuffer: 1 << 30 }
+    );
+    expect(archive.status).toBe(0);
+    const untar = spawnSync("tar", ["-x", "-C", dir], {
+      input: archive.stdout,
+    });
+    expect(untar.status).toBe(0);
+    const work = path.join(dir, "docs/boards");
+    const committed = snapshot(work);
+    for (const board of affected) {
+      const run = await regen(work, { BOARDS_CACHE: runtimeCache() }, [
+        "--board",
+        board,
+      ]);
+      expect(run.status, `${board}: ${run.stderr}`).toBe(0);
+    }
+    expect(snapshot(work)).toEqual(committed);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
