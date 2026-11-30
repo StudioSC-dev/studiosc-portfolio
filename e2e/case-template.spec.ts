@@ -378,9 +378,12 @@ async function facts(page: Page): Promise<Facts> {
   const dl = await head.locator("dl").evaluate((el) => {
     const out: Record<string, string> = {};
     for (const dt of el.querySelectorAll("dt"))
+      // A no-break space joins "In QA" to the words the board adds.
       out[(dt.textContent ?? "").trim()] = (
         dt.nextElementSibling?.textContent ?? ""
-      ).trim();
+      )
+        .replace(/\u00a0/g, " ")
+        .trim();
     return out;
   });
   const hrefOf = async (l: Locator) =>
