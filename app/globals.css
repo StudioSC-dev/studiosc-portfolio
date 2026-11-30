@@ -704,3 +704,124 @@ body {
 .prose img {
   border-radius: 3px;
 }
+
+/*
+  The post template's measure (pages-post-work-desktop and -phone): body
+  copy, subheads, lists and code as the boards draw them, on the tokens. It
+  rides on .prose, so the colours and links above still apply.
+*/
+.prose.prose-post {
+  font-size: 1.0625rem;
+  line-height: 1.75rem;
+}
+
+.prose.prose-post :is(p, ul, ol, blockquote, pre, table, figure, hr) {
+  margin-top: 1.25rem;
+  margin-bottom: 0;
+}
+
+.prose.prose-post p {
+  font-size: 1.0625rem;
+  line-height: 1.75rem;
+}
+
+.prose.prose-post :is(ul, ol) {
+  padding-inline-start: 1.25rem;
+  font-size: 1.0625rem;
+  line-height: 1.75rem;
+}
+
+.prose.prose-post li {
+  margin-top: 0.75rem;
+  margin-bottom: 0;
+  padding-inline-start: 0;
+}
+
+.prose.prose-post li > :is(p, ul, ol) {
+  margin-top: 0.75rem;
+}
+
+.prose.prose-post strong {
+  font-weight: 600;
+}
+
+.prose.prose-post h2 {
+  margin: 2.5rem 0 0;
+  font-size: 1.5rem;
+  line-height: 2rem;
+  letter-spacing: -0.015em;
+  scroll-margin-top: 1.5rem;
+}
+
+.prose.prose-post :is(h3, h4) {
+  margin: 2rem 0 0;
+  font-size: 1.1875rem;
+  line-height: 1.75rem;
+  letter-spacing: normal;
+}
+
+.prose.prose-post a {
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+}
+
+.prose.prose-post :not(pre) > code {
+  font-size: 0.875em;
+  padding: 0.0625rem 0.3125rem;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background-color: var(--peek);
+}
+
+.prose.prose-post pre {
+  padding: 1rem;
+  overflow-x: auto;
+  font-size: 0.875rem;
+  line-height: 1.5rem;
+  color: var(--ink);
+  background-color: var(--peek);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-control);
+}
+
+.prose.prose-post pre code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: inherit;
+  color: inherit;
+}
+
+.prose.prose-post blockquote {
+  padding-inline-start: 1rem;
+  border-inline-start: 2px solid var(--rule);
+  font-style: normal;
+  color: var(--muted);
+}
+
+.prose.prose-post :is(th, td) {
+  border-color: var(--rule);
+}
+
+.prose.prose-post img {
+  border-radius: var(--radius-photo);
+}
+
+@media (min-width: 48rem) {
+  .prose.prose-post,
+  .prose.prose-post :is(p, ul, ol) {
+    font-size: 1.125rem;
+    line-height: 1.875rem;
+  }
+
+  .prose.prose-post h2 {
+    margin-top: 3rem;
+    font-size: 1.875rem;
+    line-height: 2.375rem;
+  }
+
+  .prose.prose-post :is(h3, h4) {
+    font-size: 1.375rem;
+    line-height: 1.75rem;
+  }
+}
