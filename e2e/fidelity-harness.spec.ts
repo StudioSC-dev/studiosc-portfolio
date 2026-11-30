@@ -6952,7 +6952,8 @@ const refBlobs = (sha: string) =>
  * side's own planner: the boards whose plans differ, the captures the head
  * adds, the captures whose plan the head changes (re-planned), and every
  * problem: a pre-existing capture whose plan is unchanged but whose entry,
- * shot path or reference bytes differ; a re-planned capture whose plan
+ * shot path or reference bytes differ (a shot it shares with a re-planned
+ * capture may be filed under another name, with the base's bytes); a re-planned capture whose plan
  * changed beyond dropping what an expiring copy row leaves out; a capture
  * the head drops; an unaffected board whose entry or files differ; and an
  * opener `tab-sites` capture off its base path or digest.
@@ -7008,6 +7009,14 @@ function prv30Changes(range: PrRange) {
     for (const k of Object.keys(before[board]))
       if (!(k in after[board]))
         problems.push(`${board} ${k}: no longer planned`);
+    // The base shots a re-planned capture made.
+    const sharedWithReplanned = new Set(
+      replanned[board].flatMap((k) =>
+        Object.values(was[k]?.rows ?? {}).flatMap((r) =>
+          r?.shot ? [r.shot] : []
+        )
+      )
+    );
     for (const k of Object.keys(after[board]))
       if (!now[k]) problems.push(`${board} ${k}: planned, not in spec.json`);
     for (const k of Object.keys(was)) {
@@ -7038,11 +7047,39 @@ function prv30Changes(range: PrRange) {
         continue;
       }
       // A pre-existing variant: its entry, shot paths included, and its
-      // reference files as at the base.
-      if (JSON.stringify(now[k]) !== JSON.stringify(was[k]))
+      // reference files as at the base. One exception: regen files a shot
+      // once per board, under the first capture that makes it, so a shot
+      // this variant shares with a re-planned capture may be filed under
+      // another name; its digest and bytes stay the base's.
+      const moved = (id: string) => {
+        const a = was[k].rows[id];
+        const b = now[k].rows[id];
+        return (
+          !!a?.shot &&
+          !!b?.shot &&
+          a.shot !== b.shot &&
+          sharedWithReplanned.has(a.shot) &&
+          a.shotSha === b.shotSha &&
+          headBlobs.get(b.shot) === baseBlobs.get(a.shot)
+        );
+      };
+      const asWas = {
+        ...now[k],
+        rows: Object.fromEntries(
+          Object.entries(now[k].rows).map(([id, row]) => [
+            id,
+            row && moved(id) ? { ...row, shot: was[k].rows[id]!.shot } : row,
+          ])
+        ),
+      };
+      if (JSON.stringify(asWas) !== JSON.stringify(was[k]))
         problems.push(`${board} ${k}: its entry differs from the base`);
       for (const [id, row] of Object.entries(now[k].rows))
-        if (row?.shot && headBlobs.get(row.shot) !== baseBlobs.get(row.shot))
+        if (
+          row?.shot &&
+          !moved(id) &&
+          headBlobs.get(row.shot) !== baseBlobs.get(row.shot)
+        )
           problems.push(
             `${board} ${k} ${id}: ${row.shot} differs from the base`
           );
