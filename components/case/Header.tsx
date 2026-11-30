@@ -1,5 +1,7 @@
+import type { ReactNode } from "react";
 import Link from "next/link";
 import type { Project } from "@/types";
+import StatusText from "@/components/ui/StatusText";
 import { STATUSES } from "@/lib/statuses";
 import { OPENER_DOTS, PHONE_DOTS } from "@/components/range/dots";
 import { displayTitle, BOARD_COPY } from "./board-copy";
@@ -7,8 +9,8 @@ import { joinNames, monthYear } from "./body";
 
 /** The swatch beside "Case study": the project's own colour where a board draws one. */
 const SWATCH: Record<string, string> = {
-  tallyandtrace: "#1F4D3A",
-  "central-command": "#2F6FED",
+  tallyandtrace: "var(--frag-tt-band)",
+  "central-command": "var(--frag-cc-accent)",
 };
 
 const BUTTON =
@@ -95,8 +97,18 @@ export function CaseHeader({ project }: { project: Project }) {
   const title = displayTitle(project);
   const description =
     BOARD_COPY[project.slug]?.description ?? project.description;
-  const facts: [string, string][] = [
-    ["Status", STATUSES[project.status].plateLabel],
+  // "In QA with Christine": the set's word, then the words the board adds.
+  const { label, plateLabel } = STATUSES[project.status];
+  const status = plateLabel.startsWith(label) ? (
+    <>
+      <StatusText status={project.status} />
+      {plateLabel.slice(label.length)}
+    </>
+  ) : (
+    plateLabel
+  );
+  const facts: [string, ReactNode][] = [
+    ["Status", status],
     ["Started", monthYear(project.date)],
     ["Stack", joinNames(project.builtWith)],
     ["Runs on", project.runsOn ? joinNames(project.runsOn) : "Not specified"],
@@ -186,7 +198,7 @@ export function CaseHeader({ project }: { project: Project }) {
   );
 }
 
-function Fact({ label, value }: { label: string; value: string }) {
+function Fact({ label, value }: { label: string; value: ReactNode }) {
   return (
     <>
       <dt className="text-muted">{label}</dt>
