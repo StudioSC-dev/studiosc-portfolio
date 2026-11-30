@@ -23,14 +23,10 @@ function isIsoDate(value: string): boolean {
   );
 }
 
-/** YAML turns an unquoted date into a Date: read it back as the date written. */
-const isoDate = z.preprocess(
-  (value) =>
-    value instanceof Date && !Number.isNaN(value.getTime())
-      ? value.toISOString().slice(0, 10)
-      : value,
-  z.string().refine(isIsoDate, { message: "must be a date, YYYY-MM-DD" })
-);
+/** The date as written: the loader hands over the text, never a coerced Date. */
+const isoDate = z
+  .string()
+  .refine(isIsoDate, { message: "must be a date, YYYY-MM-DD" });
 
 const text = z.string().trim().min(1, { message: "must not be empty" });
 

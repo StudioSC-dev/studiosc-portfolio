@@ -73,7 +73,13 @@ function parsePost(
       error instanceof Error ? error.message : String(error)
     );
   }
-  const { data, content } = parsedFile;
+  const { content } = parsedFile;
+  // YAML would turn an unquoted date into a Date and roll an impossible day
+  // (2026-02-30) or a timestamp onto another day, so the date is read as
+  // written and the schema judges the text.
+  const data: Record<string, unknown> = { ...parsedFile.data };
+  const written = /^date:[ \t]*(.*?)[ \t]*(?:#.*)?$/m.exec(parsedFile.matter);
+  if (written) data.date = written[1].replace(/^(["'])(.*)\1$/, "$2");
   const parsed = postFrontmatterSchema.safeParse(data);
   if (!parsed.success) {
     return invalidPost(

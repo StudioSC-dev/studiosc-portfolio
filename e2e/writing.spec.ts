@@ -267,6 +267,11 @@ function badPosts(): BadPost[] {
     file: `${name.replace(/\W+/g, "-")}.mdx`,
     text: frontmatter(fields, omit),
   });
+  const unquoted = (name: string, date: string) => ({
+    name,
+    file: `${name.replace(/\W+/g, "-")}.mdx`,
+    text: frontmatter({}).replace('date: "2026-01-02"', `date: ${date}`),
+  });
   return [
     bad("missing category", {}, ["category"]),
     bad("retired technical", { category: "technical" }),
@@ -274,6 +279,12 @@ function badPosts(): BadPost[] {
     bad("date not ISO", { date: "19 July 2026" }),
     bad("date not a calendar day", { date: "2026-02-30" }),
     bad("date month 13", { date: "2026-13-01" }),
+    bad("quoted timestamp", { date: "2026-01-02T23:30:00-08:00" }),
+    // Unquoted, YAML itself would roll these onto another day: the loader
+    // must judge the date as written.
+    unquoted("unquoted impossible day", "2026-02-30"),
+    unquoted("unquoted timestamp", "2026-01-02T23:30:00-08:00"),
+    unquoted("unquoted space timestamp", "2026-01-02 23:30:00 +08:00"),
     bad("unknown project", { projectSlug: "no-such-project" }),
     bad("life without cover", { category: "life" }),
     bad("life cover missing alt", {
@@ -355,6 +366,11 @@ test.describe("writing", () => {
         path.join(control, "with-project.mdx"),
         frontmatter({ projectSlug: "tallyandtrace", madeUpFigures: true })
       );
+      // An unquoted valid date is fine, and is read as written.
+      writeFileSync(
+        path.join(control, "unquoted-date.mdx"),
+        frontmatter({}).replace('date: "2026-01-02"', "date: 2026-01-03")
+      );
       dirs["control"] = control;
 
       const runner = path.join(root, "run.ts");
@@ -368,7 +384,7 @@ async function main() {
   for (const [name, dir] of Object.entries(dirs)) {
     try {
       const posts = await getBlogPosts(dir, projects);
-      out[name] = "ok:" + posts.map((p) => p.slug).join(",");
+      out[name] = "ok:" + posts.map((p) => p.slug + "@" + p.date).join(",");
     } catch (error) {
       out[name] = "error:" + (error instanceof Error ? error.message : String(error));
     }
@@ -397,6 +413,7 @@ main();
       // The control tree is valid, so the failures above are the fixtures'.
       expect(results["control"]).toMatch(/^ok:/);
       expect(results["control"]).toContain("life-fixture");
+      expect(results["control"]).toContain("unquoted-date@2026-01-03");
       // An absent post is still null, not an error.
       expect(results["absent"]).toBe("null");
       expect(results["absent-reserved"]).toBe("null");
