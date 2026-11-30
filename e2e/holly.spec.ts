@@ -739,8 +739,11 @@ const NAVIGATION = "e2e/navigation.spec.ts";
 const RANGE_HOME = "components/home/RangeHome.tsx";
 const PRINT_VARIANT = /^public\/img\/holly-[a-z-]+-(400|800)\.webp$/;
 
+const PHOTO_MANIFEST = "scripts/photos/manifest.json";
+
 const SCOPE = [
   "components/holly/",
+  PHOTO_MANIFEST,
   "content/holly.ts",
   RANGE_HOME,
   "app/not-found.tsx",
@@ -935,15 +938,30 @@ test("changes stay within PRV-9 scope", async ({ browser }, testInfo) => {
   const files = git(["diff", "--name-only", "--no-renames", base, head])
     .split("\n")
     .filter(Boolean);
-  // The ticket itself may differ only by dropping its id line.
+  // The ticket itself may differ only by dropping its id line and by the
+  // amendment appended to it (the manifest entries).
   const ticketBefore = git(["show", `${base}:${TICKET}`]);
   const other = files.filter((f) => f !== TICKET);
   expect(outsideScope(other)).toEqual([]);
   if (files.includes(TICKET)) {
     expect(ticketBefore.startsWith("PRV-9\n")).toBe(true);
-    expect(git(["show", `${head}:${TICKET}`])).toBe(
-      ticketBefore.slice("PRV-9\n".length)
+    const after = git(["show", `${head}:${TICKET}`]);
+    const body = ticketBefore.slice("PRV-9\n".length);
+    expect(after.startsWith(body) || after.startsWith(ticketBefore)).toBe(true);
+    expect(after).toContain("Amendment 2026-11-30");
+  }
+  // The photo manifest only gains Holly's entries; every other entry is as
+  // it was.
+  if (files.includes(PHOTO_MANIFEST)) {
+    type Images = Record<string, unknown>;
+    const before = showJson<{ images: Images }>(base, PHOTO_MANIFEST);
+    const after = showJson<{ images: Images }>(head, PHOTO_MANIFEST);
+    for (const [key, entry] of Object.entries(before.images))
+      expect(after.images[key], key).toEqual(entry);
+    const added = Object.keys(after.images).filter(
+      (k) => !(k in before.images)
     );
+    expect(added.sort()).toEqual(HOLLY_PRINTS.map((p) => p.src).sort());
   }
   // Control: another ticket's path, a Holly variant of another width and a
   // file beside the scoped ones are all caught.
@@ -953,6 +971,8 @@ test("changes stay within PRV-9 scope", async ({ browser }, testInfo) => {
       "components/holly/Holly.tsx",
       "public/img/holly-collar-1200.webp",
       "public/img/holly-collar-800.webp",
+      "scripts/photos/manifest.json",
+      "scripts/image-variants.ts",
       "app/layout.tsx",
       "docs/tickets/PRV-10.md",
       "content/people.ts",
@@ -960,6 +980,7 @@ test("changes stay within PRV-9 scope", async ({ browser }, testInfo) => {
   ).toEqual([
     "components/range/Range.tsx",
     "public/img/holly-collar-1200.webp",
+    "scripts/image-variants.ts",
     "app/layout.tsx",
     "docs/tickets/PRV-10.md",
     "content/people.ts",
