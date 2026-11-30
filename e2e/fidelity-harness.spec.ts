@@ -4358,60 +4358,81 @@ test.describe("fidelity harness", () => {
       state: label.replace(/-rm$/, ""),
       rm: label.endsWith("-rm"),
     });
-    // Every drawn combination the rows list at the base, in every capture
-    // regen makes for it: no element, key or text of the line, and for a
-    // Christine line, the plate shorter than at the base.
+    // sections.json is the base's but for what PRV-28 adds (the omit lists,
+    // the dark opener's and range's load motion, D15's entry), so no state,
+    // width or source a case below rests on has been taken away.
+    expect(
+      withoutPrv28(head.sections),
+      "sections.json against the base"
+    ).toEqual(base.sections);
+    // Every drawn combination the rows list at the base, read from the base
+    // sections and references: each capture the base draws the section in
+    // exists at the head, draws it, and has no element, key or text of the
+    // line; for a Christine line, the plate is shorter than at the base.
     const cases = new Map<string, Case>();
     let seen = 0;
     for (const id of OMITTED) {
       const d = byId(base, id);
       for (const section of d.section) {
-        const row = head.sections.rows.find((r) => r.id === section)!;
+        const was = base.sections.rows.find((r) => r.id === section);
+        expect(was, `${id} ${section} at the base`).toBeDefined();
         for (const width of d.width as Width[]) {
-          const src = row.sources[width];
+          const src = was!.sources[width];
           if (!src) continue;
           for (const theme of d.theme as Theme[]) {
             const board = src[theme].board;
+            const baseBt = boardThemes(base.sections, board, width).find(
+              (b) => b.theme === theme
+            )!;
             const bt = boardThemes(head.sections, board, width).find(
               (b) => b.theme === theme
             )!;
+            expect(bt, `${id} ${board} ${theme} at the head`).toBeDefined();
+            const headPlans = plannedCaptures(head.sections, bt, head.register);
             for (const label of d.state) {
               const { state, rm } = parse(label);
-              if (!rowStates(head.sections, row, width).includes(state))
+              if (!rowStates(base.sections, was!, width).includes(state))
                 continue;
               const where = { state: label, width, theme };
-              const plans = plannedCaptures(
-                head.sections,
-                bt,
-                head.register
+              const basePlans = plannedCaptures(
+                base.sections,
+                baseBt,
+                base.register
               ).filter((p) => p.state === state && p.rm === rm);
+              const plans = headPlans.filter(
+                (p) => p.state === state && p.rm === rm
+              );
               let drawn = 0;
-              for (const plan of plans) {
-                const at = `${id} ${board} ${plan.key} ${section}`;
-                const cap = head.spec.boards[board].captures[plan.key];
-                const ref = cap.rows[section];
+              for (const bp of basePlans) {
+                const before =
+                  base.spec.boards[board].captures[bp.key]?.rows[section];
+                if (!before) continue;
+                drawn++;
+                const at = `${id} ${board} ${bp.key} ${section}`;
+                const plan = plans.find(
+                  (p) => keyWithout(p.key, "D15") === bp.key
+                );
+                expect(plan, `${at} planned at the head`).toBeDefined();
+                const ref =
+                  head.spec.boards[board].captures[plan!.key]?.rows[section];
+                expect(ref, `${at} drawn at the head`).toBeTruthy();
                 expect(
                   targetsOf(head, bt, where).map(
                     (t) => `${t.row.id} ${t.text}`
                   ),
                   at
                 ).toContain(`${section} ${d.board}`);
-                if (!ref) continue;
-                drawn++;
-                expect(ref.copy, at).not.toContain(d.board);
+                expect(ref!.copy, at).not.toContain(d.board);
                 expect(
-                  ref.keys.map((k) => k.label),
+                  ref!.keys.map((k) => k.label),
                   at
                 ).not.toContain(d.board.slice(0, 40));
                 if (d.board.startsWith("Checked by Christine.")) {
-                  const was =
-                    base.spec.boards[board].captures[
-                      keyWithout(plan.key, "D15")
-                    ].rows[section]!;
-                  expect(was.copy, at).toContain(d.board);
-                  expect(was.box[3] - ref.box[3], at).toBeGreaterThanOrEqual(
-                    20
-                  );
+                  expect(before.copy, at).toContain(d.board);
+                  expect(
+                    before.box[3] - ref!.box[3],
+                    at
+                  ).toBeGreaterThanOrEqual(20);
                 }
               }
               expect(
@@ -5889,6 +5910,24 @@ function d15Problems(deviations: Deviation[]): string[] {
       (k) =>
         `D15 ${k}: expected ${JSON.stringify(D15_SIGNED[k])}, got ${JSON.stringify(d[k])}`
     );
+}
+
+/**
+ * Sections as they were before PRV-28: without its omit lists, the dark
+ * opener's and range's load-motion source, and D15's entry in the
+ * Dashboards plate's later list.
+ */
+function withoutPrv28(sections: Sections): Sections {
+  const out = structuredClone(sections);
+  for (const row of out.rows) {
+    delete row.omit;
+    if (LOAD_ROWS.includes(row.id)) delete row.sources["1440"]?.dark.loadMotion;
+    if (row.id === DASHBOARDS && row.later) {
+      row.later = row.later.filter((l) => l.ticket !== "PRV-8");
+      if (!row.later.length) delete row.later;
+    }
+  }
+  return out;
 }
 
 /** PRV-28's ticket: its PR-boundary checks run on the PR that adds it. */
