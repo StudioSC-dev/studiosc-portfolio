@@ -37,6 +37,19 @@ export interface Person {
   resumePath: string;
 }
 
+/** A case study's image: the frame shows it, the numbers size the file. */
+export interface ProjectImage {
+  src: string;
+  width: number;
+  height: number;
+  alt: string;
+}
+
+/** One of a case's up to three captioned gallery images. */
+export interface ProjectShot extends ProjectImage {
+  caption: string;
+}
+
 export interface Project {
   slug: string;
   title: string;
@@ -49,6 +62,12 @@ export interface Project {
   builtWith: string[];
   githubUrl?: string;
   liveUrl?: string;
+  /** Where it runs, one to three names; absent when no deployment is documented. */
+  runsOn?: string[];
+  /** The lead screenshot, in the frame under the case's title. */
+  lead?: ProjectImage;
+  /** The gallery, at most three captioned images. */
+  screenshots?: ProjectShot[];
   date: string;
   content?: string;
   thumbnail?: string;
