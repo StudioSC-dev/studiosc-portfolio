@@ -142,7 +142,7 @@ export function CaseHeader({ project }: { project: Project }) {
                 className="size-3.5 flex-none rounded-[2px] shadow-[0_0_0_1px_var(--rule)]"
                 style={{ background: SWATCH[project.slug] ?? "var(--ink)" }}
               />
-              <span className="text-[0.875rem] leading-5 font-semibold text-muted md:text-small">
+              <span className="text-[0.875rem] leading-5 font-semibold text-muted md:text-small md:leading-6">
                 Case study
               </span>
             </div>
