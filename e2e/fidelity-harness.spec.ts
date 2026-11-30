@@ -199,7 +199,9 @@ const regen = (
     let stderr = "";
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (d: string) => (stderr += d));
-    const timer = setTimeout(() => child.kill("SIGKILL"), 15 * 60_000);
+    // A range board plans every expiry stage's variants (PRV-30): about
+    // 150 captures, near 15 minutes on an idle host.
+    const timer = setTimeout(() => child.kill("SIGKILL"), 45 * 60_000);
     child.on("error", reject);
     child.on("close", (status) => {
       clearTimeout(timer);
@@ -3207,7 +3209,7 @@ test.describe("fidelity harness", () => {
     chromiumOnly();
     const runtime = pinnedRuntime();
     test.skip(!runtime, NO_RUNTIME);
-    test.setTimeout(40 * 60_000);
+    test.setTimeout(90 * 60_000);
     const inputs = inputsAt(null);
     const d9 = inputs.register.deviations.find((d) => d.id === "D9")!;
     test.skip(inputs.register.merged.includes(d9.expires!), "D9 has expired");
@@ -3332,7 +3334,7 @@ test.describe("fidelity harness", () => {
     chromiumOnly();
     const runtime = pinnedRuntime();
     test.skip(!runtime, NO_RUNTIME);
-    test.setTimeout(60 * 60_000);
+    test.setTimeout(90 * 60_000);
     const inputs = inputsAt(null);
     const d5 = inputs.register.deviations.find((d) => d.id === "D5")!;
     test.skip(inputs.register.merged.includes(d5.expires!), "D5 has expired");
