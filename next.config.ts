@@ -60,6 +60,21 @@ const nextConfig: NextConfig = {
       },
     ],
   },
+  // The two resume PDFs are gone: their old URLs lead to the person pages.
+  async redirects() {
+    return [
+      {
+        source: "/resumes/seth-cv.pdf",
+        destination: "/seth",
+        permanent: true,
+      },
+      {
+        source: "/resumes/christine-cv.pdf",
+        destination: "/christine",
+        permanent: true,
+      },
+    ];
+  },
   async headers() {
     return [
       {
