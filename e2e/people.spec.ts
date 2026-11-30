@@ -561,6 +561,46 @@ function slotProblems(
 
 const SMALLEST = 400;
 
+/** One picture on a page: what it may fetch and how wide it is drawn. */
+interface Drawn {
+  /** The path it shows now, and every path its src and srcset name. */
+  current: string;
+  named: string[];
+  /** Its layout width in CSS px (0 when it is not drawn). */
+  width: number;
+}
+
+/**
+ * The requests that are wider than their picture needs: each request is
+ * matched to the pictures that made it (the one showing it, or else any that
+ * names it) and held to that picture's own drawn width x DPR. No more than
+ * twice that, unless it is the smallest variant. A request no drawn picture
+ * can have made is a problem too.
+ */
+function oversized(
+  pictures: Drawn[],
+  requested: string[],
+  dpr: number,
+  widthOf: (src: string) => number | undefined
+): string[] {
+  const problems: string[] = [];
+  for (const src of new Set(requested)) {
+    const wide = widthOf(src);
+    const showing = pictures.filter((d) => d.current === src);
+    const makers = (
+      showing.length ? showing : pictures.filter((d) => d.named.includes(src))
+    ).filter((d) => d.width > 0);
+    if (wide === undefined) problems.push(`${src} is not a committed variant`);
+    else if (makers.length === 0)
+      problems.push(`${src} was asked for by no drawn picture`);
+    else
+      for (const d of makers)
+        if (wide > 2 * d.width * dpr && wide !== SMALLEST)
+          problems.push(`${src} for ${d.width}px at DPR ${dpr}`);
+  }
+  return problems;
+}
+
 async function decoded(page: Page, selector: string) {
   const images = page.locator(selector);
   const count = await images.count();
@@ -617,7 +657,6 @@ test("sized variants, no optimiser", async ({ browser }, testInfo) => {
         });
         await page.goto(route);
         const at = `${route} at ${width}, DPR ${dpr}`;
-        let drawn = Infinity;
         for (const panel of BOARD_PANELS) {
           const img = people(page).locator(`article#${panel.id} img`);
           await expect(img).toHaveCount(1);
@@ -636,19 +675,69 @@ test("sized variants, no optimiser", async ({ browser }, testInfo) => {
           expect(current, at).toMatch(
             new RegExp(`^/img/${panel.id}-(400|800|1200)\\.webp$`)
           );
-          const box = await img.boundingBox();
-          drawn = Math.min(drawn, box!.width);
         }
         expect(requested.length, at).toBeGreaterThan(0);
-        for (const p of requested) {
-          const variant = variantOf(p);
-          expect(variant, `${at}: ${p} is a committed variant`).toBeTruthy();
-          const fits =
-            variant!.width <= 2 * drawn * dpr || variant!.width === SMALLEST;
-          expect(fits, `${at}: ${p} for ${drawn}px`).toBe(true);
-        }
+        // Every request against the picture that made it, once the page is
+        // still: each picture's own drawn width, not the narrowest portrait's.
+        await page.waitForLoadState("networkidle");
+        const pictures: Drawn[] = await page.evaluate(() =>
+          [...document.querySelectorAll("img")].map((el) => {
+            const path = (u: string) => new URL(u, location.href).pathname;
+            return {
+              current: el.currentSrc ? path(el.currentSrc) : "",
+              named: [
+                el.getAttribute("src") ?? "",
+                ...(el.getAttribute("srcset") ?? "")
+                  .split(",")
+                  .map((c) => c.trim().split(/\s+/)[0]),
+              ]
+                .filter(Boolean)
+                .map(path),
+              width: el.offsetWidth,
+            };
+          })
+        );
+        expect(
+          oversized(pictures, requested, dpr, (src) => variantOf(src)?.width),
+          at
+        ).toEqual([]);
         await context.close();
       }
+
+  // Control: a portrait drawn at 112px that fetches the 1200 variant is
+  // caught, a group photo drawn 1200px wide may fetch it, and a request no
+  // drawn picture made, or one that is no variant, is caught.
+  const portrait = (src: string): Drawn => ({
+    current: src,
+    named: [src],
+    width: 112,
+  });
+  const group = { current: "/img/us-three-1200.webp", named: [], width: 1200 };
+  const widthOfControl = (src: string) =>
+    ({ "/img/seth-400.webp": 400, "/img/seth-1200.webp": 1200 })[src] ??
+    (src === "/img/us-three-1200.webp" ? 1200 : undefined);
+  expect(
+    oversized(
+      [portrait("/img/seth-1200.webp")],
+      ["/img/seth-1200.webp"],
+      1,
+      widthOfControl
+    )
+  ).toEqual(["/img/seth-1200.webp for 112px at DPR 1"]);
+  expect(
+    oversized(
+      [portrait("/img/seth-400.webp"), group],
+      ["/img/seth-400.webp", "/img/us-three-1200.webp"],
+      1,
+      widthOfControl
+    )
+  ).toEqual([]);
+  expect(oversized([], ["/img/seth-400.webp"], 1, widthOfControl)).toEqual([
+    "/img/seth-400.webp was asked for by no drawn picture",
+  ]);
+  expect(oversized([], ["/img/x.webp"], 1, widthOfControl)).toEqual([
+    "/img/x.webp is not a committed variant",
+  ]);
 
   // Every route in urls.json at both board widths: no optimiser request,
   // and each next/image slot in view serves one source throughout (its
