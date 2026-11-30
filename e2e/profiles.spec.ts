@@ -905,6 +905,7 @@ const WHOLE = [
   SECTIONS,
   MERGED,
   TICKET,
+  "scripts/boards/capture.ts",
 ];
 
 const inList = (file: string, list: string[]) =>
