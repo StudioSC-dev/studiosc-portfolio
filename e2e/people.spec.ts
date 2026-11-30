@@ -968,6 +968,46 @@ test("variants upright and clean", async ({}, testInfo) => {
     await expect(buildVariants(root)).rejects.toThrow(
       "/img/seth was generated from its original, but /img/seth-800.webp are missing"
     );
+    // A directory where a kept variant should be is not that variant.
+    mkdirSync(path.join(root, "public/img/seth-800.webp"));
+    await expect(buildVariants(root)).rejects.toThrow(
+      "/img/seth was generated from its original, but /img/seth-800.webp are missing or not files"
+    );
+    rmSync(path.join(root, "public/img/seth-800.webp"), { recursive: true });
+    await buildVariants(root, originals);
+    // A delivery for Christine while us-three's kept original has lost a
+    // variant: the run stops before writing Christine's, so her files and
+    // entry still agree (both the stand-in).
+    const third = path.join(root, "third");
+    mkdirSync(third);
+    cpSync(
+      path.join(ROOT, "e2e/fixtures/images/clean.jpg"),
+      path.join(third, "us-three.jpg")
+    );
+    await buildVariants(root, third);
+    expect(sources()["/img/us-three"]).toBe("original");
+    rmSync(path.join(root, "public/img/us-three-800.webp"));
+    const delivery = path.join(root, "delivery");
+    mkdirSync(delivery);
+    cpSync(
+      path.join(ROOT, "e2e/fixtures/images/clean.jpg"),
+      path.join(delivery, "christine.jpg")
+    );
+    const christineFile = path.join(root, "public/img/christine-400.webp");
+    const christineBefore = readFileSync(christineFile);
+    const manifestBefore = readFileSync(file, "utf8");
+    await expect(buildVariants(root, delivery)).rejects.toThrow(
+      "/img/us-three was generated from its original, but /img/us-three-800.webp are missing"
+    );
+    expect(readFileSync(christineFile).equals(christineBefore)).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe(manifestBefore);
+    // A delivery that fails part way records what it wrote: Christine's
+    // original is written and recorded before the unreadable us-three stops
+    // the run.
+    writeFileSync(path.join(delivery, "us-three.jpg"), "not an image");
+    await expect(buildVariants(root, delivery)).rejects.toThrow();
+    expect(readFileSync(christineFile).equals(christineBefore)).toBe(false);
+    expect(sources()["/img/christine"]).toBe("original");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
