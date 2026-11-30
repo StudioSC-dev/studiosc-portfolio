@@ -367,7 +367,6 @@ function Other({ person }: { person: Person }) {
     >
       <figure className="mx-auto mb-8 w-56 md:mx-0 md:mb-12 md:w-64">
         <Image
-          loading="eager"
           src={holly.src}
           alt={holly.alt}
           {...intrinsic(holly.src)}

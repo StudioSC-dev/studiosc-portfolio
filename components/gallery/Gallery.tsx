@@ -50,7 +50,6 @@ export default function Gallery({
         {photos.map((photo, index) => (
           <Image
             key={photo.src}
-            loading="eager"
             src={photo.src}
             alt={index === active ? photo.alt : ""}
             width={photo.width}
@@ -137,7 +136,6 @@ export default function Gallery({
               }`}
             >
               <Image
-                loading="eager"
                 src={photo.src}
                 alt=""
                 width={photo.width}
