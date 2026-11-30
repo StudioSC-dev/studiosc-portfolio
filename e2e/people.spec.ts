@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -460,16 +461,68 @@ function entryOf(pathname: string): string | undefined {
   return undefined;
 }
 
-/** A srcset's candidate URLs. Candidates end in a descriptor; Cloudinary URLs hold commas. */
-const candidatesOf = (srcset: string) =>
-  [...srcset.matchAll(/(\S+)\s+\d+(?:\.\d+)?[wx](?:,|$)/g)].map((m) => m[1]);
+/**
+ * A srcset's candidate URLs, split as the HTML parser splits them: a URL runs
+ * to the next whitespace (Cloudinary URLs hold commas) less any trailing
+ * commas, and its descriptors, if any, run to the next comma outside
+ * parentheses.
+ */
+function candidatesOf(srcset: string): string[] {
+  const space = /[\t\n\f\r ]/;
+  const urls: string[] = [];
+  let i = 0;
+  while (i < srcset.length) {
+    while (i < srcset.length && (space.test(srcset[i]) || srcset[i] === ","))
+      i++;
+    const start = i;
+    while (i < srcset.length && !space.test(srcset[i])) i++;
+    const token = srcset.slice(start, i);
+    const url = token.replace(/,+$/, "");
+    if (url === token) {
+      for (let depth = 0; i < srcset.length; i++) {
+        if (srcset[i] === "(") depth++;
+        else if (srcset[i] === ")") depth = Math.max(0, depth - 1);
+        else if (srcset[i] === "," && depth === 0) break;
+      }
+    }
+    if (url) urls.push(url);
+  }
+  return urls;
+}
+
+/**
+ * The post photo a local URL is, `/blog/<slug>/<name>` for PRV-16's
+ * `/blog/<slug>/<name>-<width>.webp`, when a variant manifest (a JSON file
+ * in `public/blog/<slug>/`) lists it by URL or file name; else undefined.
+ */
+function postPhotoOf(pathname: string, root = ROOT): string | undefined {
+  const m = /^\/blog\/([a-z0-9-]+)\/([a-z0-9-]+)-\d+\.webp$/.exec(pathname);
+  if (!m) return undefined;
+  const dir = path.join(root, "public/blog", m[1]);
+  const names = [pathname, path.posix.basename(pathname)];
+  const lists = (value: unknown): boolean =>
+    typeof value === "string"
+      ? names.includes(value)
+      : typeof value === "object" && value !== null
+        ? Object.values(value).some(lists)
+        : false;
+  const manifests = existsSync(dir)
+    ? readdirSync(dir).filter((f) => f.endsWith(".json"))
+    : [];
+  return manifests.some((f) =>
+    lists(JSON.parse(readFileSync(path.join(dir, f), "utf8")))
+  )
+    ? `/blog/${m[1]}/${m[2]}`
+    : undefined;
+}
 
 /**
  * The source one served image URL stands for: a local variant's manifest
- * entry, a Cloudinary transform's asset, or undefined for anything else.
+ * entry (the site's, or a post's), a Cloudinary transform's asset, or
+ * undefined for anything else.
  */
-function sourceOf(url: string): string | undefined {
-  if (url.startsWith("/")) return entryOf(url);
+function sourceOf(url: string, root = ROOT): string | undefined {
+  if (url.startsWith("/")) return entryOf(url) ?? postPhotoOf(url, root);
   return TRANSFORM.test(url) ? assetOf(url) : undefined;
 }
 
@@ -483,15 +536,19 @@ interface Slot {
  * committed photo or a Cloudinary asset the content names, and every srcset
  * candidate must stand for that same source.
  */
-function slotProblems(slot: Slot, assets: ReadonlySet<string>): string[] {
-  const expected = sourceOf(slot.src);
+function slotProblems(
+  slot: Slot,
+  assets: ReadonlySet<string>,
+  root = ROOT
+): string[] {
+  const expected = sourceOf(slot.src, root);
   if (!expected)
-    return [`${slot.src} is not a committed variant or a Cloudinary transform`];
+    return [`${slot.src} is not a listed variant or a Cloudinary transform`];
   const problems: string[] = [];
   if (!expected.startsWith("/") && !assets.has(expected))
     problems.push(`${slot.src} names an asset no content names`);
   for (const candidate of candidatesOf(slot.srcset)) {
-    const stands = sourceOf(candidate);
+    const stands = sourceOf(candidate, root);
     if (stands !== expected)
       problems.push(
         `${candidate} stands for ${stands ?? "nothing served"}, not ${expected}`
@@ -623,6 +680,66 @@ test("sized variants, no optimiser", async ({ browser }, testInfo) => {
   expect(slotProblems(mixed, assets)).toEqual([
     "/img/christine-800.webp stands for /img/christine, not /img/seth",
   ]);
+  // Every candidate counts, whatever whitespace sits around its delimiter or
+  // whether it has a descriptor: a wrong asset before " ," is caught.
+  expect(
+    candidatesOf("a.webp 1x,b.webp 2x , c.webp\t3x\n,d.webp, e.webp 5x")
+  ).toEqual(["a.webp", "b.webp", "c.webp", "d.webp", "e.webp"]);
+  const spaced = {
+    ...good,
+    srcset: `${sized(other, 640)} 640w , ${sized(one, 1080)} 1080w`,
+  };
+  expect(candidatesOf(spaced.srcset)).toEqual([
+    sized(other, 640),
+    sized(one, 1080),
+  ]);
+  expect(slotProblems(spaced, assets)).toEqual([
+    `${sized(other, 640)} stands for ${other}, not ${one}`,
+  ]);
+  // A post's photos (PRV-16) stand for the photo their post manifest lists
+  // them under; an unlisted one, or a candidate of another photo, is caught.
+  const site = mkdtempSync(path.join(tmpdir(), "prv8-post-"));
+  try {
+    mkdirSync(path.join(site, "public/blog/trip"), { recursive: true });
+    writeFileSync(
+      path.join(site, "public/blog/trip/photos.json"),
+      JSON.stringify({
+        photos: [
+          { variants: [{ url: "/blog/trip/day-one-800.webp", width: 800 }] },
+          { variants: [{ url: "/blog/trip/day-one-1600.webp", width: 1600 }] },
+          { variants: [{ url: "day-two-800.webp", width: 800 }] },
+        ],
+      })
+    );
+    const post = {
+      src: "/blog/trip/day-one-800.webp",
+      srcset: "/blog/trip/day-one-800.webp 1x, /blog/trip/day-one-1600.webp 2x",
+    };
+    expect(slotProblems(post, assets, site)).toEqual([]);
+    expect(
+      slotProblems(
+        { ...post, srcset: `${post.srcset}, /blog/trip/day-two-800.webp 3x` },
+        assets,
+        site
+      )
+    ).toEqual([
+      "/blog/trip/day-two-800.webp stands for /blog/trip/day-two, not /blog/trip/day-one",
+    ]);
+    expect(
+      slotProblems(
+        {
+          src: "/blog/trip/day-three-800.webp",
+          srcset: "/blog/trip/day-three-800.webp 1x",
+        },
+        assets,
+        site
+      )
+    ).toEqual([
+      "/blog/trip/day-three-800.webp is not a listed variant or a Cloudinary transform",
+    ]);
+  } finally {
+    rmSync(site, { recursive: true, force: true });
+  }
   let cloudinary = 0;
   for (const width of WIDTHS)
     for (const route of URLS) {
