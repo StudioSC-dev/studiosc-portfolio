@@ -38,7 +38,7 @@ export default function Gallery({
   const current = photos[active];
 
   const arrow =
-    "inline-flex size-11 cursor-pointer appearance-none items-center justify-center rounded-control border border-ink bg-transparent p-0 text-ink";
+    "inline-flex size-11 cursor-pointer appearance-none items-center justify-center rounded-control border border-ink bg-transparent p-0 text-ink [font:revert]";
 
   return (
     <figure
@@ -66,7 +66,7 @@ export default function Gallery({
       </div>
       <figcaption
         aria-live="polite"
-        className="mt-2 text-[0.875rem] leading-5 text-muted"
+        className="mt-2 min-h-5 text-[0.875rem] leading-5 text-muted"
       >
         {current.caption}
       </figcaption>
@@ -131,7 +131,7 @@ export default function Gallery({
               aria-label={`Photo ${index + 1} of ${count}`}
               aria-pressed={index === active}
               onClick={() => pick(index)}
-              className={`box-border size-12 flex-none cursor-pointer appearance-none overflow-hidden rounded-control border-2 bg-peek p-0 md:size-[4.5rem] ${
+              className={`box-border size-12 flex-none cursor-pointer appearance-none overflow-hidden rounded-control border-2 bg-peek p-0 text-black md:size-[4.5rem] ${
                 index === active ? "border-ink" : "border-rule"
               }`}
             >
