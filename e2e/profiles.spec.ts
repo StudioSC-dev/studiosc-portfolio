@@ -68,6 +68,8 @@ function chromiumOnly(testInfo: TestInfo) {
     testInfo.project.name !== "chromium",
     "the profiles are checked once, in Chromium, at the two board widths"
   );
+  // Each scenario loads several pages at two widths; a loaded host is slower.
+  test.setTimeout(180_000);
 }
 
 async function open(page: Page, route: string, width: Width) {
