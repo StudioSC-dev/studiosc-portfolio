@@ -90,3 +90,48 @@ PRV-14
       byte count from that run, `original` matches the PR base, and `measured_sha` binds to the PR under the
       inherited guard. T: `writing.spec.ts › measured JS matches current`. The inherited
       `guards.spec.ts › JS within baseline` also passes.
+
+## Known gaps
+
+Judgement calls and open items from the build, for QA and the owner.
+
+1. **Proposed deviation, awaiting owner signature: the diagram in `post-work/article`.** The board draws the
+   illustrated post's flowchart as hand-built boxes and arrows. The real post renders a Mermaid diagram from its
+   MDX source, which cannot match the board's box structure, text order or height. Nothing was added to
+   `docs/boards/deviations.md`; only the owner signs those. Proposed cells:
+   - section: `post-work/article`
+   - state: `default`
+   - width: `1440, 390`
+   - theme: `light, dark`
+   - property: a diagram-frame kind (see below); selector `figure` on both the board and the built page
+   - board: `figure` (the hand-drawn flowchart frame); built: `figure` (the Mermaid frame)
+   - from: the post's diagram is Mermaid generated from the post's own MDX; the board's is a static drawing
+   - accepted: blank until the owner signs; expires: `-`
+
+   The existing property kinds (`copy`, `later`, `drawn`) cannot hide or equate a differing figure on both
+   sides, so the cells above need either a new kind or a `later`-style hide applied to the built page too.
+   That is a harness question for PRV-22's owner, not this ticket.
+
+   The expected fidelity failures are confined to `post-work/article` (99 lines at 1440, 104 at 390, per
+   theme) and two follow-on gap lines (`post-work/toc` "gap after post-work/article" and `post-work/more` "gap
+   after post-work/toc"). The article's box height differs by 451px (board 2514, built 2965) and the diagram
+   frame's height differs by the same 451px (board 464, built 915), so the remaining shift is the diagram's
+   height. Text after the diagram is paired by order, so its lines mismatch once the diagram's labels differ.
+   The full list is kept with the PR evidence. Every other PRV-14 row passes at both widths in both themes:
+   `blog-work/list` (all five filter states), `blog-life/list`, `post-work/header` and the rest.
+2. **Cover images use a plain `<img srcSet>`**, not `next/image`, because the image loader and variant manifest
+   are outside this ticket. PRV-16 adds the post variant manifest.
+3. **The board's cover `object-position`** is not applied: the post frontmatter has no field for it.
+4. **The credit line's `/seth` and `/christine` links** point at pages PRV-10 builds. They are set to
+   `prefetch={false}`. Why: with prefetch on, the post pages (a budget route) never settled on `networkidle`.
+   The prefetches of the not-yet-built PRV-10 routes never settle. Follow-up: PRV-18's final perf pass should
+   revisit whether those links should prefetch once PRV-10 has merged. Why a 404 RSC prefetch never settles is
+   unexplained, and the first-load JS measurement depends on `networkidle`. The measurement helper was not changed.
+5. **The `/blog` budget route** is measured through the redirect: Playwright follows the 308 and the 200 is
+   `/blog/work`, so the `/blog` key records `/blog/work`'s first-load JS.
+6. **Header** needed no change: `MenuRouteHandler` sets `aria-current` on Writing for any `/blog/...` path after
+   hydration.
+7. **Ties on one date** sort by slug descending, which is the order the board draws.
+8. **Inherited, skipped in PR mode:** the `content-model.spec` test that requires a direct 200 for `/blog` is
+   gated on `PRV3_BASE`.
+9. **No `node_modules` existed** in the worktree; `npm ci` was run to install them.
