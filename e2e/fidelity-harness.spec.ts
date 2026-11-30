@@ -4748,6 +4748,12 @@ test.describe("fidelity harness", () => {
     };
     const summary = (r: { failures: Failure[] }) =>
       r.failures.map(describeFailure);
+    // The credit's links counted as controls, or missing as controls: the
+    // plate's control keys differ (keys are numbered, so by position).
+    const controlsDiffer = (r: { failures: Failure[] }) =>
+      r.failures.some(
+        (f) => f.section === DASHBOARDS && /^key control:/.test(f.property)
+      );
 
     // AC1: the dark opener plays the light board's load motion.
     const dark = source(RANGE_DARK);
@@ -4804,9 +4810,10 @@ test.describe("fidelity harness", () => {
       "1440",
       "light"
     );
-    const linkedBeforeText = summary(linkedBefore).join("\n");
-    expect(linkedBeforeText, "linked credit before PRV-8").toMatch(/Seth/);
-    expect(linkedBeforeText, "linked credit before PRV-8").toMatch(/Christine/);
+    expect(
+      controlsDiffer(linkedBefore),
+      `linked credit before PRV-8:\n${summary(linkedBefore).join("\n")}`
+    ).toBe(true);
     const after = tmp("fidelity-prv8-");
     try {
       cpSync(BOARDS, after, { recursive: true });
@@ -4837,9 +4844,10 @@ test.describe("fidelity harness", () => {
         "1440",
         "light"
       );
-      const plainAfterText = summary(plainAfter).join("\n");
-      expect(plainAfterText, "plain credit after PRV-8").toMatch(/Seth/);
-      expect(plainAfterText, "plain credit after PRV-8").toMatch(/Christine/);
+      expect(
+        controlsDiffer(plainAfter),
+        `plain credit after PRV-8:\n${summary(plainAfter).join("\n")}`
+      ).toBe(true);
     } finally {
       rmSync(after, { recursive: true, force: true });
     }
