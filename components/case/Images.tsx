@@ -8,10 +8,13 @@ function Shot({
   image,
   sizes,
   priority,
+  eager,
 }: {
   image: ProjectImage;
   sizes: string;
   priority?: boolean;
+  /** Load now, so the page is complete when the fidelity check settles it. */
+  eager?: boolean;
 }) {
   return (
     <Image
@@ -21,6 +24,7 @@ function Shot({
       height={image.height}
       sizes={sizes}
       priority={priority}
+      loading={eager ? "eager" : undefined}
       // next/image hides alt text with a transparent colour; the frame takes
       // the text colour.
       style={{ color: "inherit" }}
@@ -64,6 +68,7 @@ export function Gallery({ shots }: { shots: ProjectShot[] }) {
               <Shot
                 image={shot}
                 sizes="(min-width: 1520px) 384px, (min-width: 768px) 30vw, 100vw"
+                eager
               />
             </div>
             <figcaption className="mt-2 text-[0.875rem] leading-5 text-muted">
