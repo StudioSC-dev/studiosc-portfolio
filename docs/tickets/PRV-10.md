@@ -6,11 +6,10 @@ PRV-10
 - **Goal:** Recruiters and visitors who want to know who is behind the work get a short two-person panel and two
   PDF resumes. Give each of us a full profile page, with a photo gallery and client work, that replaces the PDFs
   and fills the nav's missing Seth and Christine links.
-- **Depends on:** PRV-4, PRV-8. **Owner inputs before dispatch:** obtain BIS Karaoke's role and stack and use its public
-  link if supplied. Use stand-in photos and descriptive captions until the owner provides the gallery photos and captions.
+- **Depends on:** PRV-4, PRV-8. **BIS details (from the owner's current CV, 2026-11-30):** role Lead Engineer and Solutions Architect; "White-label membership, points, and coupon platform for karaoke chains (Next.js, Prisma, MySQL, Upstash Redis). Led a transactional legacy-member migration and built metrics and usage-history APIs." No public link; CV level only. Use stand-in photos and descriptive captions until the owner provides the gallery photos and captions.
 - **Scope:**
   - **Files:** may touch only `app/seth/`, `app/christine/`, `content/people.ts`, `components/gallery/`,
-    `components/profile/`, the nav list in `components/layout/Header.tsx`, the photo variants for both galleries
+    `components/profile/`, the shared primary nav list in `components/layout/nav.ts` (PRV-4 moved it there from `components/layout/Header.tsx`; both menus read it), the photo variants for both galleries
     under `public/`, the removal of `public/resumes/`, the redirects in `next.config.*`, `e2e/fixtures/urls.json`,
     only the lines in `app/`, `components/`, `content/`, `lib/` and `public/` that mention Pouch or `pouchph.com`,
     PRV-8's generated image-variant manifest (only the entries for the two profile galleries), `e2e/chrome.spec.ts`
@@ -30,7 +29,7 @@ PRV-10
     this ticket builds first as `components/gallery/Gallery.tsx` (one active photo with its caption and "n / N",
     previous and next that wrap, thumbnails that pick a photo, a 200 ms crossfade, instant under reduced motion),
     to the look `pages-post-life-*` draws; PRV-16 registers the same component for posts. Run gallery photos, including stand-ins, through PRV-8's variants script. Use the owner's captions when supplied.
-  - "The full history is in the CV." shows only when the CV is ready.
+  - "The full history is in the CV." in Highlights always shows, linking to that profile's own `/cv/` route as the board draws it, even before the CV is ready (owner, 2026-11-26: "Always show it"; the link may 404 until PRV-19). Download CV shows only when the CV is ready.
   - The nav gains Seth and Christine (PRV-4's list). Both routes join `urls.json`.
   - **Fidelity references:** the desktop profile boards, and the designer's 390 profile boards (PRV-22's page
     boards), light and dark through their toggles. PRV-10's ui-verify waits for the 390 boards.
@@ -56,8 +55,7 @@ PRV-10
      Each photo is a committed variant with width, height and alt text. Verify that both profile routes render their gallery through `components/gallery/Gallery.tsx`. At both widths, verify that Next and Previous move exactly one photo in board order from every position, including the wrap points. T: `profiles.spec.ts › profile gallery`.
   7. In the desktop navigation and the open phone menu, Seth links to `/seth` and Christine links to `/christine`. On each profile route, only its matching nav link has `aria-current="page"`. T: `profiles.spec.ts › nav`.
   8. The two tracked PDFs under `public/resumes/` are removed. `/resumes/seth-cv.pdf` returns 308 to `/seth` and
-     `/resumes/christine-cv.pdf` returns 308 to `/christine`. With both CVs unready, both profiles hide Download CV
-     and "The full history is in the CV.", and nothing links to `/cv/`. Run fixtures with Seth alone ready, Christine alone ready, and both ready. In each fixture, every ready profile shows both links to its own configured `/cv/` PDF. Every unready profile hides both links and contains no link to `/cv/`. T: `profiles.spec.ts ›
+     `/resumes/christine-cv.pdf` returns 308 to `/christine`. With both CVs unready, both profiles hide Download CV, and each profile's only `/cv/` link is the Highlights line "The full history is in the CV.", which always shows and points to its own `/cv/` route. Run fixtures with Seth alone ready, Christine alone ready, and both ready. In each fixture, every ready profile shows both links to its own configured `/cv/` PDF. Every unready profile hides Download CV and keeps only the Highlights line's `/cv/` link. T: `profiles.spec.ts ›
      no stale CVs`.
   9. The PR-base diff stays within every path and line-level limit in the Files bullet. `e2e/fixtures/urls.json`
      retains its base entries and adds `/seth` and `/christine`. Each base URL retains its initial status and, for
@@ -74,3 +72,8 @@ PRV-10
       shared-header rows with PRV-4's navigation deviation expired. The named scenario fails if any required profile
       or shared-header check is missing or fails. T: `profiles.spec.ts › PRV-10 fidelity
       rows`.
+
+## Known gaps
+
+- CV line amended 2026-11-26 after the PRV-27 diff audit (sol#3): the owner ruled the Highlights CV line always shows ("Always show it"), overriding the earlier show-when-ready rule for that line only. D5 is unchanged, so the Highlights references keep the link. Not re-audited.
+- Scope amended 2026-11-26 after the PRV-4 diff audit (sol#4): the editable nav list is `components/layout/nav.ts`, where PRV-4 put the list both menus share. Not re-audited; the change only renames the permitted file.
