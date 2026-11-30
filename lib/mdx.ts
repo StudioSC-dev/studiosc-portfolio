@@ -123,7 +123,7 @@ export async function getBlogPosts(
   );
 
   return posts.sort(
-    (a, b) => b.date.localeCompare(a.date) || a.slug.localeCompare(b.slug)
+    (a, b) => b.date.localeCompare(a.date) || b.slug.localeCompare(a.slug)
   );
 }
 

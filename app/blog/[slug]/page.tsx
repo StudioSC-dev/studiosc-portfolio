@@ -208,14 +208,14 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
             <Arrow direction="back" />
             {view.title}
           </Link>
-          <p className="m-0 mt-4 text-[0.875rem] leading-5 text-muted md:mt-6 md:text-small">
+          <p className="m-0 mt-4 text-[0.875rem] leading-5 text-muted md:mt-6 md:text-small md:leading-6">
             <span className="tabular-nums">{postDate(post.date, "long")}</span>
             {project && (
               <>
                 {" · "}
                 <Link
                   href={`/work/${project.slug}`}
-                  className={`font-semibold ${LINK}`}
+                  className={`font-semibold text-ink ${LINK}`}
                 >
                   {projectLabel}
                 </Link>

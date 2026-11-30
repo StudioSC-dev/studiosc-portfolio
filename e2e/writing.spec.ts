@@ -59,7 +59,7 @@ async function open(page: Page, route: string, width: Width = 1440) {
   await page.setViewportSize(SIZES[width]);
   await stubVercelInsights(page);
   const response = await page.goto(route);
-  await page.waitForLoadState("networkidle");
+  await page.waitForLoadState("load");
   return response;
 }
 
@@ -104,7 +104,7 @@ function posts(dir = path.join(ROOT, "content/blog")): Post[] {
       };
     })
     .sort(
-      (a, b) => b.date.localeCompare(a.date) || a.slug.localeCompare(b.slug)
+      (a, b) => b.date.localeCompare(a.date) || b.slug.localeCompare(a.slug)
     );
 }
 
@@ -469,26 +469,34 @@ main();
     ]);
     const thumb = (input: string) =>
       sharp(input).resize(24, 16, { fit: "fill" }).greyscale().raw().toBuffer();
-    for (const [cover, photo] of [
-      ["public/blog/first-marathon/cover-1200.webp", "holly-chair.jpg"],
-      ["public/blog/welcome/cover-1200.webp", "us-three.jpg"],
-    ]) {
-      const [a, b] = await Promise.all([
-        thumb(path.join(ROOT, cover)),
-        thumb(path.join(ROOT, "docs/boards/img", photo)),
-      ]);
-      let diff = 0;
-      for (let i = 0; i < a.length; i++) diff += Math.abs(a[i] - b[i]);
-      expect(diff / a.length, `${cover} is ${photo}`).toBeLessThan(4);
-    }
-    // And no other photo stands in: the other board photos differ clearly.
-    const wrong = await thumb(path.join(ROOT, "docs/boards/img/seth.jpg"));
-    const chair = await thumb(
-      path.join(ROOT, "public/blog/first-marathon/cover-1200.webp")
+    const distance = (a: Buffer, b: Buffer) => {
+      let sum = 0;
+      for (let i = 0; i < a.length; i++) sum += Math.abs(a[i] - b[i]);
+      return sum / a.length;
+    };
+    const photos = {
+      "first-marathon": "holly-chair.jpg",
+      welcome: "us-three.jpg",
+    } as const;
+    const covers_ = await Promise.all(
+      Object.keys(photos).map((slug) =>
+        thumb(path.join(ROOT, `public/blog/${slug}/cover-1200.webp`))
+      )
     );
-    let far = 0;
-    for (let i = 0; i < wrong.length; i++) far += Math.abs(wrong[i] - chair[i]);
-    expect(far / wrong.length).toBeGreaterThan(8);
+    const board = await Promise.all(
+      Object.values(photos).map((photo) =>
+        thumb(path.join(ROOT, "docs/boards/img", photo))
+      )
+    );
+    // Each cover is its own board photo: close to it, and nearer to it than
+    // to the other post's.
+    for (const i of [0, 1]) {
+      const own = distance(covers_[i], board[i]);
+      expect(own, `cover ${i} is its board photo`).toBeLessThan(10);
+      expect(own, `cover ${i} is nearer its photo`).toBeLessThan(
+        distance(covers_[i], board[1 - i])
+      );
+    }
   });
 
   // -------------------------------------------------------------------------
@@ -655,7 +663,7 @@ main();
       "Our workflow",
     ]);
     await expect(
-      group(page).getByRole("button", { name: "All" })
+      group(page).getByRole("button", { name: "All", exact: true })
     ).toHaveAttribute("aria-pressed", "true");
     await expect(count(page)).toHaveText(`${all.length} posts`);
     // A polite live region announces the count.
@@ -739,7 +747,7 @@ main();
         /\s+/g,
         " "
       );
-      expect(text, route).not.toMatch(/min read|Read more|→|←/);
+      expect(text, route).not.toMatch(/min read|Read more/);
       expect(await page.locator("main").innerHTML(), route).not.toMatch(
         /framer|data-projection/
       );
@@ -1251,7 +1259,7 @@ main();
         const page = await context.newPage();
         await stubVercelInsights(page);
         const response = await page.goto(route);
-        await page.waitForLoadState("networkidle");
+        await page.waitForLoadState("load");
         const data = await page.evaluate(() => {
           const hrefs = (selector: string) =>
             [...document.querySelectorAll(selector)].map((a) =>

@@ -87,7 +87,7 @@ export default function WorkList({ rows }: { rows: WorkRow[] }) {
             key={row.slug}
             className="border-t border-rule py-[1.125rem] md:grid md:grid-cols-[8rem_minmax(0,7fr)_minmax(0,2fr)] md:gap-8 md:py-6"
           >
-            <p className="m-0 text-[0.875rem] leading-5 text-muted tabular-nums md:mt-1 md:text-small">
+            <p className="m-0 text-[0.875rem] leading-5 text-muted tabular-nums md:mt-1 md:text-small md:leading-6">
               {row.date}
             </p>
             <div>
@@ -99,12 +99,12 @@ export default function WorkList({ rows }: { rows: WorkRow[] }) {
                   {row.title}
                 </Link>
               </h2>
-              <p className="m-0 mt-1.5 line-clamp-3 max-w-[46rem] text-[0.9375rem] leading-[1.375rem] text-muted md:line-clamp-none md:text-copy">
+              <p className="m-0 mt-1.5 line-clamp-3 max-w-[46rem] text-[0.9375rem] leading-[1.375rem] text-muted md:line-clamp-none md:text-copy md:leading-[1.625rem]">
                 {row.description}
               </p>
             </div>
             <p
-              className={`m-0 mt-1.5 text-[0.875rem] leading-5 font-semibold md:mt-1 md:text-right md:text-small ${
+              className={`m-0 mt-1.5 text-[0.875rem] leading-5 font-semibold md:mt-1 md:text-right md:text-small md:leading-6 ${
                 row.project ? "" : "max-md:hidden"
               }`}
             >
