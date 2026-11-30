@@ -60,6 +60,96 @@
           "height": 800
         }
       ]
+    },
+    "/img/holly-collar": {
+      "source": "stand-in",
+      "variants": [
+        {
+          "src": "/img/holly-collar-400.webp",
+          "width": 400,
+          "height": 600
+        },
+        {
+          "src": "/img/holly-collar-800.webp",
+          "width": 800,
+          "height": 1200
+        }
+      ]
+    },
+    "/img/holly-chair": {
+      "source": "stand-in",
+      "variants": [
+        {
+          "src": "/img/holly-chair-400.webp",
+          "width": 400,
+          "height": 267
+        },
+        {
+          "src": "/img/holly-chair-800.webp",
+          "width": 800,
+          "height": 533
+        }
+      ]
+    },
+    "/img/holly-garden": {
+      "source": "stand-in",
+      "variants": [
+        {
+          "src": "/img/holly-garden-400.webp",
+          "width": 400,
+          "height": 600
+        },
+        {
+          "src": "/img/holly-garden-800.webp",
+          "width": 800,
+          "height": 1200
+        }
+      ]
+    },
+    "/img/holly-nose": {
+      "source": "stand-in",
+      "variants": [
+        {
+          "src": "/img/holly-nose-400.webp",
+          "width": 400,
+          "height": 533
+        },
+        {
+          "src": "/img/holly-nose-800.webp",
+          "width": 800,
+          "height": 1067
+        }
+      ]
+    },
+    "/img/holly-side-eye": {
+      "source": "stand-in",
+      "variants": [
+        {
+          "src": "/img/holly-side-eye-400.webp",
+          "width": 400,
+          "height": 533
+        },
+        {
+          "src": "/img/holly-side-eye-800.webp",
+          "width": 800,
+          "height": 1067
+        }
+      ]
+    },
+    "/img/holly-upside-down": {
+      "source": "stand-in",
+      "variants": [
+        {
+          "src": "/img/holly-upside-down-400.webp",
+          "width": 400,
+          "height": 533
+        },
+        {
+          "src": "/img/holly-upside-down-800.webp",
+          "width": 800,
+          "height": 1067
+        }
+      ]
     }
   }
 }
