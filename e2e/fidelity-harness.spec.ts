@@ -852,6 +852,7 @@ test.describe("fidelity harness", () => {
       motionStart(): void;
       motionTake(s: unknown): { name: string; direction: string }[];
       hide(e: { selector: string; mode?: string }[]): void;
+      reduce(s: unknown): number[];
     };
   };
 
@@ -923,6 +924,75 @@ test.describe("fidelity harness", () => {
         return [inside.display, drawing.visibility];
       });
       expect(styles).toEqual(["none", "hidden"]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("omission keeps what shares the marker's place", async ({ browser }) => {
+    chromiumOnly();
+    // PRV-28: a whole-element omission leaves out the element bearing the
+    // marker, and a wrapper only when the wrapper holds nothing else.
+    const page = await browser.newPage();
+    try {
+      await page.addInitScript({ path: INPAGE });
+      await page.goto(
+        `data:text/html,${encodeURIComponent(
+          [
+            "<main>",
+            // Beside an icon-only control: the marker goes, the control stays.
+            '<section id="a"><div class="wrap"><p class="m">Sample</p>',
+            '<button aria-label="Open"><svg width="16" height="16"><rect width="16" height="16"/></svg></button>',
+            "</div><p>Other</p></section>",
+            // Sharing an element with other text: that element stays whole;
+            // an element of its own inside a line goes, the line stays.
+            '<section id="b"><p class="shared">Illustrative wording and the line it marks</p>',
+            '<p class="line">The line <span class="m">Illustrative wording</span></p></section>',
+            // A wrapper left holding nothing else goes with the marker.
+            '<section id="c"><div class="foot"><p>Sample</p></div><p>Kept</p></section>',
+            "</main>",
+          ].join("")
+        )}`
+      );
+      const keys = loadBoards(BOARDS).sections.keys;
+      const seen = await page.evaluate((keys) => {
+        const f = (window as unknown as Fid).__fidelity;
+        const counts = f.reduce({
+          entries: [
+            { selector: "#a", mode: "omit", text: "Sample" },
+            { selector: "#b", mode: "omit", text: "Illustrative wording" },
+            { selector: "#c", mode: "omit", text: "Sample" },
+          ],
+          keys,
+        });
+        const shown = (sel: string) => {
+          const el = document.querySelector(sel)!;
+          const r = el.getBoundingClientRect();
+          return r.width > 1 && r.height > 1;
+        };
+        return {
+          counts,
+          omitted: [...document.querySelectorAll("[data-fidelity-omit]")].map(
+            (el) => `${el.closest("section")!.id} ${el.className}`
+          ),
+          shown: ["#a .wrap", "#a button", "#b .shared", "#b .line", "#c"].map(
+            (s) => [s, shown(s)]
+          ),
+          line: (
+            document.querySelector("#b .line") as HTMLElement
+          ).innerText.trim(),
+        };
+      }, keys);
+      expect(seen.counts).toEqual([1, 1, 1]);
+      expect(seen.omitted.sort()).toEqual(["a m", "b m", "c foot"]);
+      expect(Object.fromEntries(seen.shown)).toEqual({
+        "#a .wrap": true,
+        "#a button": true,
+        "#b .shared": true,
+        "#b .line": true,
+        "#c": true,
+      });
+      expect(seen.line).toBe("The line");
     } finally {
       await page.close();
     }

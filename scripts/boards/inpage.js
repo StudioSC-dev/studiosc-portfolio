@@ -896,12 +896,14 @@
      * scripts/boards/plan.ts). Each "unwrap" element is replaced by its own
      * child nodes, so its text stays where it was, as plain text. Each
      * "omit" entry leaves out, within the elements its selector matches, the
-     * outermost element whose rendered text is the entry's text (with
-     * whitespace collapsed); the entries are applied together until none
+     * element that bears the entry's text: the innermost whose rendered text
+     * is the entry's text (with whitespace collapsed), unless it also holds a
+     * control, frame or picture. The entries are applied together until none
      * finds more, so a marker inside a line counts as gone when the line is
-     * judged. An omitted element's container is left out with it while the
-     * container holds no other rendered text and no control, frame or
-     * picture, up to the row's own element (which goes too only when the row
+     * judged. The element's container is left out with it only while the
+     * container is not itself a control, frame or picture and holds nothing
+     * else: no other rendered text and no control, frame or picture. That
+     * climb stops at the row's own element (which goes too only when the row
      * keeps another). Text that shares its element with other text is left
      * as it is. Returns how many elements each entry left out.
      */
@@ -953,10 +955,14 @@
           const found = roots
             .flatMap((r) => [r, ...r.querySelectorAll("*")])
             .filter((el) => !leftOut.has(el) && textOf(el) === want);
-          const outer = found.filter(
-            (el) => !found.some((o) => o !== el && o.contains(el))
+          // The element bearing the text; one that also holds a control,
+          // frame or picture keeps it (only its text is the row's to drop).
+          const bearers = found.filter(
+            (el) =>
+              !found.some((o) => o !== el && el.contains(o)) &&
+              !holdsContent(el)
           );
-          for (let el of outer) {
+          for (let el of bearers) {
             // Not a row's last shown element: the row would be gone.
             if (
               roots.includes(el) &&
@@ -967,6 +973,7 @@
             for (;;) {
               const up = el.parentElement;
               if (!up || !roots.some((r) => r.contains(up))) break;
+              if (up.matches(content)) break;
               if (textOf(up) !== want && textOf(up) !== "") break;
               if (
                 roots.includes(up) &&
