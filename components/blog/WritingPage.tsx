@@ -29,15 +29,17 @@ export default function WritingPage({
         }`}
       >
         <WritingNav current={category} />
-        <h1
-          id="blog-title"
-          className="m-0 mt-5 text-display-phone font-semibold md:mt-6 md:text-display"
-        >
-          {view.title}
-        </h1>
-        <p className="m-0 mt-2 text-[1.0625rem] leading-[1.625rem] text-muted md:mt-4 md:text-[1.25rem] md:leading-[1.875rem]">
-          {view.lead}
-        </p>
+        <div data-page-header>
+          <h1
+            id="blog-title"
+            className="m-0 mt-5 text-display-phone font-semibold md:mt-6 md:text-display"
+          >
+            {view.title}
+          </h1>
+          <p className="m-0 mt-2 text-[1.0625rem] leading-[1.625rem] text-muted md:mt-4 md:text-[1.25rem] md:leading-[1.875rem]">
+            {view.lead}
+          </p>
+        </div>
         {children}
       </div>
     </section>
