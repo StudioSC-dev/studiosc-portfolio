@@ -74,3 +74,5 @@ PRV-9
      copy, image frames, section order, visible motion and both themes. It does not cover demo behaviour or exact
      easing. A width that no board draws is skipped and listed in the PR for QA. T: `holly.spec.ts › PRV-9 fidelity
      rows`.
+
+**Amendment 2026-11-30 (orchestrator decision):** the Files scope adds `scripts/photos/manifest.json`, limited to entries for Holly's six prints and the group photo if it is served from `/img/`. Write them with the existing photo pipeline from PRV-8 if it can produce them; edit by hand only if it can't, and say which. Reason: `people.spec.ts › sized variants, no optimiser` requires every `/img/` request on `/preview/home` to be a manifest variant, and Holly's prints are on that page. The AC8 scope test allows this path. No other entries in the manifest change.
