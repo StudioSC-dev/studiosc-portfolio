@@ -4104,22 +4104,18 @@ test.describe("fidelity harness", () => {
     test.setTimeout(40 * 60_000);
     const head = inputsAt(null);
     const { deviations, merged } = head.register;
+    // D15 as signed, its expiry included, before anything can skip: a D15
+    // expiring with a ticket already merged fails here rather than skipping.
+    expect(d15Problems(deviations), "D15 as signed").toEqual([]);
+    expect(merged.length, "a merged ticket for the control").toBeGreaterThan(0);
+    const early = deviations.map((d) =>
+      d.id === "D15" ? { ...d, expires: merged[0] } : d
+    );
+    expect(d15Problems(early), "D15 expiring with a merged ticket").toEqual([
+      `D15 expires: expected "PRV-8", got ${JSON.stringify(merged[0])}`,
+    ]);
     const d15 = deviations.find((d) => d.id === "D15")!;
-    expect(d15, "D15 in the register").toBeDefined();
-    test.skip(merged.includes(d15.expires!), "D15 has expired");
-    expect(d15).toEqual({
-      id: "D15",
-      section: [DASHBOARDS],
-      state: ["default", "default-rm"],
-      width: ["1440", "390"],
-      theme: ["light", "dark"],
-      property: "later",
-      board: CREDIT_LINKS,
-      built: "text",
-      from: d15.from,
-      accepted: "owner, 2026-11-26",
-      expires: "PRV-8",
-    });
+    test.skip(merged.includes(d15.expires!), "PRV-8 has merged: D15 expired");
     const row = head.sections.rows.find((r) => r.id === DASHBOARDS)!;
     expect(row.later).toEqual([
       { ticket: "PRV-8", hide: [{ selector: CREDIT_LINKS, mode: "unwrap" }] },
@@ -5864,6 +5860,36 @@ const keyDrift = (a: KeyMeasure, b: KeyMeasure) =>
   (["x", "y", "width", "height"] as const).filter(
     (_, i) => Math.abs(a.box[i] - b.box[i]) > TOLERANCE.key
   );
+
+/**
+ * D15 as the owner signed it (2026-11-26) and kept it (2026-11-30): every
+ * cell, its expiry included.
+ */
+const D15_SIGNED: Deviation = {
+  id: "D15",
+  section: ["home/plate-dashboards"],
+  state: ["default", "default-rm"],
+  width: ["1440", "390"],
+  theme: ["light", "dark"],
+  property: "later",
+  board: 'a[href="#seth"], a[href="#christine"]',
+  built: "text",
+  from: 'the credit line "Built by Seth · Tested by Christine" ships as plain text until PRV-8 links the names',
+  accepted: "owner, 2026-11-26",
+  expires: "PRV-8",
+};
+
+/** How a register's D15 differs from the signed row, one line per cell. */
+function d15Problems(deviations: Deviation[]): string[] {
+  const d = deviations.find((x) => x.id === "D15");
+  if (!d) return ["D15 is not in the register"];
+  return (Object.keys(D15_SIGNED) as (keyof Deviation)[])
+    .filter((k) => JSON.stringify(d[k]) !== JSON.stringify(D15_SIGNED[k]))
+    .map(
+      (k) =>
+        `D15 ${k}: expected ${JSON.stringify(D15_SIGNED[k])}, got ${JSON.stringify(d[k])}`
+    );
+}
 
 /** PRV-28's ticket: its PR-boundary checks run on the PR that adds it. */
 const PRV28_TICKET = "docs/tickets/PRV-28.md";
