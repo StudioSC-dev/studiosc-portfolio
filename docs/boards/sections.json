@@ -1604,7 +1604,7 @@
       "section": "title",
       "route": "/seth",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"person-name\"]",
       "site": "[data-board-section=\"seth/title\"]",
       "sources": {
@@ -1649,7 +1649,7 @@
       "section": "work",
       "route": "/seth",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"work-title\"]",
       "site": "[data-board-section=\"seth/work\"]",
       "sources": {
@@ -1683,7 +1683,7 @@
       "section": "clients",
       "route": "/seth",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"clients-title\"]",
       "site": "[data-board-section=\"seth/clients\"]",
       "sources": {
@@ -1717,7 +1717,7 @@
       "section": "highlights",
       "route": "/seth",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"hl-title\"]",
       "site": "[data-board-section=\"seth/highlights\"]",
       "sources": {
@@ -1751,7 +1751,7 @@
       "section": "photos",
       "route": "/seth",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"photos-title\"]",
       "site": "[data-board-section=\"seth/photos\"]",
       "sources": {
@@ -1792,7 +1792,7 @@
       "section": "skills",
       "route": "/seth",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"skills-title\"]",
       "site": "[data-board-section=\"seth/skills\"]",
       "sources": {
@@ -1826,7 +1826,7 @@
       "section": "other",
       "route": "/seth",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "section[aria-label=\"Christine\"]",
       "site": "[data-board-section=\"seth/other\"]",
       "sources": {
@@ -1860,7 +1860,7 @@
       "section": "title",
       "route": "/christine",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"person-name\"]",
       "site": "[data-board-section=\"christine/title\"]",
       "sources": {
@@ -1905,7 +1905,7 @@
       "section": "work",
       "route": "/christine",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"work-title\"]",
       "site": "[data-board-section=\"christine/work\"]",
       "sources": {
@@ -1939,7 +1939,7 @@
       "section": "highlights",
       "route": "/christine",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"hl-title\"]",
       "site": "[data-board-section=\"christine/highlights\"]",
       "sources": {
@@ -1973,7 +1973,7 @@
       "section": "photos",
       "route": "/christine",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"photos-title\"]",
       "site": "[data-board-section=\"christine/photos\"]",
       "sources": {
@@ -2014,7 +2014,7 @@
       "section": "skills",
       "route": "/christine",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"skills-title\"]",
       "site": "[data-board-section=\"christine/skills\"]",
       "sources": {
@@ -2048,7 +2048,7 @@
       "section": "other",
       "route": "/christine",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "section[aria-label=\"Seth\"]",
       "site": "[data-board-section=\"christine/other\"]",
       "sources": {
