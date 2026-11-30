@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import Image from "next/image";
 import Gallery, { type GalleryPhoto } from "@/components/gallery/Gallery";
 import { OPENER_DOTS, PHONE_DOTS } from "@/components/range/dots";
@@ -172,10 +173,10 @@ function Details({ rows }: { rows: [string, string][] }) {
   return (
     <dl className="m-0 grid grid-cols-[6rem_minmax(0,1fr)] gap-x-4 gap-y-1 text-small">
       {rows.map(([label, value]) => (
-        <div key={label} className="contents">
+        <Fragment key={label}>
           <dt className="text-muted">{label}</dt>
           <dd className="m-0">{value}</dd>
-        </div>
+        </Fragment>
       ))}
     </dl>
   );
@@ -299,7 +300,7 @@ function Highlights({ person }: { person: Person }) {
         ))}
       </ol>
       <p className="mt-4 text-small text-muted">
-        {profile.earlier}{" "}
+        {`${profile.earlier} `}
         <a href={person.cv.path} className={LINK}>
           The full history is in the CV.
         </a>
@@ -379,7 +380,7 @@ function Other({ person }: { person: Person }) {
         </figcaption>
       </figure>
       <p className="m-0 border-t-2 border-ink pt-8 font-display text-[1.5rem] leading-8 font-semibold tracking-[-0.015em] md:text-[2.5rem] md:leading-12 md:tracking-[-0.02em]">
-        {person.profile.closing}{" "}
+        {`${person.profile.closing} `}
         <a href={`/${other.id}`} className={LINK}>
           Meet {other.firstName}
         </a>
