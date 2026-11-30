@@ -1,0 +1,1478 @@
+import { spawn, spawnSync } from "node:child_process";
+import {
+  cpSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  expect,
+  test,
+  type Browser,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
+import matter from "gray-matter";
+import { BOARD_COPY } from "../components/case/board-copy";
+import { neighbours, PROJECT_ORDER } from "../components/case/order";
+import { writingAbout } from "../components/case/posts";
+import { getProject, getProjects } from "../lib/mdx";
+import { STATUSES } from "../lib/statuses";
+import { checkSite } from "../scripts/boards/check";
+import { describe as describeFailure } from "../scripts/boards/compare";
+import type { Sections } from "../scripts/boards/model";
+import { rowStates } from "../scripts/boards/plan";
+import type { BlogPost } from "../types";
+import {
+  BAD_CATEGORIES,
+  BAD_FIXTURES,
+  caseFile,
+  image,
+  shot,
+} from "./fixtures/case-template/fixtures";
+import { changedByPr, git, prRange, ROOT, type PrRange } from "./support/git";
+import { stubVercelInsights } from "./support/page";
+import { BUDGET_ROUTES, baselineProblems, firstLoadJs } from "./support/perf";
+
+/**
+ * PRV-12: the case-study template. Boards: pages-case-desktop and
+ * pages-case-phone, drawn with Tally & Trace.
+ */
+
+const SIZES = {
+  1440: { width: 1440, height: 900 },
+  390: { width: 390, height: 844 },
+} as const;
+type Width = keyof typeof SIZES;
+const WIDTHS = [1440, 390] as const;
+
+const SPEC_FILE = "e2e/case-template.spec.ts";
+const BASELINE = "e2e/fixtures/perf-baseline.json";
+const SECTIONS = "docs/boards/sections.json";
+const MERGED = "docs/boards/merged.json";
+const NO_PR = "a CI build without PR_HEAD_SHA (a push) has no PR to judge";
+const SLUGS = [...PROJECT_ORDER];
+const PRV12_ROWS = [
+  "case/title",
+  "case/why",
+  "case/who",
+  "case/does",
+  "case/stack",
+  "case/posts",
+  "case/more",
+  "case/contact",
+];
+
+const read = (file: string) => readFileSync(path.join(ROOT, file), "utf8");
+const norm = (s: string) => s.replace(/\s+/g, " ").trim();
+
+function chromiumOnly(testInfo: TestInfo) {
+  test.skip(
+    testInfo.project.name !== "chromium",
+    "the case template is checked once, in Chromium, at the two board widths"
+  );
+}
+
+async function open(page: Page, route: string, width: Width) {
+  await page.setViewportSize(SIZES[width]);
+  await stubVercelInsights(page);
+  const response = await page.goto(route);
+  expect(response?.status(), route).toBe(200);
+  await expect(page.locator("h1")).toHaveCount(1);
+}
+
+// ---------------------------------------------------------------------------
+// What the shipped files and the boards say.
+
+interface Case {
+  slug: string;
+  front: Record<string, unknown>;
+  body: string;
+}
+
+const cases = (): Case[] =>
+  SLUGS.map((slug) => {
+    const { data, content } = matter(read(`content/projects/${slug}.mdx`));
+    return { slug, front: data, body: content };
+  });
+
+/** Markdown reduced to the words a reader sees. */
+const plain = (md: string) =>
+  norm(
+    md
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/(\*\*|__|`)/g, "")
+      .replace(/(^|[\s(])_([^_]+)_(?=[\s):.,]|$)/g, "$1$2")
+  );
+
+/** The `## ` sections of a body as heading and text. */
+function sectionsOf(body: string): { heading: string; text: string }[] {
+  return body
+    .split(/^## /m)
+    .slice(1)
+    .map((chunk) => {
+      const [heading, ...rest] = chunk.split("\n");
+      return { heading: heading.trim(), text: rest.join("\n").trim() };
+    });
+}
+
+const bullets = (text: string) =>
+  text
+    .split("\n")
+    .filter((l) => /^- /.test(l))
+    .map((l) => l.slice(2));
+
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+const started = (date: string) =>
+  `${MONTHS[Number(date.slice(5, 7)) - 1]} ${date.slice(0, 4)}`;
+const andList = (items: string[]) =>
+  items.length < 2
+    ? items.join("")
+    : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+
+const decode = (s: string) =>
+  s
+    .replace(/<[^>]+>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+
+/** The board's `<main>`, from the committed export. */
+function board(width: Width): string {
+  const html = read(
+    `docs/boards/pages-case-${width === 1440 ? "desktop" : "phone"}.dc.html`
+  );
+  return html.slice(html.indexOf("<main"), html.indexOf("</main>"));
+}
+
+/** The part of the board from a section's marker to the section's end. */
+const boardSection = (html: string, marker: string) => {
+  const from = html.indexOf(marker);
+  expect(from, marker).toBeGreaterThan(-1);
+  return html.slice(from, html.indexOf("</section>", from));
+};
+
+const boardTags = (html: string, tag: string) =>
+  [...html.matchAll(new RegExp(`<${tag}[ >][\\s\\S]*?</${tag}>`, "g"))].map(
+    (m) => norm(decode(m[0]))
+  );
+
+// ---------------------------------------------------------------------------
+// Fixtures served by the running site. A case that no build knows is rendered
+// on request, from the file written here, so each fixture has its own slug.
+
+const FIXTURE_PREFIX = "zz-case-";
+const written: string[] = [];
+
+function writeFixture(dir: "projects" | "blog", name: string, content: string) {
+  const file = path.join(ROOT, "content", dir, `${FIXTURE_PREFIX}${name}.mdx`);
+  writeFileSync(file, content);
+  written.push(file);
+}
+
+function clearFixtures() {
+  for (const file of written.splice(0)) rmSync(file, { force: true });
+}
+
+test.afterEach(clearFixtures);
+test.afterAll(clearFixtures);
+
+const slugOf = (name: string) => `${FIXTURE_PREFIX}${name}`;
+
+const blogFile = (front: Record<string, string>) =>
+  matter.stringify("A fixture post.\n", {
+    description: "A fixture post.",
+    author: "StudioSC",
+    ...front,
+  });
+
+// ---------------------------------------------------------------------------
+// AC1
+
+const title = (page: Page) => page.locator('[data-board-section="case/title"]');
+const section = (page: Page, id: string) =>
+  page.locator(`[data-board-section="case/${id}"]`);
+
+test("sections as drawn", async ({ page }, testInfo) => {
+  chromiumOnly(testInfo);
+  for (const width of WIDTHS) {
+    await open(page, "/work/tallyandtrace", width);
+    const html = board(width);
+
+    // Section order: the board's, with the contact call at 1440 only.
+    const order = await page
+      .locator('[data-board-section^="case/"]')
+      .evaluateAll((els) =>
+        els.map((el) => el.getAttribute("data-board-section"))
+      );
+    const drawn = [
+      "title",
+      "lead",
+      "why",
+      "who",
+      "does",
+      "shots",
+      "stack",
+      "posts",
+      "more",
+      "contact",
+    ].map((id) => `case/${id}`);
+    expect(order, `${width} order`).toEqual(drawn);
+
+    // Headings: the board's, in order.
+    const headings = await page
+      .locator("main h1, main h2")
+      .evaluateAll((els) =>
+        els
+          .filter((el) => (el as HTMLElement).offsetParent !== null)
+          .map((el) => (el.textContent ?? "").replace(/\s+/g, " ").trim())
+      );
+    const boardHeadings = boardTags(html, "h[12]");
+    expect(headings, `${width} headings`).toEqual(boardHeadings);
+
+    // Copy: Why, the two lists, What it does and Stack.
+    const texts = (id: string, tag: string) =>
+      section(page, id)
+        .locator(tag)
+        .evaluateAll((els) =>
+          els.map((el) => (el.textContent ?? "").replace(/\s+/g, " ").trim())
+        );
+    expect(await texts("why", "p")).toEqual(
+      boardTags(boardSection(html, 'aria-labelledby="why-title"'), "p")
+    );
+    const who = boardSection(html, 'aria-label="Who did what"');
+    expect(await texts("who", "li")).toEqual(boardTags(who, "li"));
+    expect(await texts("who", "h2")).toEqual(boardTags(who, "h2").map(norm));
+    const does = boardSection(html, 'aria-labelledby="does-title"');
+    expect(await texts("does", "dt")).toEqual(boardTags(does, "dt"));
+    expect(await texts("does", "dd")).toEqual(boardTags(does, "dd"));
+    const stack = boardSection(html, 'aria-labelledby="stack-title"');
+    expect(await texts("stack", "dt")).toEqual(boardTags(stack, "dt"));
+    expect(await texts("stack", "dd")).toEqual(boardTags(stack, "dd"));
+
+    // The contact call: at 1440 with its action to /contact, absent at 390.
+    const contact = section(page, "contact");
+    if (width === 1440) {
+      await expect(contact).toBeVisible();
+      await expect(
+        contact.getByRole("heading", {
+          name: "Got something you want built? Or broken?",
+        })
+      ).toBeVisible();
+      await expect(
+        contact.getByRole("link", { name: "Start a project" })
+      ).toHaveAttribute("href", "/contact");
+    } else {
+      await expect(contact).toBeHidden();
+      await expect(
+        page.getByRole("heading", { name: /Got something you want built/ })
+      ).toBeHidden();
+    }
+  }
+
+  // The other three cases use their own MDX for each mapped section.
+  await page.setViewportSize(SIZES[1440]);
+  for (const c of cases().filter((x) => x.slug !== "tallyandtrace")) {
+    await open(page, `/work/${c.slug}`, 1440);
+    const parts = sectionsOf(c.body);
+    const find = (re: RegExp) => parts.find((p) => re.test(p.heading));
+    const why = find(/^Project Overview$/)!;
+    expect(
+      norm(await section(page, "why").locator("p").first().innerText())
+    ).toBe(plain(why.text.split("\n\n")[0]));
+    const build = find(/^The Build/);
+    const brk = find(/^The Break/);
+    const items = await section(page, "who").locator("li").allInnerTexts();
+    expect(items.map(norm)).toEqual(
+      [
+        ...(build ? bullets(build.text) : []),
+        ...(brk ? bullets(brk.text) : []),
+      ].map(plain)
+    );
+    await expect(
+      section(page, "who").getByRole("heading", { name: "What Seth built" })
+    ).toHaveCount(build ? 1 : 0);
+    await expect(
+      section(page, "who").getByRole("heading", {
+        name: "What Christine broke",
+      })
+    ).toHaveCount(brk ? 1 : 0);
+    // Features, or Planned Features on Fitness Rival.
+    const features = find(/^(Planned )?Features$/)!;
+    const pairs = bullets(features.text).map((b) => {
+      const m = /^\*\*(.+?)\*\*:\s*(.*)$/.exec(b)!;
+      return [plain(m[1]), plain(m[2])];
+    });
+    expect(await section(page, "does").locator("dt").allInnerTexts()).toEqual(
+      pairs.map((p) => p[0])
+    );
+    expect(await section(page, "does").locator("dd").allInnerTexts()).toEqual(
+      pairs.map((p) => p[1])
+    );
+    // Stack, where the file has a Tech Stack.
+    const stack = find(/^Tech Stack$/);
+    if (stack) {
+      const rows = bullets(stack.text).map((b) => {
+        const m = /^\*\*(.+?)\*\*:\s*(.*)$/.exec(b)!;
+        return [plain(m[1]), plain(m[2])];
+      });
+      expect(
+        await section(page, "stack").locator("dt").allInnerTexts()
+      ).toEqual(rows.map((r) => r[0]));
+      expect(
+        (await section(page, "stack").locator("dd").allInnerTexts()).map(norm)
+      ).toEqual(rows.map((r) => r[1]));
+    } else {
+      await expect(section(page, "stack")).toHaveCount(0);
+    }
+    // Every other section of the file follows, under its own heading.
+    const mapped =
+      /^(Project Overview|The Build.*|The Break.*|Features|Planned Features|Tech Stack|Screenshots)$/;
+    for (const part of parts.filter((p) => !mapped.test(p.heading)))
+      await expect(
+        page.locator("main h2", { hasText: part.heading }),
+        `${c.slug}: ${part.heading}`
+      ).toHaveCount(1);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// AC2
+
+interface Facts {
+  label: string;
+  h1: string;
+  description: string;
+  credit: string;
+  creditLinks: string[];
+  back: string | null;
+  open: string | null;
+  code: string | null;
+  dl: Record<string, string>;
+}
+
+async function facts(page: Page): Promise<Facts> {
+  const head = title(page);
+  const dl = await head.locator("dl").evaluate((el) => {
+    const out: Record<string, string> = {};
+    for (const dt of el.querySelectorAll("dt"))
+      out[(dt.textContent ?? "").trim()] = (
+        dt.nextElementSibling?.textContent ?? ""
+      ).trim();
+    return out;
+  });
+  const hrefOf = async (l: Locator) =>
+    (await l.count()) ? await l.first().getAttribute("href") : null;
+  const credit = head.locator("p", { has: page.locator('a[href="/seth"]') });
+  return {
+    label: norm(
+      await head.getByText("Case study", { exact: true }).innerText()
+    ),
+    h1: norm(await head.locator("h1").innerText()),
+    description: norm(await head.locator("p").first().innerText()),
+    credit: norm(await credit.innerText()),
+    creditLinks: await credit
+      .locator("a")
+      .evaluateAll((els) =>
+        els.map((el) => `${el.textContent}>${el.getAttribute("href")}`)
+      ),
+    back: await hrefOf(head.getByRole("link", { name: "Every project" })),
+    open: await hrefOf(head.getByRole("link", { name: /^Open / })),
+    code: await hrefOf(head.getByRole("link", { name: "Code on GitHub" })),
+    dl,
+  };
+}
+
+test("header facts", async ({ page }, testInfo) => {
+  chromiumOnly(testInfo);
+  for (const width of WIDTHS) {
+    for (const c of cases()) {
+      await open(page, `/work/${c.slug}`, width);
+      const got = await facts(page);
+      const front = c.front as {
+        title: string;
+        description: string;
+        status: keyof typeof STATUSES;
+        date: string;
+        builtWith: string[];
+        runsOn?: string[];
+        liveUrl?: string;
+        githubUrl?: string;
+      };
+      const where = `${c.slug} at ${width}`;
+      const copy = BOARD_COPY[c.slug];
+      expect(got.label, where).toBe("Case study");
+      expect(got.h1, where).toBe(copy?.title ?? front.title);
+      expect(got.description, where).toBe(
+        copy?.description ?? front.description
+      );
+      expect(got.credit, where).toBe("Built by Seth · Tested by Christine");
+      expect(got.back, where).toBe("/work");
+      expect(got.open, where).toBe(front.liveUrl ?? null);
+      expect(got.code, where).toBe(front.githubUrl ?? null);
+      expect(got.dl, where).toEqual({
+        Status: STATUSES[front.status].plateLabel,
+        Started: started(front.date),
+        Stack: andList(front.builtWith),
+        "Runs on": front.runsOn ? andList(front.runsOn) : "Not specified",
+      });
+      // The old back link and the old tag list are gone.
+      const text = norm(await page.locator("main").innerText());
+      expect(text.toLowerCase(), where).not.toContain("back to work");
+      const tags = (c.front.tags as string[]).join(" · ");
+      expect(text, where).not.toContain(tags);
+    }
+  }
+
+  // The runs-on documentation per case, and Open and Code only with a URL.
+  const runsOn = Object.fromEntries(
+    cases().map((c) => [
+      c.slug,
+      (c.front.runsOn as string[] | undefined) ?? null,
+    ])
+  );
+  expect(runsOn).toEqual({
+    tallyandtrace: ["Render", "Supabase"],
+    "central-command": ["Cloudflare Pages", "Cloudflare Workers"],
+    "portfolio-site": ["Vercel"],
+    "fitness-rival": null,
+  });
+
+  // Fixtures: a live URL alone, a repository alone, neither; one, two and
+  // three places to run.
+  const matrix: {
+    name: string;
+    front: Record<string, unknown>;
+    runs: string;
+  }[] = [
+    {
+      name: "live-only",
+      front: { liveUrl: "https://example.com/live", runsOn: ["Alpha"] },
+      runs: "Alpha",
+    },
+    {
+      name: "code-only",
+      front: {
+        githubUrl: "https://github.com/StudioSC-dev/fixture",
+        runsOn: ["Alpha", "Beta"],
+      },
+      runs: "Alpha and Beta",
+    },
+    {
+      name: "neither",
+      front: { runsOn: ["Alpha", "Beta", "Gamma"] },
+      runs: "Alpha, Beta and Gamma",
+    },
+    { name: "undocumented", front: {}, runs: "Not specified" },
+  ];
+  for (const m of matrix) writeFixture("projects", m.name, caseFile(m.front));
+  for (const m of matrix) {
+    await open(page, `/work/${slugOf(m.name)}`, 1440);
+    const got = await facts(page);
+    expect(got.open, m.name).toBe((m.front.liveUrl as string) ?? null);
+    expect(got.code, m.name).toBe((m.front.githubUrl as string) ?? null);
+    expect(got.dl["Runs on"], m.name).toBe(m.runs);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// AC3
+
+const lead = (page: Page) => section(page, "lead").locator("img");
+const gallery = (page: Page) => section(page, "shots");
+
+test("screenshot slots", async ({ page }, testInfo) => {
+  chromiumOnly(testInfo);
+  const alts = (l: Locator) =>
+    l.evaluateAll((els) => els.map((el) => el.getAttribute("alt")));
+  const shotsOf = (c: Case) =>
+    (c.front.screenshots ?? []) as { alt: string; caption: string }[];
+
+  for (const width of WIDTHS) {
+    // Tally & Trace: its lead image and its three captioned gallery images.
+    await open(page, "/work/tallyandtrace", width);
+    await expect(section(page, "lead")).toHaveCount(1);
+    expect(await alts(lead(page))).toEqual(["TallyAndTrace Dashboard"]);
+    expect(await alts(gallery(page).locator("img"))).toEqual([
+      "TallyAndTrace Accounts View",
+      "TallyAndTrace Transactions",
+      "TallyAndTrace Light Mode",
+    ]);
+    expect(await gallery(page).locator("figcaption").allInnerTexts()).toEqual([
+      "Accounts",
+      "Transactions",
+      "Light mode",
+    ]);
+
+    // Central Command: its three screenshots over the lead and the gallery.
+    await open(page, "/work/central-command", width);
+    const cc = cases().find((c) => c.slug === "central-command")!;
+    const original = [
+      ...(await alts(lead(page))),
+      ...(await alts(gallery(page).locator("img"))),
+    ];
+    expect(original).toHaveLength(3);
+    expect(original).toEqual([
+      (cc.front.lead as { alt: string }).alt,
+      ...shotsOf(cc).map((s) => s.alt),
+    ]);
+    // They are the three the case's body showed before the template.
+    expect(original).toEqual(
+      [...cc.body.matchAll(/<img[^>]*?alt="([^"]*)"/g)].map((m) => m[1])
+    );
+  }
+  // Tally & Trace's four images are the four its body showed.
+  const tt = cases().find((c) => c.slug === "tallyandtrace")!;
+  const bodyAlts = [...tt.body.matchAll(/<img[^>]*?alt="([^"]*)"/g)].map(
+    (m) => m[1]
+  );
+  expect(bodyAlts).toEqual([
+    (tt.front.lead as { alt: string }).alt,
+    ...shotsOf(tt).map((s) => s.alt),
+  ]);
+
+  // Fixtures: one and two gallery entries show exactly those; none shows
+  // neither image section.
+  writeFixture(
+    "projects",
+    "one-shot",
+    caseFile({ lead: image(1), screenshots: [shot(2)] })
+  );
+  writeFixture(
+    "projects",
+    "two-shots",
+    caseFile({ lead: image(1), screenshots: [shot(2), shot(3)] })
+  );
+  writeFixture("projects", "no-shots", caseFile());
+  writeFixture("projects", "lead-only", caseFile({ lead: image(1) }));
+  for (const width of WIDTHS) {
+    await open(page, `/work/${slugOf("one-shot")}`, width);
+    expect(await alts(gallery(page).locator("img"))).toEqual([shot(2).alt]);
+    expect(await gallery(page).locator("figcaption").allInnerTexts()).toEqual([
+      shot(2).caption,
+    ]);
+    await open(page, `/work/${slugOf("two-shots")}`, width);
+    expect(await alts(lead(page))).toEqual([image(1).alt]);
+    expect(await alts(gallery(page).locator("img"))).toEqual([
+      shot(2).alt,
+      shot(3).alt,
+    ]);
+    expect(await gallery(page).locator("figcaption").allInnerTexts()).toEqual([
+      shot(2).caption,
+      shot(3).caption,
+    ]);
+    await open(page, `/work/${slugOf("lead-only")}`, width);
+    await expect(section(page, "lead")).toHaveCount(1);
+    await expect(gallery(page)).toHaveCount(0);
+    await open(page, `/work/${slugOf("no-shots")}`, width);
+    await expect(section(page, "lead")).toHaveCount(0);
+    await expect(gallery(page)).toHaveCount(0);
+    await expect(
+      page.getByRole("heading", { name: "Screenshots" })
+    ).toHaveCount(0);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Builds of a copy of the repo, for the build-time checks.
+
+function linkOrCopyTree(src: string, dest: string): void {
+  const linked = spawnSync("cp", ["-al", src, dest], { encoding: "utf8" });
+  if (linked.status === 0) return;
+  rmSync(dest, { recursive: true, force: true });
+  const copied = spawnSync("cp", ["-a", src, dest], { encoding: "utf8" });
+  if (copied.status !== 0) throw new Error(`cannot copy ${src}`);
+}
+
+/** A copy of the working tree with node_modules linked in, for one build. */
+function copyRepo(label: string): string {
+  const dest = mkdtempSync(path.join(tmpdir(), `prv12-${label}-`));
+  cpSync(ROOT, dest, {
+    recursive: true,
+    filter: (src) => {
+      const rel = path.relative(ROOT, src);
+      return !/^(node_modules|\.next|\.git|playwright-report|test-results)(\/|$)/.test(
+        rel
+      );
+    },
+  });
+  linkOrCopyTree(
+    path.join(ROOT, "node_modules"),
+    path.join(dest, "node_modules")
+  );
+  return dest;
+}
+
+/** The normal production build command, `npm run build`, in `dir`. */
+function build(dir: string) {
+  const result = spawnSync("npm", ["run", "build"], {
+    cwd: dir,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      NEXT_TELEMETRY_DISABLED: "1",
+      RESEND_API_KEY: process.env.RESEND_API_KEY ?? "dummy-key-for-build",
+    },
+    timeout: 540_000,
+  });
+  return {
+    status: result.status,
+    output: `${result.stdout}\n${result.stderr}`,
+  };
+}
+
+test("invalid case frontmatter", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(1_800_000);
+
+  // Every bad fixture is rejected by the loader, which names the file.
+  const dir = mkdtempSync(path.join(tmpdir(), "prv12-bad-"));
+  try {
+    const good = "zz-good.mdx";
+    writeFileSync(
+      path.join(dir, good),
+      caseFile({
+        lead: image(1),
+        screenshots: [shot(2), shot(3), shot(4)],
+        runsOn: ["A", "B", "C"],
+      })
+    );
+    // A valid file with a lead, three entries and three places loads.
+    expect((await getProject("zz-good", dir))?.screenshots).toHaveLength(3);
+    for (const bad of BAD_FIXTURES) {
+      const file = `${bad.name}.mdx`;
+      writeFileSync(path.join(dir, file), caseFile(bad.front));
+      await expect(getProject(bad.name, dir), bad.name).rejects.toThrow(
+        `Invalid project frontmatter in ${file}`
+      );
+      await expect(getProjects(dir), bad.name).rejects.toThrow(file);
+      unlinkSync(path.join(dir, file));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  expect(new Set(BAD_FIXTURES.map((b) => b.category))).toEqual(
+    new Set(BAD_CATEGORIES)
+  );
+
+  // The production build fails and names the file, for one fixture of each
+  // kind (the loader check above covers every fixture; a build costs a
+  // minute).
+  const shipped = copyRepo("ok");
+  try {
+    const ok = build(shipped);
+    expect(ok.status, ok.output.slice(-3000)).toBe(0);
+  } finally {
+    rmSync(shipped, { recursive: true, force: true });
+  }
+  for (const category of BAD_CATEGORIES) {
+    for (const bad of BAD_FIXTURES.filter((b) => b.category === category).slice(
+      0,
+      category === "size" ? 2 : 1
+    )) {
+      const copy = copyRepo(bad.name);
+      try {
+        const file = `${FIXTURE_PREFIX}${bad.name}.mdx`;
+        writeFileSync(
+          path.join(copy, "content/projects", file),
+          caseFile(bad.front)
+        );
+        const result = build(copy);
+        expect(result.status, `${bad.name}: build exit`).not.toBe(0);
+        expect(result.status, `${bad.name}: not killed`).not.toBeNull();
+        expect(result.output, bad.name).toContain(
+          `Invalid project frontmatter in ${file}`
+        );
+      } finally {
+        rmSync(copy, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// AC4
+
+const posts = (page: Page) => section(page, "posts");
+
+const rowsOf = (page: Page) =>
+  posts(page)
+    .locator("ol li")
+    .evaluateAll((els) =>
+      els.map((li) => ({
+        date: (li.querySelector("p")?.textContent ?? "").trim(),
+        title: (li.querySelector("a")?.textContent ?? "").trim(),
+        href: li.querySelector("a")?.getAttribute("href") ?? "",
+      }))
+    );
+
+const DATE = (iso: string) => {
+  const [y, m, d] = iso.slice(0, 10).split("-");
+  return `${Number(d)} ${MONTHS[Number(m) - 1].slice(0, 3)} ${y}`;
+};
+
+/** The shipped posts about a project, read straight from the files. */
+function shippedPosts(slug: string) {
+  const dir = path.join(ROOT, "content/blog");
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".mdx"))
+    .map((f) => ({
+      file: f.replace(/\.mdx$/, ""),
+      data: matter(readFileSync(path.join(dir, f), "utf8")).data as {
+        title: string;
+        date: string;
+        category: string;
+        projectSlug?: string;
+      },
+    }))
+    .filter(
+      (p) =>
+        p.data.projectSlug === slug &&
+        ["technical", "work"].includes(p.data.category)
+    )
+    .map((p) => ({ file: p.file, title: p.data.title, date: p.data.date }))
+    .sort((a, b) => b.date.localeCompare(a.date));
+}
+
+test("writing about the project", async ({ page }, testInfo) => {
+  chromiumOnly(testInfo);
+
+  // The selection, on fixtures: `technical` before PRV-14, `work` after.
+  const post = (
+    slug: string,
+    category: string,
+    date: string,
+    projectSlug = "p"
+  ): BlogPost =>
+    ({
+      slug,
+      title: `T ${slug}`,
+      description: "",
+      date,
+      author: "x",
+      category,
+      projectSlug,
+    }) as unknown as BlogPost;
+  const pool = [
+    post("a", "technical", "2026-01-01"),
+    post("b", "work", "2026-03-01"),
+    post("c", "technical", "2026-02-01"),
+    post("d", "work", "2026-04-01"),
+    post("other-project", "technical", "2026-05-01", "q"),
+    post("life", "non-technical", "2026-06-01"),
+    post("lifeish", "life", "2026-07-01"),
+  ];
+  const picked = writingAbout(pool, "p");
+  expect(picked.rows.map((r) => r.slug)).toEqual(["d", "b", "c"]);
+  expect(picked.total).toBe(4);
+  expect(writingAbout(pool.slice(0, 1), "p").rows.map((r) => r.slug)).toEqual([
+    "a",
+  ]);
+  expect(writingAbout(pool, "none")).toEqual({ rows: [], total: 0 });
+
+  // On the shipped site: the newest three, each with its date and link, and
+  // the count of every match.
+  for (const width of WIDTHS) {
+    for (const slug of SLUGS) {
+      await open(page, `/work/${slug}`, width);
+      const expected = shippedPosts(slug);
+      if (expected.length === 0) {
+        await expect(posts(page), slug).toHaveCount(0);
+        continue;
+      }
+      expect(await rowsOf(page), `${slug} at ${width}`).toEqual(
+        expected.slice(0, 3).map((p) => ({
+          date: DATE(p.date),
+          title: p.title,
+          href: `/blog/${p.file}`,
+        }))
+      );
+      const all = posts(page).getByRole("link", {
+        name: new RegExp(`^All ${expected.length} posts?$`),
+      });
+      await expect(all, slug).toHaveAttribute(
+        "href",
+        `/blog/work?project=${slug}`
+      );
+    }
+  }
+  expect(shippedPosts("tallyandtrace").length).toBeGreaterThan(3);
+
+  // Served from files: a project with four matches, the posts that must not
+  // match, and a project with none.
+  const proj = slugOf("writing");
+  writeFixture("projects", "writing", caseFile());
+  writeFixture("projects", "writing-none", caseFile());
+  const mk = (name: string, front: Record<string, string>) =>
+    writeFixture("blog", name, blogFile({ title: `Post ${name}`, ...front }));
+  mk("w-a", { date: "2026-01-01", category: "technical", projectSlug: proj });
+  mk("w-b", { date: "2026-03-01", category: "work", projectSlug: proj });
+  mk("w-c", { date: "2026-02-01", category: "technical", projectSlug: proj });
+  mk("w-d", { date: "2026-04-01", category: "work", projectSlug: proj });
+  mk("w-life", {
+    date: "2026-06-01",
+    category: "non-technical",
+    projectSlug: proj,
+  });
+  mk("w-other", {
+    date: "2026-07-01",
+    category: "technical",
+    projectSlug: "tallyandtrace",
+  });
+  for (const width of WIDTHS) {
+    await open(page, `/work/${proj}`, width);
+    expect(await rowsOf(page)).toEqual(
+      ["d", "b", "c"].map((k) => ({
+        date: DATE(
+          {
+            a: "2026-01-01",
+            b: "2026-03-01",
+            c: "2026-02-01",
+            d: "2026-04-01",
+          }[k] as string
+        ),
+        title: `Post w-${k}`,
+        href: `/blog/${slugOf(`w-${k}`)}`,
+      }))
+    );
+    await expect(
+      posts(page).getByRole("link", { name: "All 4 posts" })
+    ).toHaveAttribute("href", `/blog/work?project=${proj}`);
+    // No post of another project or a life post.
+    await expect(posts(page).getByText("w-life")).toHaveCount(0);
+    await expect(posts(page).getByText("w-other")).toHaveCount(0);
+    await open(page, `/work/${slugOf("writing-none")}`, width);
+    await expect(
+      page.locator('[data-board-section="case/posts"] li')
+    ).toHaveCount(0);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// AC5
+
+test("project nav", async ({ page, request }, testInfo) => {
+  chromiumOnly(testInfo);
+  const expected: Record<string, [string, string]> = {
+    tallyandtrace: ["fitness-rival", "central-command"],
+    "central-command": ["tallyandtrace", "portfolio-site"],
+    "portfolio-site": ["central-command", "fitness-rival"],
+    "fitness-rival": ["portfolio-site", "tallyandtrace"],
+  };
+  // The board's Every project order, and the pure walk over it, wrapping.
+  expect(SLUGS).toEqual([
+    "tallyandtrace",
+    "central-command",
+    "portfolio-site",
+    "fitness-rival",
+  ]);
+  for (const [slug, [prev, next]] of Object.entries(expected)) {
+    const around = neighbours(
+      [...SLUGS].reverse().map((s) => ({ slug: s })),
+      slug
+    )!;
+    expect([around.previous.slug, around.next.slug]).toEqual([prev, next]);
+  }
+  for (const width of WIDTHS) {
+    for (const [slug, [prev, next]] of Object.entries(expected)) {
+      await open(page, `/work/${slug}`, width);
+      const nav = section(page, "more");
+      const prevLink = nav.getByRole("link", { name: /Previous project/ });
+      const nextLink = nav.getByRole("link", { name: /Next project/ });
+      await expect(prevLink, `${slug} previous`).toHaveAttribute(
+        "href",
+        `/work/${prev}`
+      );
+      await expect(nextLink, `${slug} next`).toHaveAttribute(
+        "href",
+        `/work/${next}`
+      );
+      for (const dest of [prev, next])
+        expect((await request.get(`/work/${dest}`)).status()).toBe(200);
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// AC6
+
+test("diagrams render", async ({ page }, testInfo) => {
+  chromiumOnly(testInfo);
+  const body = `# Diagram Case
+
+## Project Overview
+
+Why the diagram exists.
+
+\`\`\`mermaid
+flowchart TD
+    A["Visitor"] --> B["Case study"]
+\`\`\`
+
+## How it fits
+
+\`\`\`mermaid
+flowchart LR
+    X["Content"] --> Y["Page"]
+\`\`\`
+`;
+  writeFixture("projects", "diagram", caseFile({}, body));
+  await open(page, `/work/${slugOf("diagram")}`, 1440);
+  const diagrams = page.locator("main svg[id^='mermaid']");
+  await expect(diagrams).toHaveCount(2);
+  for (const d of await diagrams.all()) await expect(d).toBeVisible();
+  await expect(page.getByText("Mermaid render error")).toHaveCount(0);
+  await expect(page.locator("main pre", { hasText: "flowchart" })).toHaveCount(
+    0
+  );
+});
+
+// ---------------------------------------------------------------------------
+// AC7
+
+test("credit links the people", async ({ page }, testInfo) => {
+  chromiumOnly(testInfo);
+  for (const width of WIDTHS) {
+    for (const c of cases()) {
+      await open(page, `/work/${c.slug}`, width);
+      const got = await facts(page);
+      expect(got.creditLinks, c.slug).toEqual([
+        "Seth>/seth",
+        "Christine>/christine",
+      ]);
+      const who = section(page, "who");
+      const hasBuild = /^## The Build/m.test(c.body);
+      const hasBreak = /^## The Break/m.test(c.body);
+      await expect(
+        who.getByRole("link", { name: "More about Seth" }),
+        c.slug
+      ).toHaveCount(hasBuild ? 1 : 0);
+      await expect(
+        who.getByRole("link", { name: "More about Christine" }),
+        c.slug
+      ).toHaveCount(hasBreak ? 1 : 0);
+      if (hasBuild)
+        await expect(
+          who.getByRole("link", { name: "More about Seth" })
+        ).toHaveAttribute("href", "/seth");
+      if (hasBreak)
+        await expect(
+          who.getByRole("link", { name: "More about Christine" })
+        ).toHaveAttribute("href", "/christine");
+      // Each panel carries its person's photo, not the other's.
+      const panelOf = async (name: string, alt: string) => {
+        const panel = who.locator("div.min-w-0", {
+          has: page.getByRole("heading", { name }),
+        });
+        await expect(panel.locator("img")).toHaveAttribute("alt", alt);
+      };
+      if (hasBuild) await panelOf("What Seth built", "Seth Palileo");
+      if (hasBreak)
+        await panelOf("What Christine broke", "Christine Nacar-Palileo");
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// AC10
+
+const showJson = <T>(sha: string, file: string): T =>
+  JSON.parse(git(["show", `${sha}:${file}`])) as T;
+
+/** The PR this suite was written for, as PRV-1's convention binds it. */
+function ownPr(): { range: PrRange } | { skip: string } {
+  const range = prRange();
+  if (!range) return { skip: NO_PR };
+  const has = spawnSync(
+    "git",
+    ["cat-file", "-e", `${range.base}:${SPEC_FILE}`],
+    {
+      cwd: ROOT,
+    }
+  );
+  if (has.status === 0)
+    return { skip: `${range.base} already holds ${SPEC_FILE}` };
+  return { range };
+}
+
+type Baseline = {
+  measured_sha: string;
+  original: Record<string, number>;
+  current: Record<string, number>;
+};
+
+test("recorded JS matches measurements", async ({
+  browser,
+  baseURL,
+}, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(300_000);
+  const baseline = JSON.parse(read(BASELINE)) as Baseline;
+  expect(baselineProblems(baseline)).toEqual([]);
+
+  // Each route's first-load JS, measured on this build.
+  const measuredNow: Record<string, number> = {};
+  for (const route of BUDGET_ROUTES) {
+    const { status, bytes } = await firstLoadJs(browser, baseURL!, route);
+    expect(status, route).toBe(200);
+    measuredNow[route] = bytes;
+  }
+  testInfo.annotations.push({
+    type: "first-load JS",
+    description: JSON.stringify(measuredNow),
+  });
+  // On every run: the inherited budget, within 3% of `current`.
+  const over = BUDGET_ROUTES.filter(
+    (route) => measuredNow[route] > 1.03 * baseline.current[route]
+  );
+  expect(over, JSON.stringify(measuredNow)).toEqual([]);
+
+  // The exact record binds the PR that writes it.
+  const range = prRange();
+  const binds = range !== null && changedByPr(range, BASELINE);
+  testInfo.annotations.push({
+    type: "exact record",
+    description: binds
+      ? "checked: this PR writes the baseline"
+      : "not this PR's",
+  });
+  if (!binds) return;
+  const { base, head } = range!;
+  // Measured at an ancestor of the head, with no application change since.
+  const measured = baseline.measured_sha;
+  const ancestor = spawnSync(
+    "git",
+    ["merge-base", "--is-ancestor", measured, head],
+    { cwd: ROOT }
+  );
+  expect(ancestor.status, `${measured} is an ancestor of ${head}`).toBe(0);
+  const since = git([
+    "diff",
+    "--name-only",
+    measured,
+    head,
+    "--",
+    "app",
+    "components",
+    "content",
+    "lib",
+    "public",
+    "next.config.ts",
+    "package.json",
+    "package-lock.json",
+  ]).trim();
+  expect(since).toBe("");
+  // The measurement is the PR's, `original` is the base's and no budget
+  // went up.
+  const inBase = spawnSync(
+    "git",
+    ["merge-base", "--is-ancestor", measured, base],
+    { cwd: ROOT }
+  );
+  expect(inBase.status, "measured_sha is a commit of this PR").not.toBe(0);
+  const before = showJson<Baseline>(base, BASELINE);
+  expect(baseline.original).toEqual(before.original);
+  for (const route of BUDGET_ROUTES)
+    expect(baseline.current[route], route).toBeLessThanOrEqual(
+      before.current[route]
+    );
+  // Each route's `current` is exactly the first-load JS this build measures.
+  expect(measuredNow).toEqual(baseline.current);
+});
+
+// ---------------------------------------------------------------------------
+// AC9
+
+test("PRV-12 fidelity rows", async ({ browser }, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(600_000);
+  const sections = JSON.parse(read(SECTIONS)) as Sections;
+  const mine = sections.rows.filter(
+    (r) => r.ticket === "PRV-12" && r.id.startsWith("case/")
+  );
+  expect(mine.map((r) => r.id)).toEqual(PRV12_ROWS);
+  for (const row of mine) expect(row.built, row.id).toBe(true);
+  // The screenshot rows are PRV-13's and stay unbuilt.
+  for (const row of sections.rows.filter((r) => r.ticket === "PRV-13"))
+    expect(row.built, row.id).toBe(false);
+  expect(JSON.parse(read(MERGED))).toContain("PRV-12");
+  // Each row in its first drawn state, at both widths and in both themes;
+  // the contact call is drawn only at 1440.
+  const wanted: string[] = [];
+  for (const row of mine)
+    for (const width of ["1440", "390"] as const) {
+      if (!row.sources[width]) continue;
+      const states = rowStates(sections, row, width);
+      expect(states.length, `${row.id} at ${width}`).toBeGreaterThan(0);
+      for (const theme of ["light", "dark"])
+        wanted.push(`${row.id} ${states[0]} ${width} ${theme}`);
+    }
+  expect(wanted).toHaveLength(30);
+  const states = [...new Set(wanted.map((w) => w.split(" ")[1]))];
+  const result = await checkSite({
+    dir: path.join(ROOT, "docs/boards"),
+    baseURL: String(testInfo.project.use.baseURL),
+    browser,
+    only: { rows: PRV12_ROWS, states, rm: false },
+  });
+  for (const comparison of wanted) expect(result.checked).toContain(comparison);
+  // The contact call at 390 is undrawn: skipped and listed, never failed.
+  expect(result.undrawn.join("\n")).toContain("case/contact");
+  expect(result.failures.map(describeFailure)).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------
+// AC8
+
+const SCOPE = [
+  "app/work/[slug]/page.tsx",
+  "components/case/",
+  "types/index.ts",
+  "lib/projects-schema.ts",
+  "lib/mdx.ts",
+  "e2e/fixtures/case-template/",
+  BASELINE,
+  SPEC_FILE,
+  SECTIONS,
+  MERGED,
+];
+
+const FRONT_FIELDS = ["runsOn", "lead", "screenshots"];
+
+const outsideScope = (files: string[]) =>
+  files.filter(
+    (f) =>
+      !(
+        SCOPE.some((s) => (s.endsWith("/") ? f.startsWith(s) : f === s)) ||
+        /^content\/projects\/[^/]+\.mdx$/.test(f)
+      )
+  );
+
+/** What changed in a project file outside the three new frontmatter fields. */
+function protectedChanges(before: string, after: string): string[] {
+  const a = matter(before);
+  const b = matter(after);
+  const problems: string[] = [];
+  if (a.content !== b.content) problems.push("body");
+  const rest = (d: Record<string, unknown>) =>
+    Object.fromEntries(
+      Object.entries(d).filter(([k]) => !FRONT_FIELDS.includes(k))
+    );
+  const keys = new Set([
+    ...Object.keys(rest(a.data)),
+    ...Object.keys(rest(b.data)),
+  ]);
+  for (const k of keys)
+    if (JSON.stringify(a.data[k]) !== JSON.stringify(b.data[k]))
+      problems.push(`frontmatter ${k}`);
+  return problems;
+}
+
+/** The manifest changes PRV-12 may make: the PRV-12 rows turn `built`, and nothing else. */
+function sectionsProblems(before: Sections, after: Sections): string[] {
+  const strip = (s: Sections) => ({
+    ...s,
+    rows: s.rows.map((r) =>
+      PRV12_ROWS.includes(r.id) ? { ...r, built: false } : r
+    ),
+  });
+  const problems: string[] = [];
+  if (JSON.stringify(strip(before)) !== JSON.stringify(strip(after)))
+    problems.push("sections.json changed beyond the PRV-12 built flags");
+  for (const id of PRV12_ROWS) {
+    if (before.rows.find((r) => r.id === id)?.built !== false)
+      problems.push(`${id} was not unbuilt at the base`);
+    if (after.rows.find((r) => r.id === id)?.built !== true)
+      problems.push(`${id} is not built`);
+  }
+  return problems;
+}
+
+/** Exports `sha` to a temp dir, builds it and serves it on a free port. */
+async function serveCommit(
+  sha: string
+): Promise<{ url: string; stop: () => void }> {
+  const dir = mkdtempSync(path.join(tmpdir(), "prv12-base-"));
+  const archive = spawnSync(
+    "sh",
+    ["-c", 'git archive "$SHA" | tar -x -C "$DIR"'],
+    { cwd: ROOT, env: { ...process.env, SHA: sha, DIR: dir } }
+  );
+  if (archive.status !== 0) throw new Error(`cannot export ${sha}`);
+  linkOrCopyTree(
+    path.join(ROOT, "node_modules"),
+    path.join(dir, "node_modules")
+  );
+  const built = build(dir);
+  if (built.status !== 0)
+    throw new Error(`base build failed:\n${built.output.slice(-3000)}`);
+  const port = await new Promise<number>((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, () => {
+      const { port: free } = probe.address() as { port: number };
+      probe.close(() => resolve(free));
+    });
+  });
+  const server = spawn(
+    path.join(dir, "node_modules/.bin/next"),
+    ["start", "-p", String(port)],
+    {
+      cwd: dir,
+      env: {
+        ...process.env,
+        RESEND_API_KEY: process.env.RESEND_API_KEY ?? "dummy-key-for-build",
+      },
+      stdio: "ignore",
+    }
+  );
+  const url = `http://localhost:${port}`;
+  const until = Date.now() + 60_000;
+  for (;;) {
+    try {
+      if ((await fetch(url)).status < 500) break;
+    } catch {
+      // not up yet
+    }
+    if (Date.now() > until) {
+      server.kill();
+      throw new Error("base server did not start");
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return {
+    url,
+    stop: () => {
+      server.kill();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+const URLS: string[] = (
+  JSON.parse(read("e2e/fixtures/urls.json")) as { urls: string[] }
+).urls;
+const CHROME =
+  '[data-board-section="chrome/header"], [data-board-section="chrome/footer"]';
+
+/** A page's status and the destinations of its links (all, or the chrome's). */
+async function linksOf(
+  browser: Browser,
+  origin: string,
+  route: string,
+  scope?: string
+): Promise<{ status: number; links: string[] }> {
+  const context = await browser.newContext({
+    viewport: SIZES[1440],
+    baseURL: origin,
+  });
+  try {
+    const page = await context.newPage();
+    await stubVercelInsights(page);
+    const response = await page.goto(route);
+    await page.waitForLoadState("networkidle");
+    const links = await page
+      .locator(scope ? `:is(${scope}) a[href]` : "a[href]")
+      .evaluateAll((els) =>
+        els.map((el) => {
+          const url = new URL((el as HTMLAnchorElement).href);
+          return url.origin === location.origin
+            ? `${url.pathname}${url.search}${url.hash}`
+            : url.href;
+        })
+      );
+    return { status: response?.status() ?? 0, links };
+  } finally {
+    await context.close();
+  }
+}
+
+test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(1_800_000);
+
+  // Routine runs: the allowlist and the protected-content checks, on inline
+  // fixtures.
+  expect(
+    outsideScope([
+      "components/case/Header.tsx",
+      "content/projects/tallyandtrace.mdx",
+      "e2e/fixtures/case-template/fixtures.ts",
+      "e2e/fixtures/perf-baseline.json",
+      "docs/boards/sections.json",
+    ])
+  ).toEqual([]);
+  expect(
+    outsideScope([
+      "components/range/Plate.tsx",
+      "components/work/RelatedPosts.tsx",
+      "docs/tickets/PRV-13.md",
+      "docs/boards/deviations.md",
+      "docs/boards/ref/x.webp",
+      "e2e/fixtures/urls.json",
+      "content/blog/tallyandtrace.mdx",
+      "package.json",
+    ])
+  ).toEqual([
+    "components/range/Plate.tsx",
+    "components/work/RelatedPosts.tsx",
+    "docs/tickets/PRV-13.md",
+    "docs/boards/deviations.md",
+    "docs/boards/ref/x.webp",
+    "e2e/fixtures/urls.json",
+    "content/blog/tallyandtrace.mdx",
+    "package.json",
+  ]);
+  const file = (front: string, body = "Body.\n") =>
+    `---\ntitle: "X"\nstatus: "live"\n${front}---\n\n${body}`;
+  const plainFile = file("");
+  expect(
+    protectedChanges(
+      plainFile,
+      file('runsOn: ["A"]\nlead:\n  src: "s"\nscreenshots: []\n')
+    )
+  ).toEqual([]);
+  expect(protectedChanges(plainFile, file("", "Changed.\n"))).toEqual(["body"]);
+  expect(
+    protectedChanges(plainFile, plainFile.replace('"live"', '"in-qa"'))
+  ).toEqual(["frontmatter status"]);
+  expect(
+    protectedChanges(plainFile, file('thumbnail: "t"\nrunsOn: ["A"]\n'))
+  ).toEqual(["frontmatter thumbnail"]);
+  // The manifests: the PRV-12 flags and nothing else.
+  const current = JSON.parse(read(SECTIONS)) as Sections;
+  const unbuilt: Sections = {
+    ...current,
+    rows: current.rows.map((r) =>
+      PRV12_ROWS.includes(r.id) ? { ...r, built: false } : r
+    ),
+  };
+  expect(sectionsProblems(unbuilt, current)).toEqual([]);
+  const tampered = (change: (rows: Sections["rows"]) => void): Sections => {
+    const copy = structuredClone(current);
+    change(copy.rows);
+    return copy;
+  };
+  expect(
+    sectionsProblems(
+      unbuilt,
+      tampered((rows) => {
+        rows.find((r) => r.id === "case/shots")!.built = true;
+      })
+    )
+  ).toEqual(["sections.json changed beyond the PRV-12 built flags"]);
+  expect(
+    sectionsProblems(
+      unbuilt,
+      tampered((rows) => {
+        rows.find((r) => r.id === "case/why")!.ticket = "PRV-99";
+      })
+    )
+  ).toEqual(["sections.json changed beyond the PRV-12 built flags"]);
+  expect(
+    sectionsProblems(
+      unbuilt,
+      tampered((rows) => {
+        rows.find((r) => r.id === "case/who")!.built = false;
+      })
+    )
+  ).toEqual(["case/who is not built"]);
+
+  // The audit: the real range, the live routes and the manifests.
+  const own = ownPr();
+  test.skip(
+    "skip" in own,
+    `${"skip" in own ? own.skip : ""}: PRV-12's scope is checked on its own PR.`
+  );
+  const { base, head } = (own as { range: PrRange }).range;
+  const files = git(["diff", "--name-only", "--no-renames", base, head])
+    .split("\n")
+    .filter(Boolean);
+  expect(outsideScope(files)).toEqual([]);
+
+  // Project files: no body and no frontmatter outside the three new fields.
+  for (const f of files.filter((x) => x.startsWith("content/projects/")))
+    expect(
+      protectedChanges(
+        git(["show", `${base}:${f}`]),
+        git(["show", `${head}:${f}`])
+      ),
+      f
+    ).toEqual([]);
+
+  // Manifests: only the PRV-12 flags, and only PRV-12 in merged.json.
+  expect(
+    sectionsProblems(
+      showJson<Sections>(base, SECTIONS),
+      showJson<Sections>(head, SECTIONS)
+    )
+  ).toEqual([]);
+  expect(showJson<string[]>(head, MERGED)).toEqual([
+    ...showJson<string[]>(base, MERGED),
+    "PRV-12",
+  ]);
+
+  // Every route at the base keeps its status and its shared navigation; the
+  // case pages drop only the old back link and tag list.
+  const served = await serveCommit(base);
+  try {
+    const headURL = String(testInfo.project.use.baseURL);
+    for (const route of URLS) {
+      const isCase = route.startsWith("/work/");
+      const before = await linksOf(
+        browser,
+        served.url,
+        route,
+        isCase ? CHROME : undefined
+      );
+      const after = await linksOf(
+        browser,
+        headURL,
+        route,
+        isCase ? CHROME : undefined
+      );
+      expect(after.status, route).toBe(before.status);
+      expect([...new Set(after.links)].sort(), route).toEqual(
+        [...new Set(before.links)].sort()
+      );
+    }
+    // The old back link was on every case at the base and is gone.
+    for (const slug of SLUGS) {
+      const context = await browser.newContext({ baseURL: served.url });
+      try {
+        const page = await context.newPage();
+        await page.goto(`/work/${slug}`);
+        expect(
+          norm(await page.locator("main").innerText()).toLowerCase(),
+          `${slug} at the base`
+        ).toContain("back to work");
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    served.stop();
+  }
+});
