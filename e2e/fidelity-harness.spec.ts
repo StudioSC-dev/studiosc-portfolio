@@ -27,10 +27,16 @@ import {
 import { checkSite, pairName, type Only } from "../scripts/boards/check";
 import {
   TOLERANCE,
+  applyToReference,
+  compareMotion,
+  compareRow,
   describe as describeFailure,
+  rowMotion,
   type Failure,
 } from "../scripts/boards/compare";
 import {
+  THEMES,
+  activeDeviations,
   checkSections,
   isAccepted,
   loadBoards,
@@ -51,6 +57,7 @@ import {
   type Deviation,
   type KeyMeasure,
   type Manifest,
+  type Motion,
   type Row,
   type RowMeasure,
   type Sections,
@@ -66,6 +73,7 @@ import {
   RASTER_ARGS,
   boardContext,
   captureState,
+  contentType,
   load,
   pickShot,
   rowQueries,
@@ -84,7 +92,9 @@ import { DRIFTS, type Drift } from "./fixtures/fidelity/drifts";
 import {
   boardThemes,
   hiddenFor,
+  laterFor,
   laterSelector,
+  omittedFor,
   plannedCaptures,
   rowStates,
   type BoardTheme,
@@ -843,6 +853,7 @@ test.describe("fidelity harness", () => {
       motionStart(): void;
       motionTake(s: unknown): { name: string; direction: string }[];
       hide(e: { selector: string; mode?: string }[]): void;
+      reduce(s: unknown): number[];
     };
   };
 
@@ -914,6 +925,75 @@ test.describe("fidelity harness", () => {
         return [inside.display, drawing.visibility];
       });
       expect(styles).toEqual(["none", "hidden"]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("omission keeps what shares the marker's place", async ({ browser }) => {
+    chromiumOnly();
+    // PRV-28: a whole-element omission leaves out the element bearing the
+    // marker, and a wrapper only when the wrapper holds nothing else.
+    const page = await browser.newPage();
+    try {
+      await page.addInitScript({ path: INPAGE });
+      await page.goto(
+        `data:text/html,${encodeURIComponent(
+          [
+            "<main>",
+            // Beside an icon-only control: the marker goes, the control stays.
+            '<section id="a"><div class="wrap"><p class="m">Sample</p>',
+            '<button aria-label="Open"><svg width="16" height="16"><rect width="16" height="16"/></svg></button>',
+            "</div><p>Other</p></section>",
+            // Sharing an element with other text: that element stays whole;
+            // an element of its own inside a line goes, the line stays.
+            '<section id="b"><p class="shared">Illustrative wording and the line it marks</p>',
+            '<p class="line">The line <span class="m">Illustrative wording</span></p></section>',
+            // A wrapper left holding nothing else goes with the marker.
+            '<section id="c"><div class="foot"><p>Sample</p></div><p>Kept</p></section>',
+            "</main>",
+          ].join("")
+        )}`
+      );
+      const keys = loadBoards(BOARDS).sections.keys;
+      const seen = await page.evaluate((keys) => {
+        const f = (window as unknown as Fid).__fidelity;
+        const counts = f.reduce({
+          entries: [
+            { selector: "#a", mode: "omit", text: "Sample" },
+            { selector: "#b", mode: "omit", text: "Illustrative wording" },
+            { selector: "#c", mode: "omit", text: "Sample" },
+          ],
+          keys,
+        });
+        const shown = (sel: string) => {
+          const el = document.querySelector(sel)!;
+          const r = el.getBoundingClientRect();
+          return r.width > 1 && r.height > 1;
+        };
+        return {
+          counts,
+          omitted: [...document.querySelectorAll("[data-fidelity-omit]")].map(
+            (el) => `${el.closest("section")!.id} ${el.className}`
+          ),
+          shown: ["#a .wrap", "#a button", "#b .shared", "#b .line", "#c"].map(
+            (s) => [s, shown(s)]
+          ),
+          line: (
+            document.querySelector("#b .line") as HTMLElement
+          ).innerText.trim(),
+        };
+      }, keys);
+      expect(seen.counts).toEqual([1, 1, 1]);
+      expect(seen.omitted.sort()).toEqual(["a m", "b m", "c foot"]);
+      expect(Object.fromEntries(seen.shown)).toEqual({
+        "#a .wrap": true,
+        "#a button": true,
+        "#b .shared": true,
+        "#b .line": true,
+        "#c": true,
+      });
+      expect(seen.line).toBe("The line");
     } finally {
       await page.close();
     }
@@ -3386,11 +3466,14 @@ test.describe("fidelity harness", () => {
 
   test("regenerates the affected board references exactly", async () => {
     chromiumOnly();
-    const runtime = pinnedRuntime();
-    test.skip(!runtime, NO_RUNTIME);
     const range = prRange();
-    test.skip(!range || existsAt(range.base, PRV27_TICKET), PRV27_ONLY);
+    // On PRV-27's PR, and on PRV-28's (PRV-28 extends it).
+    test.skip(
+      !range || (existsAt(range.base, PRV27_TICKET) && !onPrv28(range)),
+      `${PRV27_ONLY}; ${PRV28_ONLY}`
+    );
     test.setTimeout(60 * 60_000);
+    const prv28 = onPrv28(range);
     const fork = forkOf(range!);
     const base = inputsAt(fork);
     const head = inputsAt(range!.head);
@@ -3401,7 +3484,8 @@ test.describe("fidelity harness", () => {
     const headText = git(["show", `${range!.head}:docs/boards/spec.json`]);
     const [first] = affected;
     const extra = repacked(headText, first, (b) => {
-      b.captures[changed[first][0]].extra = true;
+      const k = changed[first].find((c) => c in b.captures)!;
+      b.captures[k].extra = true;
     });
     expect(() => specOf(extra, "mutation")).toThrow(/canonical/);
     // Committed: every capture whose plan is unchanged, and its reference
@@ -3433,16 +3517,44 @@ test.describe("fidelity harness", () => {
       const kept = Object.keys(now).filter((k) => !keys.includes(k));
       const keptSince = Object.keys(was).filter((k) => !keys.includes(k));
       expect(kept.sort(), board).toEqual(keptSince.sort());
+      // The paths changed captures held at the base.
+      const displaced = new Set(shots(base.spec, board, keys));
       for (const k of kept) {
+        if (prv28) {
+          // PRV-28: an unchanged plan renders as at the base, but where its
+          // shot is filed may move. Regen files each digest once, at the
+          // first capture's path, so a shot moves only when the path it was
+          // filed at belonged to a changed capture and no longer holds those
+          // bytes. The file it names holds them.
+          expect(withoutPaths(now[k]), `${board} ${k}`).toBe(
+            withoutPaths(was[k])
+          );
+          for (const [id, row] of Object.entries(now[k].rows)) {
+            if (!row?.shot) continue;
+            const at = `${board} ${k} ${id}`;
+            expect(sha256(blobAt(range!.head, row.shot)), at).toBe(row.shotSha);
+            const from = was[k].rows[id]!.shot!;
+            if (row.shot === from) continue;
+            expect(displaced.has(from), `${at} moved off ${from}`).toBe(true);
+            expect(headBlobs.get(from), `${at} moved off ${from}`).not.toBe(
+              baseBlobs.get(from)
+            );
+          }
+          continue;
+        }
         const entry = JSON.stringify(now[k]);
         expect(entry, `${board} ${k}`).toBe(JSON.stringify(was[k]));
         for (const f of shots(head.spec, board, [k]))
           expect(headBlobs.get(f), `${board} ${k} ${f}`).toBe(baseBlobs.get(f));
       }
-      // Reference files that differ from the base belong to changed captures.
+      // Reference files that differ from the base belong to changed captures
+      // (on PRV-28, or to the moved shots of unchanged ones).
       const mine = new Set([
         ...shots(head.spec, board, keys),
         ...shots(base.spec, board, keys),
+        ...(prv28
+          ? [...shots(head.spec, board, kept), ...shots(base.spec, board, kept)]
+          : []),
       ]);
       const prefix = `ref/${board.replace(/\.dc\.html$/, "")}/`;
       const moved = [...new Set([...baseBlobs.keys(), ...headBlobs.keys()])]
@@ -3453,8 +3565,47 @@ test.describe("fidelity harness", () => {
         board
       ).toEqual([]);
     }
+    // Every unaffected board: its spec.json entry and its reference files
+    // as at the base.
+    for (const board of Object.keys(head.manifest.boards)) {
+      if (affected.includes(board)) continue;
+      const prefix = `ref/${board.replace(/\.dc\.html$/, "")}/`;
+      expect(JSON.stringify(head.spec.boards[board]), board).toBe(
+        JSON.stringify(base.spec.boards[board])
+      );
+      for (const f of new Set([...baseBlobs.keys(), ...headBlobs.keys()]))
+        if (f.startsWith(prefix))
+          expect(headBlobs.get(f), f).toBe(baseBlobs.get(f));
+    }
+    // PRV-28: every opener tab-sites capture of the range boards keeps its
+    // base path and digest (owner, 2026-11-27), whatever else moves.
+    if (prv28) {
+      let tabSites = 0;
+      for (const board of RANGE_BOARDS)
+        for (const [k, cap] of Object.entries(
+          base.spec.boards[board].captures
+        )) {
+          if (!/^(light|dark)\/tab-sites(\+pre-[^-]+)?(-rm)?$/.test(k))
+            continue;
+          const was = cap.rows["home/opener"];
+          if (!was?.shot) continue;
+          const now = head.spec.boards[board].captures[k]?.rows["home/opener"];
+          const at = `${board} ${k} home/opener`;
+          expect(now?.shot, at).toBe(was.shot);
+          expect(now?.shotSha, at).toBe(was.shotSha);
+          expect(headBlobs.get(was.shot), at).toBe(baseBlobs.get(was.shot));
+          tabSites++;
+        }
+      expect(tabSites).toBeGreaterThan(0);
+    }
     // Regenerated from the committed tree with the pinned runtime: every
     // changed capture's entry, reference paths and bytes are the committed ones.
+    if (!pinnedRuntime()) {
+      test
+        .info()
+        .annotations.push({ type: "partial", description: NO_RUNTIME });
+      return;
+    }
     const dir = tmp("fidelity-prv27-");
     try {
       const archive = spawnSync(
@@ -3483,8 +3634,14 @@ test.describe("fidelity harness", () => {
         "the regenerated tree"
       );
       const fresh = snapshot(work);
+      // On PRV-28, the whole regenerated tree (spec.json's bytes, every
+      // reference file, nothing extra) is the committed one.
+      if (prv28) expect(fresh).toEqual(committed);
+      // On PRV-28, every capture of an affected board (moved shots too).
       for (const board of affected)
-        for (const k of changed[board]) {
+        for (const k of prv28
+          ? Object.keys(head.spec.boards[board].captures)
+          : changed[board]) {
           const at = `${board} ${k}`;
           const entry = JSON.stringify(made.boards[board].captures[k]);
           const want = JSON.stringify(head.spec.boards[board].captures[k]);
@@ -3810,6 +3967,978 @@ test.describe("fidelity harness", () => {
       expect(output).toMatch(/\b1 passed\b/);
     } finally {
       rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  test("dark opener expects the light board's load motion", async () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv28(range), PRV28_ONLY);
+    test.setTimeout(30 * 60_000);
+    const base = inputsAt(forkOf(range!));
+    const head = inputsAt(range!.head);
+    const caps = (inputs: BoardInputs, board: string) =>
+      inputs.spec.boards[board].captures;
+    const loadRows = head.sections.rows.filter((r) => LOAD_ROWS.includes(r.id));
+    // The ruling is applied where it was given: the dark 1440 source of the
+    // opener and the range names the light desktop board, and nothing else
+    // does.
+    for (const row of head.sections.rows)
+      for (const w of WIDTHS)
+        for (const t of THEMES) {
+          const want =
+            w === "1440" && t === "dark" && LOAD_ROWS.includes(row.id)
+              ? RANGE_LIGHT
+              : undefined;
+          expect(row.sources[w]?.[t].loadMotion, `${row.id} ${w} ${t}`).toBe(
+            want
+          );
+        }
+    // Every capture of the three range boards is a capture of the base once
+    // D15 is taken out of its pending list.
+    for (const board of RANGE_BOARDS) {
+      const now = Object.keys(caps(head, board)).map((k) =>
+        keyWithout(k, "D15")
+      );
+      expect(now.sort(), board).toEqual(Object.keys(caps(base, board)).sort());
+    }
+    // The light desktop and phone boards' motion, load motion included, is
+    // the base's in every capture.
+    for (const board of [RANGE_LIGHT, RANGE_PHONE])
+      for (const [k, cap] of Object.entries(caps(head, board)))
+        expect(cap.motion, `${board} ${k}`).toEqual(
+          caps(base, board)[keyWithout(k, "D15")].motion
+        );
+    // Dark against light, capture by capture: the opener's and the range's
+    // motion is the light board's (names, targets and directions exactly,
+    // durations within tolerance), in every state the light board records
+    // its load motion and every other.
+    let loads = 0;
+    for (const [k, light] of Object.entries(caps(head, RANGE_LIGHT))) {
+      const dk = k.replace(/^light\//, "dark/");
+      const dark = caps(head, RANGE_DARK)[dk];
+      expect(dark, dk).toBeDefined();
+      const where = { state: dk, width: "1440", theme: "dark" };
+      const named = (m: Motion[]) =>
+        m.map((x) => `${x.key}|${x.name}|${x.direction}`).sort();
+      for (const row of loadRows) {
+        const l = rowMotion(light.motion, row);
+        const d = rowMotion(dark.motion, row);
+        expect(named(d), `${dk} ${row.id}`).toEqual(named(l));
+        expect(
+          compareMotion(row.id, where, l, d).map(describeFailure),
+          `${dk} ${row.id}`
+        ).toEqual([]);
+      }
+      const names = light.motion
+        .filter((m) => LOAD_ROWS.includes(m.row ?? ""))
+        .map((m) => m.name);
+      if (LOAD_NAMES.some((n) => names.includes(n))) {
+        loads++;
+        expect(k, "load motion with reduced motion").not.toMatch(/-rm$/);
+        for (const n of LOAD_NAMES) expect(names, `${k} ${n}`).toContain(n);
+      }
+    }
+    // The full board and its partial build, before and after D15.
+    expect(loads).toBeGreaterThanOrEqual(2);
+    const darkKeys = Object.keys(caps(head, RANGE_DARK));
+    expect(darkKeys).toContain("dark/default");
+    expect(
+      darkKeys.filter((k) => /^dark\/default\+pre-\S*D15/.test(k)).length
+    ).toBeGreaterThan(0);
+    // Dark desktop, every capture (both D15 variants of each default):
+    // reduced motion still runs nothing, and the motion an interaction
+    // records is the base's. A default capture's motion is its load motion:
+    // what is not the opener's or the range's is the base's too.
+    for (const [k, cap] of Object.entries(caps(head, RANGE_DARK))) {
+      const was = caps(base, RANGE_DARK)[keyWithout(k, "D15")];
+      if (k.endsWith("-rm")) expect(cap.motion, k).toEqual([]);
+      const loading = /^dark\/default(\+pre-[^-]+)?$/.test(k);
+      const strip = (m: Motion[]) =>
+        loading ? m.filter((x) => !LOAD_ROWS.includes(x.row ?? "")) : m;
+      expect(strip(cap.motion), k).toEqual(strip(was.motion));
+      if (loading) expect(strip(was.motion).length, k).toBe(was.motion.length);
+    }
+
+    // With the pinned runtime: a fixture that plays the opening animation in
+    // dark (the dark board, not held as a still frame) passes the dark
+    // references' load motion, and one that skips it (the dark board as
+    // drawn) fails with "does not run". Fixtures render as a site does,
+    // with their own load motion.
+    const runtime = pinnedRuntime();
+    if (!runtime) {
+      test
+        .info()
+        .annotations.push({ type: "partial", description: NO_RUNTIME });
+      return;
+    }
+    const own = structuredClone(head);
+    for (const row of own.sections.rows)
+      for (const w of WIDTHS)
+        for (const t of THEMES) delete row.sources[w]?.[t].loadMotion;
+    const html = readFileSync(path.join(BOARDS, RANGE_DARK), "utf8");
+    const still = "const seen = !!st.seen || true;";
+    expect(html.split(still).length - 1).toBe(1);
+    const playing = boardsWith(
+      RANGE_DARK,
+      html.replace(still, "const seen = !!st.seen || false;")
+    );
+    const browser = await chromium.launch({ args: RASTER_ARGS });
+    try {
+      const bt = boardThemes(own.sections, RANGE_DARK, "1440").find(
+        (b) => b.theme === "dark"
+      )!;
+      const plans = plannedCaptures(own.sections, bt, own.register).filter(
+        (p) => p.state === "default" && !p.rm
+      );
+      expect(plans.length).toBeGreaterThanOrEqual(2);
+      const none = async () => null;
+      for (const plan of plans) {
+        const ref = caps(head, RANGE_DARK)[plan.key];
+        const where = { state: "default", width: "1440", theme: "dark" };
+        const args = [own, runtime, RANGE_DARK, bt, plan, plan.hide] as const;
+        const plays = await renderPlan(browser, playing, ...args, none);
+        const skips = await renderPlan(browser, BOARDS, ...args, none);
+        for (const row of loadRows) {
+          const want = rowMotion(ref.motion, row);
+          expect(want.length, `${plan.key} ${row.id}`).toBeGreaterThan(0);
+          const pass = compareMotion(
+            row.id,
+            where,
+            want,
+            rowMotion(plays.capture.motion, row)
+          );
+          expect(pass.map(describeFailure), `${plan.key} ${row.id}`).toEqual(
+            []
+          );
+          const fail = compareMotion(
+            row.id,
+            where,
+            want,
+            rowMotion(skips.capture.motion, row)
+          );
+          expect(
+            fail.map((f) => [f.property, f.actual]),
+            `${plan.key} ${row.id}`
+          ).toEqual(
+            [...want]
+              .sort((a, b) =>
+                `${a.key}|${a.direction}`.localeCompare(
+                  `${b.key}|${b.direction}`
+                )
+              )
+              .map((m) => [`motion ${m.key} ${m.name}`, "does not run"])
+          );
+        }
+      }
+    } finally {
+      await browser.close();
+      rmSync(playing, { recursive: true, force: true });
+    }
+  });
+
+  test("credit links deferred until PRV-8", async () => {
+    chromiumOnly();
+    test.setTimeout(40 * 60_000);
+    const head = inputsAt(null);
+    const { deviations, merged } = head.register;
+    // D15 as signed, its expiry included, before anything can skip: a D15
+    // expiring with a ticket already merged fails here rather than skipping.
+    expect(d15Problems(deviations), "D15 as signed").toEqual([]);
+    // The control expires D15 with a merged ticket other than its own.
+    const other = merged.find((t) => t !== D15_SIGNED.expires);
+    expect(
+      other,
+      `a merged ticket other than ${D15_SIGNED.expires} for the control`
+    ).toBeDefined();
+    const early = deviations.map((d) =>
+      d.id === "D15" ? { ...d, expires: other! } : d
+    );
+    expect(d15Problems(early), "D15 expiring with a merged ticket").toEqual([
+      `D15 expires: expected "PRV-8", got ${JSON.stringify(other)}`,
+    ]);
+    const d15 = deviations.find((d) => d.id === "D15")!;
+    test.skip(merged.includes(d15.expires!), "PRV-8 has merged: D15 expired");
+    const row = head.sections.rows.find((r) => r.id === DASHBOARDS)!;
+    expect(row.later).toEqual([
+      { ticket: "PRV-8", hide: [{ selector: CREDIT_LINKS, mode: "unwrap" }] },
+    ]);
+    const active = activeDeviations(deviations, merged);
+    const after: BoardInputs = {
+      ...head,
+      register: { deviations, merged: [...merged, "PRV-8"] },
+    };
+    const activeAfter = activeDeviations(deviations, after.register.merged);
+    const controls = (r: RowMeasure) =>
+      r.keys.filter((k) => k.key.startsWith("control:")).map((k) => k.label);
+    interface Case {
+      board: string;
+      bt: BoardTheme;
+      where: { state: string; width: Width; theme: Theme };
+      plan: PlannedCapture;
+      later: PlannedCapture;
+      ref: RowMeasure;
+    }
+    const cases: Case[] = [];
+    // Every drawn width, theme and state, reduced motion included, as the
+    // check reads it: the credit is plain text, neither name a control. The
+    // board as drawn (the full-board capture) still links both.
+    for (const width of WIDTHS) {
+      const src = row.sources[width];
+      if (!src) continue;
+      for (const theme of THEMES) {
+        const board = src[theme].board;
+        const bt = boardThemes(head.sections, board, width).find(
+          (b) => b.theme === theme
+        )!;
+        for (const state of rowStates(head.sections, row, width))
+          for (const rm of [false, true]) {
+            const where = { state: stateName(state, { rm }), width, theme };
+            const at = `${board} ${theme} ${where.state}`;
+            const pending = laterFor(active, merged, bt.rows, where);
+            expect(pending, at).toContain("D15");
+            const key = `${theme}/${stateName(state, { rm, pending })}`;
+            const plan = plannedCaptures(head.sections, bt, head.register).find(
+              (p) => p.key === key
+            )!;
+            expect(plan, `${at} plan`).toBeDefined();
+            const ref = head.spec.boards[board].captures[key]?.rows[row.id];
+            expect(ref, `${at} reference`).toBeTruthy();
+            expect(ref!.copy, at).toContain(CREDIT);
+            expect(controls(ref!), at).not.toContain("Seth");
+            expect(controls(ref!), at).not.toContain("Christine");
+            expect(
+              ref!.keys.map((k) => k.label),
+              at
+            ).toContain(CREDIT);
+            const drawn =
+              head.spec.boards[board].captures[
+                `${theme}/${stateName(state, { rm })}`
+              ].rows[row.id]!;
+            expect(controls(drawn), at).toEqual(
+              expect.arrayContaining(["Seth", "Christine"])
+            );
+            // With PRV-8 merged, the capture the check reads hides
+            // everything it hid before but the links.
+            const pendingAfter = laterFor(
+              activeAfter,
+              after.register.merged,
+              bt.rows,
+              where
+            );
+            expect(pendingAfter, at).toEqual(
+              pending.filter((d) => d !== "D15")
+            );
+            const later = plannedCaptures(
+              head.sections,
+              bt,
+              after.register
+            ).find(
+              (p) =>
+                p.key ===
+                `${theme}/${stateName(state, { rm, pending: pendingAfter })}`
+            )!;
+            expect(later.hide, at).toEqual(
+              plan.hide.filter((h) => h.mode !== "unwrap")
+            );
+            cases.push({ board, bt, where, plan, later, ref: ref! });
+          }
+      }
+    }
+    expect(cases.length).toBe(
+      d15.width.length * d15.theme.length * d15.state.length
+    );
+
+    // With the pinned runtime, against fixture plates rendered as regen
+    // renders the board, with every other hide the capture makes.
+    const runtime = pinnedRuntime();
+    if (!runtime) {
+      test
+        .info()
+        .annotations.push({ type: "partial", description: NO_RUNTIME });
+      return;
+    }
+    const linked =
+      /Built by <a href="#seth">Seth<\/a> · Tested by <a href="#christine">Christine<\/a>/g;
+    const credit = new RegExp(`\\s*<p [^>]*>${linked.source}</p>`, "g");
+    const dirs = new Map<string, { plain: string; omitted: string }>();
+    for (const board of new Set(cases.map((c) => c.board))) {
+      const html = readFileSync(path.join(BOARDS, board), "utf8");
+      expect(html.match(linked)?.length ?? 0, board).toBeGreaterThan(0);
+      expect(html.match(credit)?.length, board).toBe(
+        html.match(linked)?.length
+      );
+      dirs.set(board, {
+        plain: boardsWith(board, html.replace(linked, CREDIT)),
+        omitted: boardsWith(board, html.replace(credit, "")),
+      });
+    }
+    const browser = await chromium.launch({ args: RASTER_ARGS });
+    try {
+      const none = async () => null;
+      for (const c of cases) {
+        const at = `${c.board} ${c.where.theme} ${c.where.state}`;
+        const { plain, omitted } = dirs.get(c.board)!;
+        const render = async (dir: string, inputs: BoardInputs) =>
+          (
+            await renderPlan(
+              browser,
+              dir,
+              inputs,
+              runtime,
+              c.board,
+              c.bt,
+              c.plan,
+              c.later.hide,
+              none
+            )
+          ).capture.rows[row.id] ?? null;
+        const fxPlain = await render(plain, head);
+        const fxLinked = await render(BOARDS, head);
+        const fxOmitted = await render(omitted, head);
+        // Before PRV-8: the committed reference, as the check applies it.
+        const ref = applyToReference(c.ref, row.id, c.where, active);
+        const vs = (r: RowMeasure, fx: RowMeasure | null) =>
+          compareRow(row.id, c.where, r, fx).map(describeFailure);
+        expect(vs(ref, fxPlain), `${at} plain`).toEqual([]);
+        expect(vs(ref, fxLinked).length, `${at} linked`).toBeGreaterThan(0);
+        expect(vs(ref, fxOmitted).length, `${at} omitted`).toBeGreaterThan(0);
+        // After PRV-8: the reference regen renders for that register (the
+        // board's links in place) wants the links.
+        const made = await renderPlan(
+          browser,
+          BOARDS,
+          after,
+          runtime,
+          c.board,
+          c.bt,
+          c.later,
+          c.later.hide,
+          none
+        );
+        const refAfter = applyToReference(
+          made.capture.rows[row.id]!,
+          row.id,
+          c.where,
+          activeAfter
+        );
+        expect(controls(refAfter), at).toEqual(
+          expect.arrayContaining(["Seth", "Christine"])
+        );
+        expect(vs(refAfter, fxLinked), `${at} linked after`).toEqual([]);
+        expect(
+          vs(refAfter, fxPlain).length,
+          `${at} plain after`
+        ).toBeGreaterThan(0);
+      }
+    } finally {
+      await browser.close();
+      for (const d of dirs.values())
+        for (const dir of Object.values(d))
+          rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("unsourced Christine lines leave no row", async () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv28(range), PRV28_ONLY);
+    test.setTimeout(120 * 60_000);
+    const base = inputsAt(forkOf(range!));
+    const head = inputsAt(range!.head);
+    const { deviations, merged } = head.register;
+    const byId = (inputs: BoardInputs, id: string) =>
+      inputs.register.deviations.find((d) => d.id === id)!;
+    // The rows keep their base cells; D7 and D8 now expire with PRV-6.
+    for (const id of OMITTED) {
+      const was = byId(base, id);
+      const now = byId(head, id);
+      expect(now, id).toEqual({
+        ...was,
+        expires: id === "D7" || id === "D8" ? "PRV-6" : was.expires,
+      });
+      expect([now.property, now.built], id).toEqual(["copy", ""]);
+      // Each section the row names leaves the row's text out as a whole.
+      for (const section of now.section) {
+        const row = head.sections.rows.find((r) => r.id === section)!;
+        expect(row.omit, `${id} ${section}`).toContainEqual({
+          text: now.board,
+        });
+      }
+    }
+    // No other row is applied that way: every omit entry is one of these.
+    const listed = head.sections.rows.flatMap((r) =>
+      (r.omit ?? []).map((o) => `${r.id} ${o.text}`)
+    );
+    const want = OMITTED.flatMap((id) => {
+      const d = byId(head, id);
+      return d.section.map((s) => `${s} ${d.board}`);
+    });
+    expect(listed.sort()).toEqual(want.sort());
+
+    interface Case {
+      board: string;
+      bt: BoardTheme;
+      where: { state: string; width: Width; theme: Theme };
+      plan: PlannedCapture;
+      targets: { row: Row; text: string }[];
+    }
+    const targetsOf = (
+      inputs: BoardInputs,
+      bt: BoardTheme,
+      where: { state: string; width: string; theme: string }
+    ) => {
+      const active = activeDeviations(
+        inputs.register.deviations,
+        inputs.register.merged
+      );
+      return omittedFor(active, bt.rows, where).map((h) => ({
+        row: bt.rows.find((r) => r.board === h.selector)!,
+        text: h.text!,
+      }));
+    };
+    const parse = (label: string) => ({
+      state: label.replace(/-rm$/, ""),
+      rm: label.endsWith("-rm"),
+    });
+    // sections.json is the base's but for what PRV-28 adds (the omit lists,
+    // the dark opener's and range's load motion, D15's entry), so no state,
+    // width or source a case below rests on has been taken away.
+    expect(
+      withoutPrv28(head.sections),
+      "sections.json against the base"
+    ).toEqual(base.sections);
+    // Every drawn combination the rows list at the base, read from the base
+    // sections and references: each capture the base draws the section in
+    // exists at the head, draws it, and has no element, key or text of the
+    // line; for a Christine line, the plate is shorter than at the base.
+    const cases = new Map<string, Case>();
+    let seen = 0;
+    for (const id of OMITTED) {
+      const d = byId(base, id);
+      for (const section of d.section) {
+        const was = base.sections.rows.find((r) => r.id === section);
+        expect(was, `${id} ${section} at the base`).toBeDefined();
+        for (const width of d.width as Width[]) {
+          const src = was!.sources[width];
+          if (!src) continue;
+          for (const theme of d.theme as Theme[]) {
+            const board = src[theme].board;
+            const baseBt = boardThemes(base.sections, board, width).find(
+              (b) => b.theme === theme
+            )!;
+            const bt = boardThemes(head.sections, board, width).find(
+              (b) => b.theme === theme
+            )!;
+            expect(bt, `${id} ${board} ${theme} at the head`).toBeDefined();
+            const headPlans = plannedCaptures(head.sections, bt, head.register);
+            for (const label of d.state) {
+              const { state, rm } = parse(label);
+              if (!rowStates(base.sections, was!, width).includes(state))
+                continue;
+              const where = { state: label, width, theme };
+              const basePlans = plannedCaptures(
+                base.sections,
+                baseBt,
+                base.register
+              ).filter((p) => p.state === state && p.rm === rm);
+              const plans = headPlans.filter(
+                (p) => p.state === state && p.rm === rm
+              );
+              let drawn = 0;
+              for (const bp of basePlans) {
+                const before =
+                  base.spec.boards[board].captures[bp.key]?.rows[section];
+                if (!before) continue;
+                drawn++;
+                const at = `${id} ${board} ${bp.key} ${section}`;
+                const plan = plans.find(
+                  (p) => keyWithout(p.key, "D15") === bp.key
+                );
+                expect(plan, `${at} planned at the head`).toBeDefined();
+                const ref =
+                  head.spec.boards[board].captures[plan!.key]?.rows[section];
+                expect(ref, `${at} drawn at the head`).toBeTruthy();
+                expect(
+                  targetsOf(head, bt, where).map(
+                    (t) => `${t.row.id} ${t.text}`
+                  ),
+                  at
+                ).toContain(`${section} ${d.board}`);
+                expect(ref!.copy, at).not.toContain(d.board);
+                expect(
+                  ref!.keys.map((k) => k.label),
+                  at
+                ).not.toContain(d.board.slice(0, 40));
+                if (d.board.startsWith("Checked by Christine.")) {
+                  expect(before.copy, at).toContain(d.board);
+                  expect(
+                    before.box[3] - ref!.box[3],
+                    at
+                  ).toBeGreaterThanOrEqual(20);
+                }
+              }
+              expect(
+                drawn,
+                `${id} ${board} ${label} ${section}`
+              ).toBeGreaterThan(0);
+              seen++;
+              // The capture the check reads, or the full board where that
+              // one hides the row.
+              const pending = laterFor(
+                activeDeviations(deviations, merged),
+                merged,
+                bt.rows,
+                where
+              );
+              const read = `${theme}/${stateName(state, { rm, pending })}`;
+              const full = `${theme}/${stateName(state, { rm })}`;
+              const key = head.spec.boards[board].captures[read].rows[section]
+                ? read
+                : full;
+              const plan = plans.find((p) => p.key === key)!;
+              const ck = `${board} ${key}`;
+              const targets = targetsOf(head, bt, where).filter(
+                (t) => head.spec.boards[board].captures[key].rows[t.row.id]
+              );
+              cases.set(ck, { board, bt, where, plan, targets });
+            }
+          }
+        }
+      }
+    }
+    expect(seen).toBeGreaterThan(0);
+
+    // With the pinned runtime: a fixture plate without the line (its board
+    // source without it) matches the reference within tolerance; a fixture
+    // that renders it fails. Fixtures render with every other hide the
+    // capture makes. Then with PRV-6 merged, for D7 and D8: the reference
+    // regen renders draws the line, the fixture with the line matches and
+    // the one without it fails.
+    const runtime = pinnedRuntime();
+    if (!runtime) {
+      test
+        .info()
+        .annotations.push({ type: "partial", description: NO_RUNTIME });
+      return;
+    }
+    const texts = OMITTED.map((id) => byId(head, id).board);
+    const fixtures = new Map<string, string>();
+    const fixture = (board: string, keep: string[]) => {
+      const k = `${board} ${keep.join("|")}`;
+      if (!fixtures.has(k))
+        fixtures.set(
+          k,
+          boardsWith(
+            board,
+            withoutTexts(
+              readFileSync(path.join(BOARDS, board), "utf8"),
+              texts.filter((t) => !keep.includes(t)),
+              board
+            )
+          )
+        );
+      return fixtures.get(k)!;
+    };
+    const browser = await chromium.launch({ args: RASTER_ARGS });
+    const none = async () => null;
+    const render = async (
+      dir: string,
+      inputs: BoardInputs,
+      c: Pick<Case, "board" | "bt">,
+      plan: PlannedCapture,
+      hide: Hide[]
+    ) =>
+      (
+        await renderPlan(
+          browser,
+          dir,
+          inputs,
+          runtime,
+          c.board,
+          c.bt,
+          plan,
+          hide,
+          none
+        )
+      ).capture;
+    const site = (h: Hide[]) => h.filter((x) => x.mode !== "omit");
+    try {
+      const active = activeDeviations(deviations, merged);
+      for (const [ck, c] of cases) {
+        const cap = head.spec.boards[c.board].captures[c.plan.key];
+        const clean = await render(
+          fixture(c.board, []),
+          head,
+          c,
+          c.plan,
+          site(c.plan.hide)
+        );
+        for (const t of c.targets) {
+          const at = `${ck} ${t.row.id}`;
+          const ref = applyToReference(
+            cap.rows[t.row.id]!,
+            t.row.id,
+            c.where,
+            active
+          );
+          const fx = clean.rows[t.row.id] ?? null;
+          expect(
+            compareRow(t.row.id, c.where, ref, fx).map(describeFailure),
+            `${at} without`
+          ).toEqual([]);
+          expect(Math.abs(ref.box[3] - fx!.box[3]), at).toBeLessThanOrEqual(
+            TOLERANCE.sectionHeight
+          );
+          for (const [i, k] of ref.keys.entries())
+            expect(keyDrift(k, fx!.keys[i]), `${at} ${k.key}`).toEqual([]);
+        }
+        for (const text of new Set(c.targets.map((t) => t.text))) {
+          const shown = await render(
+            fixture(c.board, [text]),
+            head,
+            c,
+            c.plan,
+            site(c.plan.hide)
+          );
+          for (const t of c.targets.filter((x) => x.text === text)) {
+            const ref = applyToReference(
+              cap.rows[t.row.id]!,
+              t.row.id,
+              c.where,
+              active
+            );
+            expect(
+              compareRow(t.row.id, c.where, ref, shown.rows[t.row.id] ?? null)
+                .length,
+              `${ck} ${t.row.id} with ${JSON.stringify(text)}`
+            ).toBeGreaterThan(0);
+          }
+        }
+      }
+      // PRV-6 sources the Finance and Testing lines.
+      const after: BoardInputs = {
+        ...head,
+        register: { deviations, merged: [...merged, "PRV-6"] },
+      };
+      const activeAfter = activeDeviations(deviations, after.register.merged);
+      let sourced = 0;
+      for (const id of ["D7", "D8"]) {
+        const d = byId(head, id);
+        expect(d.expires).toBe("PRV-6");
+        const row = head.sections.rows.find((r) => r.id === d.section[0])!;
+        for (const width of d.width as Width[])
+          for (const theme of d.theme as Theme[]) {
+            const board = row.sources[width]![theme].board;
+            const bt = boardThemes(head.sections, board, width).find(
+              (b) => b.theme === theme
+            )!;
+            for (const label of d.state) {
+              const { state, rm } = parse(label);
+              const where = { state: label, width, theme };
+              const pending = laterFor(
+                activeAfter,
+                after.register.merged,
+                bt.rows,
+                where
+              );
+              const key = `${theme}/${stateName(state, { rm, pending })}`;
+              const plan = plannedCaptures(
+                head.sections,
+                bt,
+                after.register
+              ).find((p) => p.key === key)!;
+              const at = `${id} ${board} ${key} PRV-6 merged`;
+              expect(plan, at).toBeDefined();
+              expect(
+                plan.hide.filter((h) => h.mode === "omit").map((h) => h.text),
+                at
+              ).not.toContain(d.board);
+              const c = { board, bt };
+              const made = await render(BOARDS, after, c, plan, plan.hide);
+              const ref = applyToReference(
+                made.rows[row.id]!,
+                row.id,
+                where,
+                activeAfter
+              );
+              expect(ref.copy, at).toContain(d.board);
+              const withLine = await render(
+                fixture(board, [d.board]),
+                after,
+                c,
+                plan,
+                site(plan.hide)
+              );
+              const without = await render(
+                fixture(board, []),
+                after,
+                c,
+                plan,
+                site(plan.hide)
+              );
+              expect(
+                compareRow(
+                  row.id,
+                  where,
+                  ref,
+                  withLine.rows[row.id] ?? null
+                ).map(describeFailure),
+                `${at} with the line`
+              ).toEqual([]);
+              expect(
+                compareRow(row.id, where, ref, without.rows[row.id] ?? null)
+                  .length,
+                `${at} without the line`
+              ).toBeGreaterThan(0);
+              sourced++;
+            }
+          }
+      }
+      expect(sourced).toBe(2 * 2 * 2 * 4);
+    } finally {
+      await browser.close();
+      for (const dir of fixtures.values())
+        rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("PRV-28 cases hold through the site check", async ({ browser }) => {
+    chromiumOnly();
+    test.skip(!onPrv28(prRange()), PRV28_ONLY);
+    test.setTimeout(60 * 60_000);
+    // One case per outcome through checkSite, the site-mode path: a board
+    // variant served as a site page, its row's site selector the board's,
+    // the check picking the reference. For D15's expiry, a copy of the
+    // boards with PRV-8 added to merged.json is regenerated and read.
+    const runtime = pinnedRuntime();
+    if (!runtime) {
+      test
+        .info()
+        .annotations.push({ type: "partial", description: NO_RUNTIME });
+      return;
+    }
+    const head = inputsAt(null);
+    const texts = OMITTED.map(
+      (id) => head.register.deviations.find((d) => d.id === id)!.board
+    );
+    const source = (board: string) =>
+      readFileSync(path.join(BOARDS, board), "utf8");
+    const run = async (
+      dir: string,
+      board: string,
+      html: string,
+      row: string,
+      width: Width,
+      theme: Theme
+    ) => {
+      const site = await boardSite(html, runtime);
+      try {
+        return await checkSite({
+          dir,
+          baseURL: site.url,
+          browser,
+          only: {
+            rows: [row],
+            states: ["default"],
+            widths: [width],
+            themes: [theme],
+            rm: false,
+          },
+          boards: { sections: servedSections(head.sections, row) },
+        });
+      } finally {
+        await site.close();
+      }
+    };
+    const summary = (r: { failures: Failure[] }) =>
+      r.failures.map(describeFailure);
+    // The credit's links counted as controls, or missing as controls: the
+    // plate's control keys differ (keys are numbered, so by position).
+    const controlsDiffer = (r: { failures: Failure[] }) =>
+      r.failures.some(
+        (f) => f.section === DASHBOARDS && /^key control:/.test(f.property)
+      );
+
+    // AC1: the dark opener plays the light board's load motion.
+    const dark = source(RANGE_DARK);
+    const still = "const seen = !!st.seen || true;";
+    const playing = dark.replace(still, "const seen = !!st.seen || false;");
+    expect(playing).not.toBe(dark);
+    const plays = await run(
+      BOARDS,
+      RANGE_DARK,
+      playing,
+      "home/opener",
+      "1440",
+      "dark"
+    );
+    expect(plays.checked).toEqual(["home/opener default 1440 dark"]);
+    expect(summary(plays), "dark opener that plays").toEqual([]);
+    const skips = await run(
+      BOARDS,
+      RANGE_DARK,
+      dark,
+      "home/opener",
+      "1440",
+      "dark"
+    );
+    const notRun = skips.failures.filter((f) => f.actual === "does not run");
+    expect(notRun.length, summary(skips).join("\n")).toBeGreaterThan(0);
+    expect(
+      notRun.map((f) => f.property.split(" ").pop()).sort(),
+      "dark opener held still"
+    ).toEqual(expect.arrayContaining(["fade-in", "rise"]));
+
+    // AC2: the Dashboards credit as plain text before PRV-8, linked after.
+    const light = source(RANGE_LIGHT);
+    const linked =
+      /Built by <a href="#seth">Seth<\/a> · Tested by <a href="#christine">Christine<\/a>/g;
+    const bare = withoutTexts(light, texts, RANGE_LIGHT);
+    const plain = bare.replace(linked, CREDIT);
+    expect(plain).not.toBe(bare);
+    const plainBefore = await run(
+      BOARDS,
+      RANGE_LIGHT,
+      plain,
+      DASHBOARDS,
+      "1440",
+      "light"
+    );
+    expect(plainBefore.checked).toEqual([`${DASHBOARDS} default 1440 light`]);
+    expect(summary(plainBefore), "plain credit before PRV-8").toEqual([]);
+    const linkedBefore = await run(
+      BOARDS,
+      RANGE_LIGHT,
+      bare,
+      DASHBOARDS,
+      "1440",
+      "light"
+    );
+    expect(
+      controlsDiffer(linkedBefore),
+      `linked credit before PRV-8:\n${summary(linkedBefore).join("\n")}`
+    ).toBe(true);
+    const after = tmp("fidelity-prv8-");
+    try {
+      cpSync(BOARDS, after, { recursive: true });
+      const merged = readJson<string[]>(path.join(after, "merged.json"));
+      writeFileSync(
+        path.join(after, "merged.json"),
+        `${JSON.stringify([...merged, "PRV-8"])}\n`
+      );
+      const made = await regen(after, { BOARDS_CACHE: runtimeCache() }, [
+        "--board",
+        RANGE_LIGHT,
+      ]);
+      expect(made.status, made.stderr).toBe(0);
+      const linkedAfter = await run(
+        after,
+        RANGE_LIGHT,
+        bare,
+        DASHBOARDS,
+        "1440",
+        "light"
+      );
+      expect(summary(linkedAfter), "linked credit after PRV-8").toEqual([]);
+      const plainAfter = await run(
+        after,
+        RANGE_LIGHT,
+        plain,
+        DASHBOARDS,
+        "1440",
+        "light"
+      );
+      expect(
+        controlsDiffer(plainAfter),
+        `plain credit after PRV-8:\n${summary(plainAfter).join("\n")}`
+      ).toBe(true);
+    } finally {
+      rmSync(after, { recursive: true, force: true });
+    }
+
+    // AC3: the work list without the "Sample" badge, and with it.
+    const work = "pages-work-desktop.dc.html";
+    const list = source(work);
+    const clean = withoutTexts(list, ["Sample"], work);
+    expect(clean).not.toBe(list);
+    const without = await run(
+      BOARDS,
+      work,
+      clean,
+      "work/list",
+      "1440",
+      "light"
+    );
+    expect(without.checked).toEqual(["work/list default 1440 light"]);
+    expect(summary(without), "work list without the badge").toEqual([]);
+    const shown = await run(BOARDS, work, list, "work/list", "1440", "light");
+    expect(summary(shown).length, "work list with the badge").toBeGreaterThan(
+      0
+    );
+  });
+
+  test("PRV-28 changes only scoped paths", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv28(range), PRV28_ONLY);
+    const fork = forkOf(range!);
+    const base = inputsAt(fork);
+    const head = inputsAt(range!.head);
+    const affected = affectedBoards(base, head);
+    expect(affected).toEqual([...PRV28_BOARDS].sort());
+    const refDir = (board: string) =>
+      `docs/boards/ref/${board.replace(/\.dc\.html$/, "")}/`;
+    const changed = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${range!.base}...${range!.head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    const inScope = (f: string) =>
+      f.startsWith("scripts/boards/") ||
+      PRV28_SCOPE.includes(f) ||
+      affected.some((b) => f.startsWith(refDir(b)));
+    expect(changed).toContain(PRV28_TICKET);
+    expect(changed.filter((f) => !inScope(f))).toEqual([]);
+    // The manifest, merged.json and every tolerance as at the base.
+    const object = (sha: string, p: string) =>
+      git(["rev-parse", `${sha}:${p}`]).trim();
+    for (const p of ["docs/boards/manifest.json", "docs/boards/merged.json"])
+      expect(object(range!.head, p), p).toBe(object(fork, p));
+    const tolerances = (text: string) =>
+      /export const TOLERANCE = \{[^}]*\} as const;/.exec(text)?.[0];
+    const before = tolerances(
+      git(["show", `${fork}:scripts/boards/compare.ts`])
+    );
+    expect(before, "TOLERANCE at the base").toBeDefined();
+    expect(
+      tolerances(git(["show", `${range!.head}:scripts/boards/compare.ts`]))
+    ).toBe(before);
+    // Every pre-existing row but D6–D8 as at the base, D15 the one row
+    // added; D7 and D8 change only their expiry (D6 none).
+    const was = base.register.deviations;
+    const now = head.register.deviations;
+    expect(now.map((d) => d.id).sort()).toEqual(
+      [...was.map((d) => d.id), "D15"].sort()
+    );
+    for (const d of was) {
+      const n = now.find((x) => x.id === d.id)!;
+      const expiry = d.id === "D7" || d.id === "D8" ? "PRV-6" : d.expires;
+      expect(n, d.id).toEqual({ ...d, expires: expiry });
+    }
+    // Every unaffected board: its spec.json entry and its reference files'
+    // paths and bytes as at the base.
+    const files = (sha: string, board: string) =>
+      git(["ls-tree", "-r", sha, "--", refDir(board)]);
+    const boards = Object.keys(head.manifest.boards).sort();
+    expect(boards).toEqual(Object.keys(base.manifest.boards).sort());
+    for (const board of boards.filter((b) => !affected.includes(b))) {
+      const entry = JSON.stringify(head.spec.boards[board]);
+      expect(entry, board).toBe(JSON.stringify(base.spec.boards[board]));
+      expect(files(range!.head, board), board).toBe(files(fork, board));
     }
   });
 });
@@ -4970,3 +6099,237 @@ const keyDrift = (a: KeyMeasure, b: KeyMeasure) =>
   (["x", "y", "width", "height"] as const).filter(
     (_, i) => Math.abs(a.box[i] - b.box[i]) > TOLERANCE.key
   );
+
+/**
+ * D15 as the owner signed it (2026-11-26) and kept it (2026-11-30): every
+ * cell, its expiry included.
+ */
+const D15_SIGNED: Deviation = {
+  id: "D15",
+  section: ["home/plate-dashboards"],
+  state: ["default", "default-rm"],
+  width: ["1440", "390"],
+  theme: ["light", "dark"],
+  property: "later",
+  board: 'a[href="#seth"], a[href="#christine"]',
+  built: "text",
+  from: 'the credit line "Built by Seth · Tested by Christine" ships as plain text until PRV-8 links the names',
+  accepted: "owner, 2026-11-26",
+  expires: "PRV-8",
+};
+
+/** How a register's D15 differs from the signed row, one line per cell. */
+function d15Problems(deviations: Deviation[]): string[] {
+  const d = deviations.find((x) => x.id === "D15");
+  if (!d) return ["D15 is not in the register"];
+  return (Object.keys(D15_SIGNED) as (keyof Deviation)[])
+    .filter((k) => JSON.stringify(d[k]) !== JSON.stringify(D15_SIGNED[k]))
+    .map(
+      (k) =>
+        `D15 ${k}: expected ${JSON.stringify(D15_SIGNED[k])}, got ${JSON.stringify(d[k])}`
+    );
+}
+
+/**
+ * Sections as they were before PRV-28: without its omit lists, the dark
+ * opener's and range's load-motion source, and D15's entry in the
+ * Dashboards plate's later list.
+ */
+function withoutPrv28(sections: Sections): Sections {
+  const out = structuredClone(sections);
+  for (const row of out.rows) {
+    delete row.omit;
+    if (LOAD_ROWS.includes(row.id)) delete row.sources["1440"]?.dark.loadMotion;
+    if (row.id === DASHBOARDS && row.later) {
+      row.later = row.later.filter((l) => l.ticket !== "PRV-8");
+      if (!row.later.length) delete row.later;
+    }
+  }
+  return out;
+}
+
+/**
+ * Sections for serving a board as the site: only `id` is built, at `/`;
+ * every row's site selectors are its board ones, the site's palette is read
+ * where the board's is, the theme needs no toggle (the page is the board of
+ * that theme), and the row opens no views.
+ */
+function servedSections(sections: Sections, id: string): Sections {
+  const out = structuredClone(sections);
+  out.rows = out.rows.map((r) => ({
+    ...r,
+    built: r.id === id,
+    route: r.id === id ? "/" : r.route,
+    site: r.board,
+    keys: r.keys
+      ? Object.fromEntries(
+          Object.entries(r.keys).map(([n, k]) => [n, { ...k, site: k.board }])
+        )
+      : undefined,
+    links: r.id === id ? undefined : r.links,
+  }));
+  out.tokens = { ...out.tokens, site: out.tokens.board };
+  out.theme = { light: [], dark: [] };
+  return out;
+}
+
+/**
+ * A board page served as a site: `html` at `/`, the pinned runtime, the
+ * board photos and the committed fonts, all from the one origin.
+ */
+async function boardSite(
+  html: string,
+  runtime: Buffer
+): Promise<{ url: string; close: () => Promise<void> }> {
+  const fonts = path.join(BOARDS, "fonts");
+  const manifest = readJson<Manifest>(path.join(BOARDS, "manifest.json"));
+  const page = html.replace(
+    /href="https:\/\/fonts\.googleapis\.com\/css2\?[^"]*"/,
+    'href="/fonts.css"'
+  );
+  expect(page, "the board's font stylesheet").not.toBe(html);
+  const css = readFileSync(path.join(fonts, manifest.fontCss), "utf8").replace(
+    /https:\/\/fonts\.gstatic\.com\/s\/[^)]*\/([^/)]+\.woff2)/g,
+    "/fonts/$1"
+  );
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://site.local");
+    const send = (body: Buffer | string, type: string) => {
+      res.writeHead(200, { "content-type": type, "cache-control": "no-store" });
+      res.end(body);
+    };
+    const rel = decodeURIComponent(url.pathname);
+    if (rel === "/") return send(page, contentType("x.html"));
+    if (rel === "/fonts.css") return send(css, contentType("x.css"));
+    if (rel === "/support.js") return send(runtime, contentType("x.js"));
+    const font = /^\/fonts\/([^/]+\.woff2)$/.exec(rel)?.[1];
+    if (font && font in manifest.fonts)
+      return send(readFileSync(path.join(fonts, font)), contentType(font));
+    const img = /^\/img\/([^/]+)$/.exec(rel)?.[1];
+    if (img && img in manifest.images)
+      return send(
+        readFileSync(path.join(BOARDS, "img", img)),
+        contentType(img)
+      );
+    res.writeHead(404);
+    res.end();
+  });
+  const port = await freePort();
+  await new Promise<void>((resolve) =>
+    server.listen(port, "127.0.0.1", resolve)
+  );
+  return {
+    url: `http://127.0.0.1:${port}`,
+    close: () => new Promise((resolve) => server.close(() => resolve())),
+  };
+}
+
+/** PRV-28's ticket: its PR-boundary checks run on the PR that adds it. */
+const PRV28_TICKET = "docs/tickets/PRV-28.md";
+const PRV28_ONLY = "PRV-28's checks run on the PR that adds its ticket";
+/** The paths PRV-28's PR may change, beside scripts/boards/ and ref/. */
+const PRV28_SCOPE = [
+  "docs/boards/deviations.md",
+  "docs/boards/sections.json",
+  "docs/boards/spec.json",
+  "e2e/fidelity-harness.spec.ts",
+  PRV28_TICKET,
+];
+const RANGE_LIGHT = "range-light-desktop.dc.html";
+const RANGE_DARK = "range-dark-desktop.dc.html";
+const RANGE_PHONE = "range-phone.dc.html";
+const RANGE_BOARDS = [RANGE_LIGHT, RANGE_DARK, RANGE_PHONE];
+/** The boards PRV-28 regenerates: the range boards and the work boards. */
+const PRV28_BOARDS = [
+  ...RANGE_BOARDS,
+  "pages-work-desktop.dc.html",
+  "pages-work-phone.dc.html",
+];
+/** The rows whose dark desktop load motion is the light board's. */
+const LOAD_ROWS = ["home/opener", "home/range"];
+/** The opening animation's motions. */
+const LOAD_NAMES = ["rise", "fade-in", "stage-in"];
+const DASHBOARDS = "home/plate-dashboards";
+const CREDIT = "Built by Seth · Tested by Christine";
+const CREDIT_LINKS = 'a[href="#seth"], a[href="#christine"]';
+/** The signed copy rows that leave their whole element out. */
+const OMITTED = ["D3", "D4", "D6", "D7", "D8"];
+
+/** Whether the run is PRV-28's PR: its head adds the ticket. */
+const onPrv28 = (range: PrRange | null) =>
+  !!range &&
+  !existsAt(range.base, PRV28_TICKET) &&
+  existsAt(range.head, PRV28_TICKET);
+
+/** A capture key with one later deviation taken out of its pending list. */
+function keyWithout(key: string, id: string): string {
+  const m = /^([^/]+)\/(.+?)(?:\+pre-([^-]+))?(-rm)?$/.exec(key);
+  if (!m) throw new Error(`not a capture key: ${key}`);
+  const pending = (m[3]?.split("+") ?? []).filter((d) => d !== id);
+  return `${m[1]}/${stateName(m[2], { rm: !!m[4], pending })}`;
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * A board's source without the given marker and Christine-line texts, as a
+ * build that never ships them: the "Sample" badge (its data flag off), the
+ * "Illustrative wording" marker's span, and a Christine line's whole footer
+ * (its icon, its paragraph and any marker in it). Each text the board draws
+ * is found exactly as often as expected, or the fixture fails.
+ */
+function withoutTexts(html: string, texts: string[], board: string): string {
+  let out = html;
+  const swap = (re: RegExp, by: string, text: string) => {
+    const n = out.match(re)?.length ?? 0;
+    expect(n, `${board} ${text}`).toBeGreaterThan(0);
+    out = out.replace(re, by);
+  };
+  const marker = /\s*<span [^>]*>Illustrative wording<\/span>/g;
+  const lines = texts.filter((t) => t.startsWith("Checked by Christine. "));
+  for (const text of texts) {
+    if (text === "Sample") {
+      if (/sample: p\.sample\b/.test(out))
+        swap(/sample: p\.sample\b/g, "sample: false", text);
+    } else if (text === "Illustrative wording") {
+      if (out.includes(text)) swap(marker, "", text);
+    }
+  }
+  // A line whose marker stays (a fixture that shows only the marker) loses
+  // its text but keeps its footer; otherwise the whole footer goes.
+  const keepsMarker =
+    !texts.includes("Illustrative wording") &&
+    out.includes("Illustrative wording");
+  for (const text of lines) {
+    const tail = text.slice("Checked by Christine. ".length);
+    if (!out.includes(tail)) continue;
+    const line = `<strong style="font-weight: 600;">Checked by Christine\\.</strong> ${escapeRe(tail)}`;
+    const footer = new RegExp(
+      `\\s*<div style="[^"]*">\\s*<svg aria-hidden="true"(?:(?!</svg>)[\\s\\S])*</svg>\\s*<p style="margin: 0;">${line}(?:<span [^>]*>Illustrative wording</span>)?</p>(?:\\s*<span [^>]*>Illustrative wording</span>)?\\s*</div>`,
+      "g"
+    );
+    expect(out.match(footer)?.length ?? 0, `${board} ${text}`).toBe(1);
+    const own = out.match(footer)![0];
+    out = out.replace(footer, () =>
+      keepsMarker && own.includes("Illustrative wording")
+        ? own.replace(new RegExp(line), "")
+        : ""
+    );
+  }
+  return out;
+}
+
+/** A capture's entry with its shot paths left out (their digests stay). */
+const withoutPaths = (capture: Capture) =>
+  JSON.stringify(capture, (k, v: unknown) => (k === "shot" ? undefined : v));
+
+/** A committed file under docs/boards/ at a commit, as bytes. */
+function blobAt(sha: string, rel: string): Buffer {
+  const out = spawnSync("git", ["show", `${sha}:docs/boards/${rel}`], {
+    cwd: ROOT,
+    env: cleanEnv(),
+    maxBuffer: 1 << 28,
+  });
+  expect(out.status, rel).toBe(0);
+  return out.stdout;
+}
