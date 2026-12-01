@@ -1085,9 +1085,10 @@ main();
     for (const width of [1440, 390] as const) {
       await open(page, "/blog/life", width);
       const entries = page.locator("main article");
-      await expect(entries).toHaveCount(2);
-      for (let i = 0; i < 2; i++) {
-        const post = LIFE()[i];
+      const life = LIFE();
+      await expect(entries).toHaveCount(life.length);
+      for (let i = 0; i < life.length; i++) {
+        const post = life[i];
         const entry = entries.nth(i);
         const boxes = await entry.evaluate((el) => {
           const top = (e: Element | null) => e!.getBoundingClientRect().top;
@@ -1112,8 +1113,11 @@ main();
       const lefts = await entries.evaluateAll((els) =>
         els.map((el) => Math.round(el.getBoundingClientRect().left))
       );
-      if (width === 1440) expect(lefts[0]).not.toBe(lefts[1]);
-      else expect(lefts[0]).toBe(lefts[1]);
+      // A single entry has no neighbour to compare with.
+      if (lefts.length > 1) {
+        if (width === 1440) expect(lefts[0]).not.toBe(lefts[1]);
+        else expect(lefts[0]).toBe(lefts[1]);
+      }
       await noExtras(
         `/blog/life at ${width}`,
         LIFE().flatMap((p) => [p.title, p.description])
