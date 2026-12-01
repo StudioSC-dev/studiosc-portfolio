@@ -5025,6 +5025,15 @@ test.describe("fidelity harness", () => {
     const { problems, reveals, pairs } = expiryVariantChecks(boards);
     expect(problems).toEqual([]);
     expect(pairs).toBeGreaterThan(0);
+    // The same references once any one expiring ticket merges, before they
+    // are regenerated: fewer stages, so a merge may be read at one stage
+    // only, and every check still holds.
+    for (const t of tickets)
+      expect(
+        expiryVariantChecks({ ...boards, merged: [...boards.merged, t] })
+          .problems,
+        `with ${t} merged`
+      ).toEqual([]);
     // A planted wrong-stage shot (Sol's case): light/tab-finance+pre-D14
     // given the home/range shot of light/tab-finance+pre-D11+D13+D14.
     const wrong = structuredClone(boards);
@@ -5036,7 +5045,7 @@ test.describe("fidelity harness", () => {
     });
     expect(expiryVariantChecks(wrong).problems).toContainEqual(
       expect.stringContaining(
-        `${RANGE_LIGHT} tab-finance +PRV-6 [D11+D13+D7] home/range: its controls disagree`
+        `${RANGE_DARK} + ${RANGE_LIGHT} tab-finance +PRV-6 [D11+D13+D7] home/range: its controls disagree`
       )
     );
     // And on the dark board, where every merge still changes the shot:
@@ -6843,15 +6852,34 @@ function expiryVariantChecks(boards: BoardsDir) {
   /** Per deviation, the variants in which lifting it draws more. */
   const reveals = new Map<string, number>();
   /**
-   * Per board, state with its motion setting, merged ticket, lifted rows
-   * and target row: whether each merge that lifts them changes that row's
-   * shot.
+   * The boards that draw the same rows at one width, in either theme (the
+   * light and dark desktop boards, or one board drawing both themes), by
+   * width and rows.
+   */
+  const family = (bt: { width: Width; rows: { id: string }[] }) =>
+    `${bt.width} ${bt.rows
+      .map((r) => r.id)
+      .sort()
+      .join(",")}`;
+  const families = new Map<string, string[]>();
+  for (const [board, pin] of Object.entries(boards.manifest.boards))
+    for (const bt of boardThemes(sections, board, pin.width))
+      families.set(
+        family(bt),
+        [...new Set([...(families.get(family(bt)) ?? []), board])].sort()
+      );
+  /**
+   * Per board family, state with its motion setting, merged ticket, lifted
+   * rows and target row: whether each merge that lifts them, in either
+   * theme, changes that row's shot.
    */
   const controls = new Map<
     string,
     {
-      /** The board, state and target row whose shots the merge judges. */
+      /** The family, state and target row whose shots the merge judges. */
       scope: string;
+      /** The merge, named after the family's boards. */
+      label: string;
       lifted: string[];
       merges: { from: string; changes: boolean }[];
     }
@@ -6916,7 +6944,7 @@ function expiryVariantChecks(boards: BoardsDir) {
               shots.set(at, [
                 ...(shots.get(at) ?? []),
                 {
-                  scope: `${board} ${where.state} ${row.id}`,
+                  scope: `${family(bt)} ${where.state} ${row.id}`,
                   key: v.key,
                   own: [...v.pending, ...v.copies]
                     .filter((id) => byId(id).section.includes(row.id))
@@ -6957,14 +6985,18 @@ function expiryVariantChecks(boards: BoardsDir) {
               // The control for this merge: the same merge at every other
               // stage and in the other theme of this board and state. It
               // changes each target row's shot at all of them or at none.
+              // A merge read at one stage in one theme has no control; the
+              // shot check below judges it by its own deviations.
               for (const r of new Set(
                 [...lifted, ...copies].flatMap((id) =>
                   byId(id).section.filter(onBoard)
                 )
               )) {
-                const g = `${board} ${where.state} +${t} [${[...lifted, ...copies].join("+")}] ${r}`;
+                const merge = `${where.state} +${t} [${[...lifted, ...copies].join("+")}] ${r}`;
+                const g = `${family(bt)} ${merge}`;
                 const c = controls.get(g) ?? {
-                  scope: `${board} ${where.state} ${r}`,
+                  scope: `${family(bt)} ${where.state} ${r}`,
+                  label: `${families.get(family(bt))!.join(" + ")} ${merge}`,
                   lifted: [...lifted, ...copies],
                   merges: [],
                 };
@@ -7034,19 +7066,20 @@ function expiryVariantChecks(boards: BoardsDir) {
           }
         }
     }
-  // A merge with no control, or one its controls contradict: a reference
-  // from the wrong stage, or a target drawn at one stage and not another.
-  // Deviations whose merge leaves a row's shot as it was at every control
-  // are inert there.
+  // A merge its controls contradict: a reference from the wrong stage, or
+  // a target drawn at one stage and not another. Deviations whose merge
+  // leaves a row's shot as it was at every control, and with at least one
+  // control, are inert there.
   const inert = new Map<string, Set<string>>();
-  for (const [g, { scope, lifted, merges }] of controls) {
-    if (new Set(merges.map((m) => m.from)).size < 2)
-      problems.push(`${g}: no control merge`);
-    else if (merges.every((m) => !m.changes))
+  for (const { scope, label, lifted, merges } of controls.values()) {
+    if (
+      new Set(merges.map((m) => m.from)).size > 1 &&
+      merges.every((m) => !m.changes)
+    )
       inert.set(scope, new Set([...(inert.get(scope) ?? []), ...lifted]));
     if (new Set(merges.map((m) => m.changes)).size > 1)
       problems.push(
-        `${g}: its controls disagree (${[...new Set(merges.map((m) => `${m.from}: ${m.changes ? "changes" : "same"}`))].join("; ")})`
+        `${label}: its controls disagree (${[...new Set(merges.map((m) => `${m.from}: ${m.changes ? "changes" : "same"}`))].join("; ")})`
       );
   }
   // Each variant's own deviations decide the row's shot: two variants that
