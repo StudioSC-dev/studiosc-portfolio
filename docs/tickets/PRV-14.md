@@ -139,7 +139,8 @@ Judgement calls and open items from the build, for QA and the owner.
 9. **Perf budget, open decision:** rendering Writing's `aria-current` in the server HTML needs the header's Writing link
    to read the route, which is client JavaScript in the shared bundle. It adds 89 bytes of first-load JS on every
    budget route (for example `/` 272691 to 272780), and `perf-baseline.json` `current` may only go down, so
-   `measured JS matches current` fails. `current` was not raised. A variant that makes every nav link self-marking and
+   `measured JS matches current` and `people.spec` `JS baseline records measured bytes` fail, and the inherited
+   `chrome.spec` `plain chrome` fails because the header now imports a third client component. `current` was not raised. A variant that makes every nav link self-marking and
    drops the DOM loop in `MenuRouteHandler` costs +21 bytes, but it edits files outside this ticket's scope
    (`MenuRouteHandler.tsx`, a new `components/layout/NavLink.tsx`, and the inherited `chrome.spec` client-component
    list). Needs a decision: accept the bytes, or the wider variant.
