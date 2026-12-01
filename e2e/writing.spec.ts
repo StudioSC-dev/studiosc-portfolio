@@ -1391,6 +1391,12 @@ main();
         note("animate()");
         return animate.apply(this, args);
       };
+      // `new Animation(effect).play()` starts without Element.animate().
+      const play = Animation.prototype.play;
+      Animation.prototype.play = function () {
+        note("Animation.play()");
+        return play.call(this);
+      };
     });
     const motion = () =>
       page.evaluate(
@@ -1409,6 +1415,21 @@ main();
     await open(page, "/blog/work");
     await page.waitForTimeout(500);
     expect(await motion()).toEqual(["animationstart blip"]);
+    expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
+    await page.unroute("**/blog/work");
+    // Control: a 60ms effect started with `new Animation(...).play()` is
+    // recorded too.
+    await page.route("**/blog/work", async (route) => {
+      const res = await route.fetch();
+      const html = (await res.text()).replace(
+        "</head>",
+        "<script>new Animation(new KeyframeEffect(document.documentElement,[{opacity:.5},{opacity:1}],{duration:60})).play()</script></head>"
+      );
+      await route.fulfill({ response: res, body: html });
+    });
+    await open(page, "/blog/work");
+    await page.waitForTimeout(500);
+    expect(await motion()).toEqual(["Animation.play()"]);
     expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
     await page.unroute("**/blog/work");
 
