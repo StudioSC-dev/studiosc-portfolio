@@ -372,10 +372,29 @@ function topLevelParts(selector: string): string[] {
   return parts;
 }
 
+/** True when the selector's subject can fall outside `.prose.prose-post`. */
+function escapesProseScope(part: string): boolean {
+  const scope = /^\.prose\.prose-post(?![\w-])/.exec(part);
+  if (!scope) return true;
+  // The rest of the scope's own compound (pseudo-classes, attributes), then
+  // the first combinator: a sibling combinator here reaches outside the scope.
+  let depth = 0;
+  let i = scope[0].length;
+  for (; i < part.length; i++) {
+    const ch = part[i];
+    if (ch === "(" || ch === "[") depth++;
+    else if (ch === ")" || ch === "]") depth--;
+    else if (depth === 0 && /[\s>+~]/.test(ch)) break;
+  }
+  const next = part.slice(i).trimStart()[0];
+  return next === "+" || next === "~";
+}
+
 /**
  * What a head stylesheet adds to the base beyond prose-scoped rules: it must
  * keep the base byte for byte as a prefix, and every selector it adds (in
- * any block) must sit under `.prose.prose-post`.
+ * any block) must have its subject inside `.prose.prose-post`: the scope leads
+ * the selector and no sibling combinator is applied to it.
  */
 function proseScopeViolations(base: string, head: string): string[] {
   const out: string[] = [];
@@ -386,9 +405,7 @@ function proseScopeViolations(base: string, head: string): string[] {
   for (const sel of styleSelectors(head)) {
     const left = seen.get(sel) ?? 0;
     if (left > 0) seen.set(sel, left - 1);
-    else if (
-      !topLevelParts(sel).every((part) => part.startsWith(".prose.prose-post"))
-    )
+    else if (topLevelParts(sel).some(escapesProseScope))
       out.push(`added selector outside .prose.prose-post: ${sel}`);
   }
   const knownAt = new Set(atRulesOf(base));
@@ -1594,6 +1611,27 @@ main();
         `${css1}\n.prose.prose-post :is(a, b), .card { color: red; }\n`
       )
     ).toEqual([expect.stringContaining(".card")]);
+    for (const escaping of [
+      ".prose.prose-post + aside",
+      ".prose.prose-post ~ nav",
+      ".prose.prose-post+aside",
+      ".prose.prose-post:first-child ~ nav",
+      ".prose.prose-postx p",
+    ])
+      expect(
+        proseScopeViolations(css0, `${css1}\n${escaping} { color: red; }\n`),
+        escaping
+      ).toEqual([expect.stringContaining(escaping)]);
+    for (const inside of [
+      ".prose.prose-post > p",
+      ".prose.prose-post p",
+      ".prose.prose-post > p + aside",
+      ".prose.prose-post :is(ul, ol)",
+    ])
+      expect(
+        proseScopeViolations(css0, `${css1}\n${inside} { color: red; }\n`),
+        inside
+      ).toEqual([]);
     expect(
       proseScopeViolations(
         css0,
