@@ -840,37 +840,66 @@ test("invalid case frontmatter", async ({}, testInfo) => {
     new Set(BAD_CATEGORIES)
   );
 
-  // The production build fails and names the file, for one fixture of each
-  // kind (the loader check above covers every fixture; a build costs a
-  // minute).
+  // The production build: the shipped cases build with the screenshot-free
+  // fixtures beside them (a lead alone, and none), and it fails and names the
+  // file for one fixture of each kind and for both size cases, a lead width
+  // and a gallery width. The loader check above covers every fixture; a
+  // build costs a minute, so the other fixtures of a kind are not built (a
+  // Known gap).
   const shipped = copyRepo("ok");
   try {
+    for (const [name, front] of [
+      ["no-shots", {}],
+      ["lead-only", { lead: image(1) }],
+    ] as const)
+      writeFileSync(
+        path.join(shipped, "content/projects", `${FIXTURE_PREFIX}${name}.mdx`),
+        caseFile(front)
+      );
     const ok = build(shipped);
     expect(ok.status, ok.output.slice(-3000)).toBe(0);
+    for (const name of ["no-shots", "lead-only"])
+      expect(
+        existsSync(
+          path.join(
+            shipped,
+            `.next/server/app/work/${FIXTURE_PREFIX}${name}.html`
+          )
+        ),
+        `${name} is built`
+      ).toBe(true);
   } finally {
     rmSync(shipped, { recursive: true, force: true });
   }
-  for (const category of BAD_CATEGORIES) {
-    for (const bad of BAD_FIXTURES.filter((b) => b.category === category).slice(
-      0,
-      category === "size" ? 2 : 1
-    )) {
-      const copy = copyRepo(bad.name);
-      try {
-        const file = `${FIXTURE_PREFIX}${bad.name}.mdx`;
-        writeFileSync(
-          path.join(copy, "content/projects", file),
-          caseFile(bad.front)
-        );
-        const result = build(copy);
-        expect(result.status, `${bad.name}: build exit`).not.toBe(0);
-        expect(result.status, `${bad.name}: not killed`).not.toBeNull();
-        expect(result.output, bad.name).toContain(
-          `Invalid project frontmatter in ${file}`
-        );
-      } finally {
-        rmSync(copy, { recursive: true, force: true });
-      }
+  const BUILT = [
+    "lead-missing-src",
+    "shot-missing-src",
+    "lead-width-bad-0",
+    "shot-width-zero",
+    "four-screenshots",
+    "runson-empty",
+  ];
+  // One of each category, and the two size kinds.
+  expect(
+    new Set(BUILT.map((n) => BAD_FIXTURES.find((b) => b.name === n)?.category))
+  ).toEqual(new Set(BAD_CATEGORIES));
+  for (const name of BUILT) {
+    const bad = BAD_FIXTURES.find((b) => b.name === name)!;
+    const copy = copyRepo(bad.name);
+    try {
+      const file = `${FIXTURE_PREFIX}${bad.name}.mdx`;
+      writeFileSync(
+        path.join(copy, "content/projects", file),
+        caseFile(bad.front)
+      );
+      const result = build(copy);
+      expect(result.status, `${bad.name}: build exit`).not.toBe(0);
+      expect(result.status, `${bad.name}: not killed`).not.toBeNull();
+      expect(result.output, bad.name).toContain(
+        `Invalid project frontmatter in ${file}`
+      );
+    } finally {
+      rmSync(copy, { recursive: true, force: true });
     }
   }
 });
