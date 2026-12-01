@@ -417,3 +417,298 @@ export function compareControl(
   }
   return out;
 }
+
+// --- frame rows (PRV-34) ----------------------------------------------------
+
+type Box = [number, number, number, number];
+
+/**
+ * The frame rows in force for a section here: accepted, unexpired
+ * deviations of property `frame` that name the section, state, width and
+ * theme exactly. Their board value is a selector on the board, their built
+ * value one on the site, each scoped to the section.
+ */
+export const frameRowsFor = (
+  active: Deviation[],
+  section: string,
+  where: Where
+) =>
+  active.filter(
+    (d) => d.property === "frame" && matchesWhere(d, section, where)
+  );
+
+/** A frame row resolved on both sides: one element each. */
+export interface Frame {
+  id: string;
+  /** The board's element: its key in the reference, and that key's box. */
+  boardKey: string;
+  board: Box;
+  /** The reference's keys inside it. */
+  boardInner: string[];
+  /** The site's element, its key (null when it is none) and the keys inside it. */
+  siteKey: string | null;
+  site: Box;
+  siteInner: string[];
+}
+
+/**
+ * Where the committed board's markup, measured without the canvas runtime,
+ * differs from the reference's own measure of the row: the keys, in order,
+ * with their labels, and the copy. Null when they agree, so the static
+ * measure names the reference's elements.
+ */
+export function stillDiffers(
+  ref: RowMeasure,
+  still: RowMeasure
+): string | null {
+  const n = Math.max(ref.keys.length, still.keys.length);
+  for (let i = 0; i < n; i++) {
+    const a = ref.keys[i];
+    const b = still.keys[i];
+    if (a?.key !== b?.key || a?.label !== b?.label)
+      return `key ${i}: ${a ? `${a.key} ${JSON.stringify(a.label)}` : "none"} in spec.json, ${b ? `${b.key} ${JSON.stringify(b.label)}` : "none"} in the markup`;
+  }
+  if (ref.copy !== still.copy) return "the copy differs from spec.json's";
+  return null;
+}
+
+const elements = (n: number) =>
+  n === 0 ? "no element" : n === 1 ? "1 element" : `${n} elements`;
+
+/**
+ * The frame rows of a section here, resolved: each selector must match
+ * exactly one element on its side, the board's must be a key element of the
+ * reference, and the board's markup must be the one the reference measured
+ * (`still`, the committed board measured without the runtime). Every
+ * failure names the frame row. A section any frame row of which fails is
+ * compared as if no frame row applied.
+ */
+export function resolveFrames(
+  section: string,
+  where: Where,
+  rows: Deviation[],
+  ref: RowMeasure,
+  still: RowMeasure | null,
+  site: RowMeasure
+): { frames: Frame[]; failures: Failure[] } {
+  const failures: Failure[] = [];
+  const frames: Frame[] = [];
+  const push = (d: Deviation, side: string, expected: string, actual: string) =>
+    failures.push({
+      section,
+      ...where,
+      property: `frame ${d.id} ${side}`,
+      expected,
+      actual,
+    });
+  const differs = still
+    ? stillDiffers(ref, still)
+    : "the board does not draw the section";
+  for (const d of rows) {
+    const b = still?.frames?.[d.id];
+    const s = site.frames?.[d.id];
+    const bCount = b?.count ?? 0;
+    const sCount = s?.count ?? 0;
+    let ok = true;
+    if (differs) {
+      push(d, "board", "the committed markup spec.json measured", differs);
+      ok = false;
+    }
+    if (bCount !== 1) {
+      push(d, "board", `one element matching ${d.board}`, elements(bCount));
+      ok = false;
+    }
+    if (sCount !== 1) {
+      push(d, "built", `one element matching ${d.built}`, elements(sCount));
+      ok = false;
+    }
+    if (!ok) continue;
+    const boardKey = b!.key ? ref.keys.find((k) => k.key === b!.key) : null;
+    if (!boardKey) {
+      push(
+        d,
+        "board",
+        "a key element, which the reference measures",
+        `${d.board} matches no key element`
+      );
+      continue;
+    }
+    frames.push({
+      id: d.id,
+      boardKey: boardKey.key,
+      board: boardKey.box,
+      boardInner: b!.inner ?? [],
+      siteKey: s!.key ?? null,
+      site: s!.box!,
+      siteInner: s!.inner ?? [],
+    });
+  }
+  return failures.length ? { frames: [], failures } : { frames, failures };
+}
+
+/**
+ * The renaming of a row's keys once its frames are taken out: each frame's
+ * own key becomes `frame <id>`, the keys inside it go (null), and every
+ * other numbered key is renumbered within its category, in order.
+ */
+export function frameRenames(
+  keys: string[],
+  frames: { id: string; key: string | null; inner: string[] }[]
+): Map<string, string | null> {
+  const out = new Map<string, string | null>();
+  for (const f of frames) {
+    if (f.key) out.set(f.key, `frame ${f.id}`);
+    for (const k of f.inner) out.set(k, null);
+  }
+  const count: Record<string, number> = {};
+  for (const k of keys) {
+    if (out.has(k)) continue;
+    const m = /^([^:\s]+):\d+$/.exec(k);
+    if (!m) continue;
+    const i = (count[m[1]] = (count[m[1]] ?? -1) + 1);
+    out.set(k, `${m[1]}:${i}`);
+  }
+  return out;
+}
+
+/** A frame's height difference and where its site element ends. */
+export interface Fold {
+  bottom: number;
+  delta: number;
+}
+
+/**
+ * An edge with the height of every frame it follows removed: the frame's
+ * height on the site less its height on the board, for each frame whose site
+ * element ends at or above the edge.
+ */
+export const foldEdge = (edge: number, folds: Fold[]) =>
+  round(
+    edge - folds.reduce((t, f) => (edge >= f.bottom - EPS ? t + f.delta : t), 0)
+  );
+
+/** A site box with each of its edges folded (foldEdge). */
+export function foldBox(box: Box, folds: Fold[]): Box {
+  const top = foldEdge(box[1], folds);
+  const bottom = foldEdge(box[1] + box[3], folds);
+  return [box[0], top, box[2], round(bottom - top)];
+}
+
+/** The folds of a row's frames, in the row's own coordinates. */
+export const rowFolds = (frames: Frame[]): Fold[] =>
+  frames.map((f) => ({
+    bottom: f.site[1] + f.site[3],
+    delta: f.site[3] - f.board[3],
+  }));
+
+/**
+ * A row measure with its frames taken out: the frames' keys and the keys
+ * inside them go, the rest are renamed (frameRenames), and the copy is the
+ * one measured without the frames. On the site side (`folds`), every key's
+ * edges and the row's height have the frames' height differences removed,
+ * and a frame key's aspect ratio is read from its folded box.
+ */
+export function withoutFrames(
+  m: RowMeasure,
+  renames: Map<string, string | null>,
+  copy: string,
+  folds: Fold[] = []
+): RowMeasure {
+  const keys: KeyMeasure[] = [];
+  for (const k of m.keys) {
+    const name = renames.has(k.key) ? renames.get(k.key) : k.key;
+    if (!name || name.startsWith("frame ")) continue;
+    const box = folds.length ? foldBox(k.box, folds) : k.box;
+    const ratio =
+      k.ratio !== undefined && box[3] !== k.box[3] && box[3] > 0
+        ? Math.round((box[2] / box[3]) * 10000) / 10000
+        : k.ratio;
+    keys.push({
+      ...k,
+      key: name,
+      box,
+      ...(ratio !== undefined ? { ratio } : {}),
+    });
+  }
+  const [x, y, w, h] = m.box;
+  const height = folds.length ? foldBox([x, 0, w, h], folds)[3] : h;
+  const out: RowMeasure = { ...m, box: [x, y, w, height], copy, keys };
+  delete out.frames;
+  delete out.frameCopy;
+  return out;
+}
+
+/** A row's motion with its frames taken out: renamed, and nothing inside a frame. */
+export const framedMotion = (
+  motion: Motion[],
+  renames: Map<string, string | null>
+): Motion[] =>
+  motion.flatMap((m) => {
+    if (m.frame) return [];
+    if (!renames.has(m.key)) return [m];
+    const key = renames.get(m.key);
+    return key ? [{ ...m, key }] : [];
+  });
+
+/**
+ * Each frame on its own: left edge, top edge and width, within a key's
+ * tolerance. Its top edge has the height of any frame above it removed; its
+ * height may differ.
+ */
+export function compareFrames(
+  section: string,
+  where: Where,
+  frames: Frame[]
+): Failure[] {
+  const out: Failure[] = [];
+  const folds = rowFolds(frames);
+  for (const f of frames) {
+    const site: Box = [
+      f.site[0],
+      foldEdge(f.site[1], folds),
+      f.site[2],
+      f.site[3],
+    ];
+    (["x", "y", "width"] as const).forEach((axis) => {
+      const i = axis === "x" ? 0 : axis === "y" ? 1 : 2;
+      if (!within(f.board[i], site[i], TOLERANCE.key))
+        out.push({
+          section,
+          ...where,
+          property: `frame ${f.id} ${axis}`,
+          expected: f.board[i],
+          actual: site[i],
+        });
+    });
+  }
+  return out;
+}
+
+/**
+ * The site capture with the frames' height differences removed from every
+ * row's top and bottom edge (foldEdge, page coordinates), for the gap lines
+ * between sections: a gap keeps an endpoint above a frame's end as it is.
+ */
+export function foldCapture(
+  capture: Capture,
+  framed: { row: string; frames: Frame[] }[]
+): Capture {
+  const folds: Fold[] = framed.flatMap(({ row, frames }) => {
+    const at = capture.rows[row];
+    if (!at) return [];
+    return rowFolds(frames).map((f) => ({
+      ...f,
+      bottom: at.box[1] + f.bottom,
+    }));
+  });
+  if (!folds.length) return capture;
+  return {
+    ...capture,
+    rows: Object.fromEntries(
+      Object.entries(capture.rows).map(([id, r]) => [
+        id,
+        r ? { ...r, box: foldBox(r.box, folds) } : r,
+      ])
+    ),
+  };
+}

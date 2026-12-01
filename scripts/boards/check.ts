@@ -7,7 +7,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Browser, Page } from "@playwright/test";
 import {
+  BOARD_ORIGIN,
   blankPng,
+  boardContext,
   captureState,
   fontsReport,
   load,
@@ -24,13 +26,22 @@ import {
 import {
   applyToReference,
   compareControl,
+  compareFrames,
   compareLayout,
   compareMotion,
   compareReducedMotion,
   compareRow,
+  foldCapture,
+  frameRenames,
+  frameRowsFor,
+  framedMotion,
+  resolveFrames,
+  rowFolds,
   rowMotion,
   suppress,
+  withoutFrames,
   type Failure,
+  type Frame,
   type Where,
 } from "./compare";
 import {
@@ -602,6 +613,60 @@ async function coveredFontFailures(
   return aliasFailures(faces, served, covered, runs, painted, probed, where);
 }
 
+/** A frame row's selector on one side, as a row query carries it. */
+export type FrameQuery = { id: string; selector: string };
+
+/**
+ * The committed board's own markup for one row, measured without the canvas
+ * runtime (PRV-34): the reference records only key elements, so a frame
+ * row's board selector is matched here, and the keys it holds named as the
+ * reference names them. resolveFrames accepts the result only where its keys
+ * and copy are the reference's.
+ */
+export async function stillRow(
+  browser: Browser,
+  boards: BoardsDir,
+  board: string,
+  width: Width,
+  row: Row,
+  frames: FrameQuery[]
+): Promise<RowMeasure | null> {
+  const ctx = await boardContext(
+    browser,
+    boards.sections,
+    boards.dir,
+    boards.manifest,
+    Buffer.alloc(0),
+    { width, reducedMotion: false }
+  );
+  try {
+    const page = await ctx.newPage();
+    await load(page, `${BOARD_ORIGIN}/${board}`, boards.sections.clock);
+    const query = {
+      ...rowQueries([row], boards.sections.rows, "board")[0],
+      frames,
+    };
+    const measured = (await page.evaluate(
+      async (spec) => {
+        const f = (
+          window as unknown as {
+            __fidelity: {
+              settle(): Promise<void>;
+              measure(s: unknown): Capture;
+            };
+          }
+        ).__fidelity;
+        await f.settle();
+        return f.measure(spec);
+      },
+      { rows: [query], keys: boards.sections.keys }
+    )) as Capture;
+    return measured.rows[row.id] ?? null;
+  } finally {
+    await ctx.close();
+  }
+}
+
 async function siteCapture(
   opts: CheckOptions,
   boards: BoardsDir,
@@ -610,6 +675,7 @@ async function siteCapture(
   state: string,
   rm: boolean,
   tokenNames: string[],
+  framing: Map<string, Deviation[]>,
   keep: (
     page: Page,
     capture: Capture,
@@ -630,7 +696,16 @@ async function siteCapture(
     const capture = await captureState(
       page,
       boards.sections,
-      rowQueries(queryRows, boards.sections.rows, "site"),
+      rowQueries(queryRows, boards.sections.rows, "site").map((q) =>
+        framing.has(q.id)
+          ? {
+              ...q,
+              frames: framing
+                .get(q.id)!
+                .map((d) => ({ id: d.id, selector: d.built })),
+            }
+          : q
+      ),
       { state, theme: g.theme, toggle: g.theme === "dark" },
       "site",
       { tokenNames, allMotion: rm }
@@ -668,6 +743,8 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
   const pinned = pinnedFaces(boards);
   /** Font failures already reported, once each per page and width. */
   const fontsSeen = new Set<string>();
+  /** The committed boards' markup, measured once per row and frame rows. */
+  const stills = new Map<string, Promise<RowMeasure | null>>();
 
   for (const g of groups(boards, built, only, result.undrawn)) {
     const ref0 = spec.boards[g.board];
@@ -709,6 +786,14 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           continue;
         }
         const failures: Failure[] = [];
+        // The frame rows in force here (PRV-34), by row: each compares one
+        // element on each side as a frame and leaves out what is inside it.
+        const framing = new Map<string, Deviation[]>();
+        if (!def?.inFlight)
+          for (const r of g.rows) {
+            const f = frameRowsFor(active, r.id, where);
+            if (f.length) framing.set(r.id, f);
+          }
         const capture = await siteCapture(
           opts,
           boards,
@@ -717,6 +802,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           state,
           rm,
           Object.keys(ref.tokens),
+          framing,
           async (page, cap, fonts) => {
             // In every state, motion on and reduced: a font a step or the
             // reduced-motion styles swap in is still the site's font. Each
@@ -794,11 +880,72 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           siteBy[state] = capture;
           refBy[state] = ref;
         }
+        // Each frame row resolved on both sides; a row whose frame rows all
+        // resolve is compared without them (frames below).
+        const framed = new Map<
+          string,
+          {
+            frames: Frame[];
+            board: RowMeasure;
+            site: RowMeasure;
+            boardNames: Map<string, string | null>;
+            siteNames: Map<string, string | null>;
+          }
+        >();
+        for (const [id, rows] of framing) {
+          const b = ref.rows[id];
+          const s = capture.rows[id];
+          if (!b || !s) continue;
+          const row = g.rows.find((r) => r.id === id)!;
+          const queries = rows.map((d) => ({ id: d.id, selector: d.board }));
+          const at = `${g.board}|${g.width}|${id}|${JSON.stringify(queries)}`;
+          if (!stills.has(at))
+            stills.set(
+              at,
+              stillRow(opts.browser, boards, g.board, g.width, row, queries)
+            );
+          const still = await stills.get(at)!;
+          const resolved = resolveFrames(id, where, rows, b, still, s);
+          failures.push(...resolved.failures);
+          const { frames } = resolved;
+          if (!frames.length) continue;
+          const boardNames = frameRenames(
+            b.keys.map((k) => k.key),
+            frames.map((f) => ({
+              id: f.id,
+              key: f.boardKey,
+              inner: f.boardInner,
+            }))
+          );
+          const siteNames = frameRenames(
+            s.keys.map((k) => k.key),
+            frames.map((f) => ({
+              id: f.id,
+              key: f.siteKey,
+              inner: f.siteInner,
+            }))
+          );
+          framed.set(id, {
+            frames,
+            board: withoutFrames(b, boardNames, still!.frameCopy ?? b.copy),
+            site: withoutFrames(
+              s,
+              siteNames,
+              s.frameCopy ?? s.copy,
+              rowFolds(frames)
+            ),
+            boardNames,
+            siteNames,
+          });
+        }
         for (const row of rowsHere) {
           result.checked.push(`${row.id} ${label} ${g.width} ${g.theme}`);
           if (!def?.inFlight) {
             const b = ref.rows[row.id];
-            const board = b ? applyToReference(b, row.id, where, active) : null;
+            const f = framed.get(row.id);
+            const board = b
+              ? applyToReference(f?.board ?? b, row.id, where, active)
+              : null;
             failures.push(
               ...compareRow(
                 row.id,
@@ -806,11 +953,12 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
                 board,
                 asBoardFamily(
                   board,
-                  capture.rows[row.id] ?? null,
+                  f?.site ?? capture.rows[row.id] ?? null,
                   rowAliases(active, row.id, where, b, pinned)
                 )
               )
             );
+            if (f) failures.push(...compareFrames(row.id, where, f.frames));
           }
         }
         if (rm) {
@@ -826,15 +974,19 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
         } else {
           // Every built row's motion in this state, whether or not the state
           // is one of its own (the opener's word follows the tabs).
-          for (const row of g.rows)
+          for (const row of g.rows) {
+            const f = framed.get(row.id);
+            const board = rowMotion(ref.motion, row);
+            const site = rowMotion(capture.motion, row);
             failures.push(
               ...compareMotion(
                 row.id,
                 where,
-                rowMotion(ref.motion, row),
-                rowMotion(capture.motion, row)
+                f ? framedMotion(board, f.boardNames) : board,
+                f ? framedMotion(site, f.siteNames) : site
               )
             );
+          }
         }
         if (!def?.inFlight && rowsHere.length) {
           if (state === "default") {
@@ -858,10 +1010,14 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
                 });
           }
           const builtIds = new Set(rowsHere.map((r) => r.id));
+          // The gap lines with every frame's height difference removed from
+          // the edges that follow it.
+          const folded = foldCapture(
+            capture,
+            [...framed].map(([row, f]) => ({ row, frames: f.frames }))
+          );
           for (const list of siblingLists(ref, allOnBoard))
-            failures.push(
-              ...compareLayout(where, list, builtIds, ref, capture)
-            );
+            failures.push(...compareLayout(where, list, builtIds, ref, folded));
         }
         result.failures.push(...suppress(failures, active));
       }

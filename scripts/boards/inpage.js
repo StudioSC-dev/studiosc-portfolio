@@ -578,6 +578,62 @@
     return text.replace(/\s+/g, " ").trim();
   };
 
+  /**
+   * The elements a frame row's selector matches in a row: the row's own
+   * elements and their descendants, child rows left out. Every match counts,
+   * shown or not, so a selector that picks two is caught.
+   */
+  const frameMatches = (els, excluded, selector) => {
+    const found = [];
+    for (const root of els) {
+      const list = root.matches(selector) ? [root] : [];
+      list.push(...root.querySelectorAll(selector));
+      for (const el of list) {
+        if (found.includes(el)) continue;
+        if (excluded.some((x) => x === el || x.contains(el))) continue;
+        found.push(el);
+      }
+    }
+    return found;
+  };
+
+  /**
+   * A row's frame rows (PRV-34): for each, how many elements its selector
+   * matches and, when it is exactly one, that element's box (relative to the
+   * row, as keys are), the key it is (null when it is none) and the keys
+   * inside it. `frameCopy` is the row's copy without every frame that
+   * matched once.
+   */
+  const framesOf = (row, els, excluded, keys, origin) => {
+    const frames = {};
+    const held = [];
+    for (const f of row.frames) {
+      const found = frameMatches(els, excluded, f.selector);
+      if (found.length !== 1) {
+        frames[f.id] = { count: found.length };
+        continue;
+      }
+      const el = found[0];
+      const r = el.getBoundingClientRect();
+      const hit = keys.find((k) => k.el === el);
+      frames[f.id] = {
+        count: 1,
+        box: [
+          round(r.left + scrollX - origin.x),
+          round(r.top + scrollY - origin.y),
+          round(r.width),
+          round(r.height),
+        ],
+        key: hit ? hit.key : null,
+        inner: keys
+          .filter((k) => k.el !== el && el.contains(k.el))
+          .map((k) => k.key),
+      };
+      held.push(el);
+    }
+    return { frames, frameCopy: copyOf(els, [...excluded, ...held]) };
+  };
+
   /** The listed colour tokens an element defines (or inherits). */
   const tokensAt = (el, names) => {
     const cs = getComputedStyle(el);
@@ -786,6 +842,18 @@
         } else if (rec.pseudo) {
           key = "page";
         }
+        // Inside a frame row's element (PRV-34): its descendants' motion is
+        // left out of the comparison, so the frame row is named on it.
+        let frame = null;
+        for (const f of (best && best.row.frames) || []) {
+          const found = frameMatches(best.els, best.excluded, f.selector);
+          if (
+            found.length === 1 &&
+            found[0] !== target &&
+            found[0].contains(target)
+          )
+            frame = f.id;
+        }
         const now = asPlayed(rec);
         return {
           row: best ? best.row.id : spec.owner || null,
@@ -793,6 +861,7 @@
           name: rec.name,
           duration: now.duration,
           direction: now.direction,
+          ...(frame ? { frame } : {}),
         };
       });
       out.sort((a, b) =>
@@ -1013,15 +1082,19 @@
         const right = Math.max(...rects.map((r) => r.right)) + scrollX;
         const bottom = Math.max(...rects.map((r) => r.bottom)) + scrollY;
         const origin = { x, y };
+        const keys = keysOf(els, excluded, categories, row.named || []);
         out.rows[row.id] = {
           box: [round(x), round(y), round(right - x), round(bottom - y)],
           copy: copyOf(els, excluded),
-          keys: keysOf(els, excluded, categories, row.named || []).map((k) =>
-            keyData(k, origin)
-          ),
+          keys: keys.map((k) => keyData(k, origin)),
           order: 0,
           shows: showsOf(els, excluded),
         };
+        if (row.frames && row.frames.length)
+          Object.assign(
+            out.rows[row.id],
+            framesOf(row, els, excluded, keys, origin)
+          );
         all.push({ id: row.id, x, y });
       }
       // Rendered order: top to bottom, and left to right on one line (tops

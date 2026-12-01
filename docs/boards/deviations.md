@@ -30,6 +30,16 @@ the board's value, within the usual tolerance, is then required.
   its fallback face, a loaded face of the file for its weight and style, and every glyph painted by the file. The
   row changes no pin of a family the boards pin: a row whose built family is one of them is not applied.
   A `font` row suppresses no failure: a width or position the face changes still fails.
+- `frame` rows compare one element as a frame. The board value is a selector on the board and the built value a
+  selector on the site, each scoped to the row's section. For the states, widths and themes the row names, each must
+  match exactly one element; none or more than one is a failure naming the row. The board's element is found in the
+  committed board's markup, measured without the canvas runtime, which must give the reference's key elements and
+  copy, and it must be a key element the reference measures. The two elements are compared on their left edge, top
+  edge and width, within a key's tolerance, and must be present; their height may differ, and nothing inside them is
+  compared (copy, key elements, motion) on either side. Where the site's element is Δ taller than the board's,
+  measured in each state, width and theme, every edge that follows it in the page is compared with Δ removed, and
+  nothing else: the keys after it in its section, the section's height, and the gap lines of the sections after it,
+  each gap through its two endpoints. A `frame` row suppresses no failure of its own.
 - Any other property suppresses the failure that names exactly that property, board value and built value.
 
 The dark desktop home board is a still frame: the site plays the opening animation in dark as it does in light

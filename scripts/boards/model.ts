@@ -187,6 +187,19 @@ export interface RowShows {
   pressed: string[];
 }
 
+/**
+ * What a frame row's selector picks in a row (PRV-34): the number of
+ * elements it matches and, when that is one, the element's box (relative to
+ * the row, as a key's is), the key it is (null when it is none) and the keys
+ * inside it.
+ */
+export interface FrameMeasure {
+  count: number;
+  box?: [number, number, number, number];
+  key?: string | null;
+  inner?: string[];
+}
+
 export interface RowMeasure {
   box: [number, number, number, number];
   copy: string;
@@ -197,6 +210,12 @@ export interface RowMeasure {
   shot?: string;
   /** The sha256 of the shot file, so a replaced shot is caught. */
   shotSha?: string;
+  /**
+   * Check only, never in spec.json: the frame rows asked for, by id, and
+   * the row's copy without every frame that matched once.
+   */
+  frames?: Record<string, FrameMeasure>;
+  frameCopy?: string;
 }
 
 export interface Motion {
@@ -205,6 +224,11 @@ export interface Motion {
   name: string;
   duration: number;
   direction: string;
+  /**
+   * Check only, never in spec.json: the frame row whose element holds the
+   * animated element (PRV-34), which leaves the motion out.
+   */
+  frame?: string;
 }
 
 /** Everything one state of one page measures. */

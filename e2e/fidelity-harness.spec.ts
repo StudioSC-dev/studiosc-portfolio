@@ -28,10 +28,17 @@ import { checkSite, pairName, type Only } from "../scripts/boards/check";
 import {
   TOLERANCE,
   applyToReference,
+  compareFrames,
+  compareLayout,
   compareMotion,
   compareRow,
   describe as describeFailure,
+  foldCapture,
+  frameRenames,
+  resolveFrames,
+  rowFolds,
   rowMotion,
+  withoutFrames,
   type Failure,
 } from "../scripts/boards/compare";
 import {
@@ -1178,11 +1185,11 @@ test.describe("fidelity harness", () => {
 
     async function check(
       browser: Browser,
-      drift: string | null,
+      drift: string | Drift | null,
       only: Only,
       boards?: CheckOptionsBoards
     ) {
-      server.setDrift(drift ? DRIFTS[drift] : null);
+      server.setDrift(typeof drift === "string" ? DRIFTS[drift] : drift);
       try {
         return await checkSite({
           dir: CANVAS,
@@ -1900,6 +1907,123 @@ test.describe("fidelity harness", () => {
         }
       }
 
+      // PRV-34: with a signed frame row on the gallery's figure, the row
+      // still reports each selector that picks no element or two, on each
+      // side on its own (the other side and the site unchanged), and each
+      // change to the frame's left edge, top edge or width beyond a key's
+      // tolerance, and a copy or box change outside the frame.
+      const frameRow: Deviation = {
+        id: "F1",
+        section: ["fx/gallery"],
+        state: ["default"],
+        width: ["1440", "390"],
+        theme: ["light", "dark"],
+        property: "frame",
+        board: "figure",
+        built: "figure",
+        from: "harness",
+        accepted: "owner, 2026-12-01",
+        expires: null,
+      };
+      const framed = (d: Deviation) => ({ deviations: [d], merged: [] });
+      const figure = (c: Combo) => key(c, "fx/gallery", "frame:0").box;
+      const counted = (
+        side: "board" | "built",
+        selector: string,
+        actual: string
+      ): [string, Drift | null, Deviation, Expect] => [
+        `${side} selector ${selector}`,
+        null,
+        { ...frameRow, [side]: selector },
+        () => ({
+          section: "fx/gallery",
+          state: "default",
+          property: `frame F1 ${side}`,
+          expected: `one element matching ${selector}`,
+          actual,
+        }),
+      ];
+      const frameCases: [string, Drift | null, Deviation, Expect][] = [
+        counted("board", "figure.none", "no element"),
+        counted("board", "figure, h2", "2 elements"),
+        counted("built", "figure.none", "no element"),
+        counted("built", "figure, h2", "2 elements"),
+        [
+          "frame left edge",
+          { css: "#gallery figure { position: relative; left: 3px; }" },
+          frameRow,
+          (c) => ({
+            property: "frame F1 x",
+            expected: figure(c)[0],
+            actual: figure(c)[0] + 3,
+          }),
+        ],
+        [
+          "frame top edge",
+          { css: "#gallery figure { position: relative; top: 3px; }" },
+          frameRow,
+          (c) => ({
+            property: "frame F1 y",
+            expected: figure(c)[1],
+            actual: figure(c)[1] + 3,
+          }),
+        ],
+        [
+          "frame width",
+          {
+            css: "#gallery figure { width: 477px; max-width: calc(100% - 3px); }",
+          },
+          frameRow,
+          (c) => ({
+            property: "frame F1 width",
+            expected: figure(c)[2],
+            actual: figure(c)[2] - 3,
+          }),
+        ],
+        [
+          "copy outside the frame",
+          {
+            js: 'document.getElementById("gallery-title")?.replaceChildren("Pictures");',
+          },
+          frameRow,
+          () => ({
+            property: "copy",
+            expected: JSON.stringify("Photos 1 of 3"),
+            actual: JSON.stringify("Pictures 1 of 3"),
+          }),
+        ],
+        [
+          "box outside the frame",
+          { css: "#gallery h2 { position: relative; left: 3px; }" },
+          frameRow,
+          (c) => ({
+            property: "key heading:0 x",
+            expected: key(c, "fx/gallery", "heading:0").box[0],
+            actual: key(c, "fx/gallery", "heading:0").box[0] + 3,
+          }),
+        ],
+      ];
+      for (const [label, drift, row, want] of frameCases) {
+        const result = await check(
+          browser,
+          drift,
+          rowsIn(["fx/gallery"], ["default"]),
+          framed(row)
+        );
+        for (const c of COMBOS) {
+          const here = result.failures.filter(
+            (f) => f.width === c.width && f.theme === c.theme
+          );
+          const w = { ...(want(c) as Want), ...c };
+          expectFailure(here, w, `${label} at ${c.width} ${c.theme}`);
+          // A selector case changes nothing else: its failure is the only one.
+          if (/selector/.test(label))
+            expect(here.map(describeFailure), label).toEqual([
+              describeFailure(w as Failure),
+            ]);
+        }
+      }
+
       // PRV-29: a holly-style deck whose transition really changes direction
       // still regenerates to a different spec.json. Each photo slides in on
       // a CSS transition from its resting offset; the second click of the
@@ -2145,6 +2269,405 @@ test.describe("fidelity harness", () => {
         { selector: ':is(header) :is(a[href^="/cv/"])', mode: "remove" },
       ]);
       expect(fx.merged).toEqual([]);
+    });
+
+    test("a frame row compares a differing element as one frame", async ({
+      browser,
+    }) => {
+      chromiumOnly();
+      test.setTimeout(30 * 60_000);
+      const head =
+        "| id | section | state | width | theme | property | board | built | from | accepted | expires |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
+      const register = (rows: Deviation[]) =>
+        parseDeviations(
+          head +
+            rows
+              .map(
+                (d) =>
+                  `| ${d.id} | ${d.section.join(", ")} | ${d.state.join(", ")} | ${d.width.join(", ")} | ${d.theme.join(", ")} | \`${d.property}\` | \`${d.board}\` | \`${d.built}\` | ${d.from} | ${d.accepted} | ${d.expires ?? "-"} |`
+              )
+              .join("\n")
+        );
+      // The gallery's figure as a frame row, at both widths and themes.
+      const F1: Deviation = {
+        id: "F1",
+        section: ["fx/gallery"],
+        state: ["default"],
+        width: ["1440", "390"],
+        theme: ["light", "dark"],
+        property: "frame",
+        board: "figure",
+        built: "figure",
+        from: "harness",
+        accepted: "owner, 2026-12-01",
+        expires: null,
+      };
+      expect(register([F1])).toEqual([F1]);
+      const COMBOS = (["1440", "390"] as const).flatMap((width) =>
+        (["light", "dark"] as const).map((theme) => ({ width, theme }))
+      );
+      const only: Only = {
+        rows: ["fx/gallery", "fx/list", "fx/holly"],
+        states: ["default"],
+        rm: false,
+      };
+      const run = (
+        drift: Drift | null,
+        deviations: Deviation[],
+        merged: string[] = [],
+        o: Only = only
+      ) => check(browser, drift, o, { deviations, merged });
+      const lines = (failures: Failure[]) => failures.map(describeFailure);
+
+      // The site's frame grows by exactly GROW px, and everything inside it
+      // differs: the picture's place, the caption's words, colour and
+      // motion, and the picture's fade, which the board plays.
+      const GROW = 40;
+      const grown: Drift = {
+        css: [
+          `#gallery figure { padding-bottom: ${GROW}px; }`,
+          "#gallery figure .frame { position: relative; left: 12px; }",
+          "#gallery figcaption { color: #123456; animation: fade-in 420ms ease-out both; }",
+          "#gallery .frame img.on { animation: none; }",
+        ].join("\n"),
+        js: 'document.querySelector("#gallery figcaption")?.replaceChildren("Three pictures, drawn otherwise.");',
+      };
+      const gallery = (c: (typeof COMBOS)[number]) =>
+        refRow(c.width, c.theme, "default", "fx/gallery");
+      const baseline = await run(grown, []);
+      for (const c of COMBOS) {
+        const here = baseline.failures.filter(
+          (f) => f.width === c.width && f.theme === c.theme
+        );
+        const label = `no frame row at ${c.width} ${c.theme}`;
+        for (const want of [
+          {
+            property: "box height",
+            expected: gallery(c).box[3],
+            actual: gallery(c).box[3] + GROW,
+          },
+          { property: "copy" },
+          { property: /^key image:0 x$/ },
+          { property: /^key text:0 color$/ },
+          { property: /^key control:0 y$/ },
+          { property: "motion image:0 photo-fade" },
+          { property: /^motion text:0 / },
+        ] as Want[])
+          expectFailure(here, { section: "fx/gallery", ...want, ...c }, label);
+      }
+      // With the frame row, the figure is compared as one frame: nothing
+      // inside it, the keys after it, the section's height and the gap after
+      // the next section all pass once the 40px is removed.
+      const signed = await run(grown, register([F1]));
+      expect(lines(signed.failures)).toEqual([]);
+      for (const c of COMBOS)
+        for (const row of only.rows!)
+          expect(signed.checked).toContain(
+            `${row} default ${c.width} ${c.theme}`
+          );
+      // Planted: an independent extra 8px after the frame is still reported,
+      // in the section's height and on each key after the frame.
+      const planted = await run(
+        {
+          ...grown,
+          css: `${grown.css}\n#gallery .pager { margin-top: 24px; }`,
+        },
+        register([F1])
+      );
+      for (const c of COMBOS) {
+        const here = planted.failures.filter(
+          (f) => f.width === c.width && f.theme === c.theme
+        );
+        const label = `8px beyond the frame at ${c.width} ${c.theme}`;
+        expectFailure(
+          here,
+          {
+            section: "fx/gallery",
+            property: "box height",
+            expected: gallery(c).box[3],
+            actual: gallery(c).box[3] + 8,
+            ...c,
+          },
+          label
+        );
+        const pager = gallery(c).keys.find((k) => k.key === "control:0")!;
+        expectFailure(
+          here,
+          {
+            section: "fx/gallery",
+            property: "key control:0 y",
+            expected: pager.box[1],
+            actual: pager.box[1] + 8,
+            ...c,
+          },
+          label
+        );
+      }
+
+      // Two downstream gaps on a page laid out like the work post at 1440:
+      // the article holds the frame, the rail beside it starts above the
+      // frame's end, and two sections follow. The rail's gap after the
+      // article has one endpoint after the frame (the article's end), and so
+      // has the next section's gap after the rail (its start); the last gap
+      // has both. Δ = 451 (464px on the board, 915px built).
+      const where = { state: "default", width: "1440", theme: "light" };
+      const shows = { photos: [], slides: [], scroll: [], pressed: [] };
+      const k = (key: string, box: Box4, ratio?: boolean): KeyMeasure => ({
+        key,
+        label: key,
+        box,
+        color: "rgba(0, 0, 0, 1)",
+        background: "rgba(0, 0, 0, 0)",
+        border: "none",
+        radius: "0px",
+        ...(ratio
+          ? { ratio: Math.round((box[2] / box[3]) * 10000) / 10000 }
+          : {}),
+      });
+      const m = (
+        box: Box4,
+        keys: KeyMeasure[],
+        copy: string,
+        order: number
+      ): RowMeasure => ({ box, copy, keys, order, shows });
+      const D: Deviation = {
+        ...F1,
+        id: "D",
+        section: ["article"],
+        width: ["1440"],
+        theme: ["light"],
+      };
+      const boardArticle = m(
+        [120, 478, 736, 2514],
+        [
+          k("frame:0", [0, 0, 736, 2514], true),
+          k("frame:1", [0, 628, 736, 464], true),
+          k("text:0", [0, 20, 736, 150]),
+          k("text:1", [25, 701, 640, 26]),
+          k("text:2", [0, 1172, 736, 180]),
+        ],
+        "Before. A static flowchart. After.",
+        1
+      );
+      const still: RowMeasure = {
+        ...boardArticle,
+        frames: {
+          D: {
+            count: 1,
+            box: [0, 628, 736, 464],
+            key: "frame:1",
+            inner: ["text:1"],
+          },
+        },
+        frameCopy: "Before. After.",
+      };
+      // The site's article: the frame is 915px tall, two keys inside it
+      // differ from the board's one, and the key after it is 451px lower.
+      const site = (extra = 0): Capture => ({
+        tokens: {},
+        motion: [],
+        rows: {
+          article: {
+            ...m(
+              [120, 478, 736, 2965],
+              [
+                k("frame:0", [0, 0, 736, 2965], true),
+                k("frame:1", [0, 628, 736, 915], true),
+                k("text:0", [0, 20, 736, 150]),
+                k("text:1", [139, 981, 28, 30]),
+                k("text:2", [300, 1300, 40, 30]),
+                k("text:3", [0, 1623 + extra, 736, 180]),
+              ],
+              "Before. Yes No A generated diagram. After.",
+              1
+            ),
+            frames: {
+              D: {
+                count: 1,
+                box: [0, 628, 736, 915],
+                key: "frame:1",
+                inner: ["text:1", "text:2"],
+              },
+            },
+            frameCopy: "Before. After.",
+          },
+          rail: m([936, 502, 384, 252], [], "Rail", 2),
+          more: m([80, 3443 + extra, 1280, 266], [], "More", 3),
+          foot: m([0, 3749 + extra, 1440, 80], [], "Foot", 4),
+        },
+      });
+      const board: Capture = {
+        tokens: {},
+        motion: [],
+        rows: {
+          article: boardArticle,
+          rail: m([936, 502, 384, 252], [], "Rail", 2),
+          more: m([80, 2992, 1280, 266], [], "More", 3),
+          foot: m([0, 3298, 1440, 80], [], "Foot", 4),
+        },
+      };
+      const order = ["article", "rail", "more", "foot"];
+      const built = new Set(order);
+      const compared = (capture: Capture) => {
+        const s = capture.rows.article!;
+        const { frames, failures } = resolveFrames(
+          "article",
+          where,
+          [D],
+          boardArticle,
+          still,
+          s
+        );
+        expect(failures).toEqual([]);
+        const boardNames = frameRenames(
+          boardArticle.keys.map((x) => x.key),
+          frames.map((f) => ({
+            id: f.id,
+            key: f.boardKey,
+            inner: f.boardInner,
+          }))
+        );
+        const siteNames = frameRenames(
+          s.keys.map((x) => x.key),
+          frames.map((f) => ({ id: f.id, key: f.siteKey, inner: f.siteInner }))
+        );
+        return {
+          frames,
+          row: compareRow(
+            "article",
+            where,
+            withoutFrames(boardArticle, boardNames, still.frameCopy!),
+            withoutFrames(s, siteNames, s.frameCopy!, rowFolds(frames))
+          ),
+          frame: compareFrames("article", where, frames),
+          layout: compareLayout(
+            where,
+            order,
+            built,
+            board,
+            foldCapture(capture, [{ row: "article", frames }])
+          ),
+        };
+      };
+      const exact = compared(site());
+      expect(exact.frames.map((f) => f.site[3] - f.board[3])).toEqual([451]);
+      expect(lines([...exact.row, ...exact.frame, ...exact.layout])).toEqual(
+        []
+      );
+      // Without the fold, the two single-endpoint gaps are off by Δ and the
+      // gap with both endpoints after the frame is not.
+      expect(lines(compareLayout(where, order, built, board, site()))).toEqual(
+        lines([
+          {
+            section: "rail",
+            ...where,
+            property: "gap after article",
+            expected: -2490,
+            actual: -2941,
+          },
+          {
+            section: "more",
+            ...where,
+            property: "gap after rail",
+            expected: 2238,
+            actual: 2689,
+          },
+        ])
+      );
+      // Planted: 8px more after the frame, beyond Δ, is reported on the key
+      // that follows the frame and in the gap that has one endpoint moved.
+      const shifted = compared(site(8));
+      expect(
+        lines([...shifted.row, ...shifted.frame, ...shifted.layout])
+      ).toEqual(
+        lines([
+          {
+            section: "article",
+            ...where,
+            property: "key text:1 y",
+            expected: 1172,
+            actual: 1180,
+          },
+          {
+            section: "article",
+            ...where,
+            property: "gap text:0 to text:1",
+            expected: 1002,
+            actual: 1010,
+          },
+          {
+            section: "more",
+            ...where,
+            property: "gap after rail",
+            expected: 2238,
+            actual: 2246,
+          },
+        ])
+      );
+
+      // Signing and expiry, at one width and theme: each field changed on its
+      // own leaves exactly the failures the run has without the row.
+      const one: Only = { ...only, widths: ["1440"], themes: ["light"] };
+      const without = lines((await run(grown, [], [], one)).failures);
+      expect(without.length).toBeGreaterThan(0);
+      expect(
+        lines((await run(grown, register([F1]), [], one)).failures)
+      ).toEqual([]);
+      const changed: [string, Partial<Deviation>, string[]?][] = [
+        ["no acceptance", { accepted: "" }],
+        ["acceptance without a date", { accepted: "owner" }],
+        ["an impossible date", { accepted: "owner, 2026-13-01" }],
+        ["acceptance by someone else", { accepted: "Owner, 2026-12-01" }],
+        ["another section", { section: ["fx/contact"] }],
+        ["another state", { state: ["default-rm"] }],
+        ["another width", { width: ["390"] }],
+        ["another theme", { theme: ["dark"] }],
+        ["an expired row", { expires: "PRV-50" }, ["PRV-50"]],
+      ];
+      for (const [label, change, merged] of changed) {
+        const rows = register([{ ...F1, ...change }]);
+        expect(
+          lines((await run(grown, rows, merged ?? [], one)).failures),
+          label
+        ).toEqual(without);
+      }
+      // Moved to a section the run checks that has no figure, the row no
+      // longer applies to the gallery and reports its own selectors there
+      // (sorted: a section's frame failures come before its row's).
+      expect(
+        lines(
+          (
+            await run(
+              grown,
+              register([{ ...F1, section: ["fx/list"] }]),
+              [],
+              one
+            )
+          ).failures
+        ).sort()
+      ).toEqual(
+        [
+          ...without,
+          ...lines(
+            (["board", "built"] as const).map((side) => ({
+              section: "fx/list",
+              state: "default",
+              width: "1440",
+              theme: "light",
+              property: `frame F1 ${side}`,
+              expected: "one element matching figure",
+              actual: "no element",
+            }))
+          ),
+        ].sort()
+      );
+      // Before its ticket merges, the expiring row applies.
+      expect(
+        lines(
+          (await run(grown, register([{ ...F1, expires: "PRV-50" }]), [], one))
+            .failures
+        )
+      ).toEqual([]);
     });
 
     test("sections mapped, dark from the boards", () => {
@@ -5922,6 +6445,7 @@ const NO_VIEW_TRANSITION =
   'Object.defineProperty(document, "startViewTransition", { value: undefined });';
 
 type Want = Partial<Omit<Failure, "property">> & { property: string | RegExp };
+type Box4 = [number, number, number, number];
 type CheckOptionsBoards = Parameters<typeof checkSite>[0]["boards"];
 
 /** PRV-31's ticket. */
