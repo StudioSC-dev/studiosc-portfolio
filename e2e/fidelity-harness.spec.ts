@@ -5039,6 +5039,20 @@ test.describe("fidelity harness", () => {
         `${RANGE_LIGHT} tab-finance +PRV-6 [D11+D13+D7] home/range: its controls disagree`
       )
     );
+    // And on the dark board, where every merge still changes the shot:
+    // dark/tab-finance+pre-D14 given the home/range shot of
+    // dark/tab-finance+pre-D11+D13, a variant with other deviations naming
+    // home/range in force.
+    const wrongDark = structuredClone(boards);
+    const dark = wrongDark.spec.boards[RANGE_DARK].captures;
+    const earlyDark = dark["dark/tab-finance+pre-D11+D13"].rows["home/range"]!;
+    Object.assign(dark["dark/tab-finance+pre-D14"].rows["home/range"]!, {
+      shot: earlyDark.shot,
+      shotSha: earlyDark.shotSha,
+    });
+    expect(expiryVariantChecks(wrongDark).problems).toContainEqual(
+      `${RANGE_DARK} dark tab-finance home/range: one shot for [D13] (dark/tab-finance+pre-D11+D13) and [D14] (dark/tab-finance+pre-D14)`
+    );
     // Every expiring deviation, lifted, draws more somewhere.
     const expiring = deviations
       .filter(
@@ -6833,7 +6847,24 @@ function expiryVariantChecks(boards: BoardsDir) {
    * and target row: whether each merge that lifts them changes that row's
    * shot.
    */
-  const controls = new Map<string, { from: string; changes: boolean }[]>();
+  const controls = new Map<
+    string,
+    {
+      /** The board, state and target row whose shots the merge judges. */
+      scope: string;
+      lifted: string[];
+      merges: { from: string; changes: boolean }[];
+    }
+  >();
+  /**
+   * Per board, theme, state with its motion setting and row: each variant
+   * read, the deviations in force there that name the row itself, and the
+   * row's shot.
+   */
+  const shots = new Map<
+    string,
+    { scope: string; key: string; own: string[]; shot: string }[]
+  >();
   let pairs = 0;
   // Every variant the check reads, per board, theme, state and motion
   // setting: its pending later rows and the expiring copy rows in force.
@@ -6876,6 +6907,24 @@ function expiryVariantChecks(boards: BoardsDir) {
           const variants = mergeStages(deviations, boards.merged).map(
             (stage) => ({ stage, ...variantAt(stage.merged) })
           );
+          for (const v of new Map(variants.map((x) => [x.key, x])).values())
+            for (const row of bt.rows) {
+              const shot =
+                spec.boards[board]?.captures[v.key]?.rows[row.id]?.shotSha;
+              if (!shot) continue;
+              const at = `${board} ${bt.theme} ${where.state} ${row.id}`;
+              shots.set(at, [
+                ...(shots.get(at) ?? []),
+                {
+                  scope: `${board} ${where.state} ${row.id}`,
+                  key: v.key,
+                  own: [...v.pending, ...v.copies]
+                    .filter((id) => byId(id).section.includes(row.id))
+                    .sort(),
+                  shot,
+                },
+              ]);
+            }
           // Merging one more ticket: the key drops exactly the later rows
           // that expire with it, the palette stays, and a copy row that
           // expires with it is left out before and drawn after.
@@ -6914,14 +6963,18 @@ function expiryVariantChecks(boards: BoardsDir) {
                 )
               )) {
                 const g = `${board} ${where.state} +${t} [${[...lifted, ...copies].join("+")}] ${r}`;
-                const merges = controls.get(g) ?? [];
-                merges.push({
+                const c = controls.get(g) ?? {
+                  scope: `${board} ${where.state} ${r}`,
+                  lifted: [...lifted, ...copies],
+                  merges: [],
+                };
+                c.merges.push({
                   from: `${a.key} -> ${b.key}`,
                   changes:
                     (ca.rows[r]?.shotSha ?? null) !==
                     (cb.rows[r]?.shotSha ?? null),
                 });
-                controls.set(g, merges);
+                controls.set(g, c);
               }
               for (const id of lifted)
                 if (
@@ -6983,13 +7036,38 @@ function expiryVariantChecks(boards: BoardsDir) {
     }
   // A merge with no control, or one its controls contradict: a reference
   // from the wrong stage, or a target drawn at one stage and not another.
-  for (const [g, merges] of controls) {
+  // Deviations whose merge leaves a row's shot as it was at every control
+  // are inert there.
+  const inert = new Map<string, Set<string>>();
+  for (const [g, { scope, lifted, merges }] of controls) {
     if (new Set(merges.map((m) => m.from)).size < 2)
       problems.push(`${g}: no control merge`);
+    else if (merges.every((m) => !m.changes))
+      inert.set(scope, new Set([...(inert.get(scope) ?? []), ...lifted]));
     if (new Set(merges.map((m) => m.changes)).size > 1)
       problems.push(
         `${g}: its controls disagree (${[...new Set(merges.map((m) => `${m.from}: ${m.changes ? "changes" : "same"}`))].join("; ")})`
       );
+  }
+  // Each variant's own deviations decide the row's shot: two variants that
+  // draw a row with one shot have the same deviations naming that row in
+  // force, but for inert ones. A shot from another stage shares the shot
+  // of a variant with other deviations in force.
+  for (const [at, seen] of shots) {
+    const skip = inert.get(seen[0].scope) ?? new Set<string>();
+    const bySha = new Map<string, Map<string, string>>();
+    for (const v of seen) {
+      const own = v.own.filter((d) => !skip.has(d)).join("+");
+      bySha.set(v.shot, (bySha.get(v.shot) ?? new Map()).set(own, v.key));
+    }
+    for (const owns of bySha.values())
+      if (owns.size > 1)
+        problems.push(
+          `${at}: one shot for ${[...owns]
+            .sort()
+            .map(([own, key]) => `[${own}] (${key})`)
+            .join(" and ")}`
+        );
   }
   return { problems: [...new Set(problems)], reveals, pairs };
 }
