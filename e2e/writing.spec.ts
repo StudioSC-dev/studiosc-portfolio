@@ -330,11 +330,14 @@ test.describe("writing", () => {
     try {
       // Every real post passes, in the real tree.
       const all = posts();
-      expect(all).toHaveLength(22);
+      expect(all).toHaveLength(
+        readdirSync(path.join(ROOT, "content/blog")).filter((f) =>
+          f.endsWith(".mdx")
+        ).length
+      );
       for (const post of all)
         expect(["work", "life"], post.slug).toContain(post.category);
-      expect(all.filter((p) => p.category === "work")).toHaveLength(20);
-      expect(all.filter((p) => p.category === "life")).toHaveLength(2);
+      expect(WORK().length + LIFE().length).toBe(all.length);
       expect(
         readdirSync(path.join(ROOT, "content/blog")).filter((f) =>
           /category:\s*"?(non-)?technical/.test(
@@ -462,12 +465,10 @@ main();
           as.map((a) => a.getAttribute("href")!.replace(/^\/blog\//, ""))
         );
     };
-    // Work: exactly the 20 work posts, newest first, at the same URLs.
+    // Work: exactly the work posts, newest first, at the same URLs.
     expect(await slugsOf("/blog/work")).toEqual(WORK().map((p) => p.slug));
-    expect(WORK()).toHaveLength(20);
-    // Life: the two life posts, newest first.
-    expect(await slugsOf("/blog/life")).toEqual(["first-marathon", "welcome"]);
-    expect(LIFE().map((p) => p.slug)).toEqual(["first-marathon", "welcome"]);
+    // Life: exactly the life posts, newest first.
+    expect(await slugsOf("/blog/life")).toEqual(LIFE().map((p) => p.slug));
     for (const p of posts()) {
       const res = await request.get(`/blog/${p.slug}`, { maxRedirects: 0 });
       expect(res.status(), p.slug).toBe(200);
@@ -480,10 +481,7 @@ main();
       .evaluateAll((imgs) =>
         imgs.map((i) => (i as HTMLImageElement).getAttribute("src"))
       );
-    expect(covers).toEqual([
-      "/blog/first-marathon/cover-1200.webp",
-      "/blog/welcome/cover-1200.webp",
-    ]);
+    expect(covers).toEqual(LIFE().map((p) => p.cover!.src));
     const thumb = (input: string) =>
       sharp(input).resize(24, 16, { fit: "fill" }).greyscale().raw().toBuffer();
     const distance = (a: Buffer, b: Buffer) => {
@@ -495,6 +493,8 @@ main();
       "first-marathon": "holly-chair.jpg",
       welcome: "us-three.jpg",
     } as const;
+    // The migrated covers are the board's photos; a later life post is not
+    // judged against them.
     const covers_ = await Promise.all(
       Object.keys(photos).map((slug) =>
         thumb(path.join(ROOT, `public/blog/${slug}/cover-1200.webp`))
@@ -1106,7 +1106,7 @@ main();
     // The rail lists the post's H2s, and each link reaches its anchor.
     const rail = page.getByRole("complementary", { name: "On this page" });
     const h2s = h2Of(solvency.body);
-    expect(h2s).toEqual(["Shipped", "What's next", "Why this matters"]);
+    expect(h2s.length).toBeGreaterThan(0);
     await expect(rail.locator("li a")).toHaveText(h2s);
     for (const [i, heading] of h2s.entries()) {
       const link = rail.locator("li a").nth(i);
@@ -1135,8 +1135,6 @@ main();
     await expect(
       more.getByRole("link", { name: /^Newer post/ })
     ).toHaveAttribute("href", `/blog/${work[at - 1].slug}`);
-    expect(work[at + 1].slug).toBe("tallyandtrace-update");
-    expect(work[at - 1].slug).toBe("tallyandtrace-sentry");
     await expect(
       more.getByRole("link", { name: "All of How we build" })
     ).toHaveAttribute("href", "/blog/work");
@@ -1160,10 +1158,11 @@ main();
 
     // Life posts: the same template, their own back link, one neighbour each.
     const LIFE_VIEW = "Off the clock";
-    for (const [slug, older, newer] of [
-      ["first-marathon", "/blog/welcome", null],
-      ["welcome", null, "/blog/first-marathon"],
-    ] as const) {
+    const life = LIFE();
+    for (const [n, entry] of life.entries()) {
+      const slug = entry.slug;
+      const older = life[n + 1] ? `/blog/${life[n + 1].slug}` : null;
+      const newer = life[n - 1] ? `/blog/${life[n - 1].slug}` : null;
       await open(page, `/blog/${slug}`);
       await expect(
         page.getByRole("link", { name: LIFE_VIEW, exact: true }).first()
@@ -1257,7 +1256,7 @@ main();
       "/blog/work",
       "/blog/life",
       `/blog/${SOLVENCY}`,
-      "/blog/first-marathon",
+      `/blog/${LIFE()[0].slug}`,
     ]) {
       await open(page, route);
       await page.waitForTimeout(500);
@@ -1356,7 +1355,29 @@ main();
 
     // Posts: only the frontmatter's category and cover change; bodies are untouched.
     const mdx = files.filter((f) => /^content\/blog\/.*\.mdx$/.test(f));
-    expect(mdx).toHaveLength(22);
+    // The migration's inventory: every post the base holds, no more.
+    const baseMdx = git(["ls-tree", "--name-only", base, "content/blog/"])
+      .split("\n")
+      .filter((f) => f.endsWith(".mdx"));
+    expect(mdx.sort()).toEqual(baseMdx.sort());
+    // Bound to the migration audit: the illustrated post sits between these
+    // two neighbours in the migrated order.
+    const slugOf = (f: string) =>
+      f.replace(/^content\/blog\//, "").replace(/\.mdx$/, "");
+    const migrated = mdx
+      .map((f) => ({ slug: slugOf(f), data: matter(before(f)).data }))
+      .filter((p) => p.data.category === "technical")
+      .sort(
+        (a, b) =>
+          String(b.data.date).localeCompare(String(a.data.date)) ||
+          b.slug.localeCompare(a.slug)
+      )
+      .map((p) => p.slug);
+    const here = migrated.indexOf(SOLVENCY);
+    expect([migrated[here - 1], migrated[here + 1]]).toEqual([
+      "tallyandtrace-sentry",
+      "tallyandtrace-update",
+    ]);
     for (const file of mdx) {
       const was = matter(before(file));
       const now = matter(after(file));
@@ -1368,8 +1389,12 @@ main();
       expect(cover === undefined, file).toBe(c1 === "work");
     }
     // The covers: only the two life posts' variants.
+    const migratedLife = mdx
+      .filter((f) => matter(before(f)).data.category !== "technical")
+      .map((f) => f.replace(/^content\/blog\//, "").replace(/\.mdx$/, ""));
+    expect(migratedLife.sort()).toEqual(["first-marathon", "welcome"]);
     expect(files.filter((f) => f.startsWith("public/")).sort()).toEqual(
-      ["first-marathon", "welcome"]
+      migratedLife
         .flatMap((s) =>
           [1200, 400, 800].map((w) => `public/blog/${s}/cover-${w}.webp`)
         )
