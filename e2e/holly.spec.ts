@@ -776,26 +776,40 @@ const PHOTO_MANIFEST = "scripts/photos/manifest.json";
 const PEOPLE_SPEC = "e2e/people.spec.ts";
 
 /**
- * The paths a ticket lets its change touch: the backticked paths in its
- * Files scope bullet and in each amendment paragraph. A path has a slash and
- * does not start with one; a lone top-level directory (`public/`) is not a
- * scope, so it cannot open a whole tree.
+ * The paths this change may touch, fixed here: the base ticket's Files list
+ * and the explicit path additions of Amendments 1 to 3. Nothing a later
+ * paragraph says can widen it. `scopeMissing` holds the ticket to this list,
+ * so a changed Files list or a changed amendment fails the scope test.
  */
-function scopeOf(ticket: string): string[] {
+const FILES_SCOPE = [
+  "components/holly/",
+  "content/holly.ts",
+  "components/home/RangeHome.tsx",
+  "app/not-found.tsx",
+  "e2e/navigation.spec.ts",
+  "e2e/holly.spec.ts",
+  "docs/boards/sections.json",
+  "docs/boards/merged.json",
+];
+const AMENDED_SCOPE: [heading: string, path: string][] = [
+  ["**Amendment 2026-11-30 ", "scripts/photos/manifest.json"],
+  ["**Amendment 2 ", "e2e/people.spec.ts"],
+  ["**Amendment 3 ", TICKET],
+];
+const SCOPE = [...FILES_SCOPE, ...AMENDED_SCOPE.map(([, path]) => path)];
+
+/** What the ticket no longer says that SCOPE relies on. */
+function scopeMissing(ticket: string): string[] {
   const start = ticket.indexOf("**Files:**");
   const end = ticket.indexOf("\n  - ", start + 1);
-  const text = [
-    ticket.slice(start, end),
-    ...ticket.split("\n").filter((l) => l.startsWith("**Amendment")),
-  ].join("\n");
-  const paths = [...text.matchAll(/`([^`\s]+)`/g)]
-    .map((m) => m[1])
-    .filter(
-      (t) =>
-        /^[\w.-]+(\/[\w.-]+)+\/?$/.test(t) &&
-        !(t.endsWith("/") && t.split("/").length === 2)
-    );
-  return [...new Set(paths)];
+  const files = start < 0 ? "" : ticket.slice(start, end);
+  const missing = FILES_SCOPE.filter((f) => !files.includes(`\`${f}\``));
+  for (const [heading, path] of AMENDED_SCOPE) {
+    const line = ticket.split("\n").filter((l) => l.startsWith(heading));
+    if (line.length !== 1 || !line[0].includes(`\`${path}\``))
+      missing.push(`${heading.trim()} ${path}`);
+  }
+  return missing;
 }
 
 const outsideScope = (files: string[], scope: string[]) =>
@@ -988,7 +1002,11 @@ test("changes stay within PRV-9 scope", async ({ browser }, testInfo) => {
   // because the ticket lists it. Its text only grows (its id line may go).
   const ticketBefore = git(["show", `${base}:${TICKET}`]);
   const ticketAfter = git(["show", `${head}:${TICKET}`]);
-  const scope = scopeOf(ticketAfter);
+  expect(
+    scopeMissing(ticketAfter),
+    "the ticket still grants its scope"
+  ).toEqual([]);
+  const scope = SCOPE;
   expect(outsideScope(files, scope)).toEqual([]);
   if (files.includes(TICKET)) {
     expect(ticketBefore.startsWith("PRV-9\n")).toBe(true);
@@ -1058,15 +1076,28 @@ test("changes stay within PRV-9 scope", async ({ browser }, testInfo) => {
     "content/people.ts",
     "public/img/seth-400.webp",
   ]);
-  const unamended = ticketAfter
-    .split("\n")
-    .filter((l) => !l.startsWith("**Amendment 3"))
-    .join("\n");
-  expect(outsideScope([TICKET], scopeOf(unamended))).toEqual([TICKET]);
-  expect(outsideScope([TICKET], scope)).toEqual([]);
-  expect(outsideScope(["lib/flags.ts"], scopeOf(`${ticketAfter}\n`))).toEqual([
-    "lib/flags.ts",
+  // The ticket must still say what SCOPE relies on: dropping Amendment 3, or
+  // rewording an amendment so it no longer names its path, is caught.
+  const without = (heading: string) =>
+    ticketAfter
+      .split("\n")
+      .filter((l) => !l.startsWith(heading))
+      .join("\n");
+  expect(scopeMissing(without("**Amendment 3 "))).toEqual([
+    `**Amendment 3 ${TICKET}`,
   ]);
+  expect(
+    scopeMissing(ticketAfter.replace("`e2e/people.spec.ts`", "people.spec"))
+  ).toEqual(["**Amendment 2 e2e/people.spec.ts"]);
+  expect(scopeMissing(ticketAfter.replace("`app/not-found.tsx`", ""))).toEqual([
+    "app/not-found.tsx",
+  ]);
+  // An appended paragraph that mentions a path ("does not touch") grants
+  // nothing: the scope is the fixed list.
+  const planted = `${ticketAfter}\n**Amendment 4:** This change does not touch \`lib/flags.ts\`\n`;
+  expect(scopeMissing(planted)).toEqual([]);
+  expect(outsideScope(["lib/flags.ts"], SCOPE)).toEqual(["lib/flags.ts"]);
+  expect(outsideScope([TICKET], SCOPE)).toEqual([]);
 
   // Holly's variants are new files, never a change to an existing photo.
   const status = git([
