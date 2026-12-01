@@ -119,8 +119,9 @@ Judgement calls and open items from the build, for QA and the owner.
    height. Text after the diagram is paired by order, so its lines mismatch once the diagram's labels differ.
    The full list is kept with the PR evidence. Every other PRV-14 row passes at both widths in both themes:
    `blog-work/list` (all five filter states), `blog-life/list`, `post-work/header` and the rest.
-2. **Cover images use a plain `<img srcSet>`**, not `next/image`, because the image loader and variant manifest
-   are outside this ticket. PRV-16 adds the post variant manifest.
+2. **Cover images use a plain `<img src>`** with the frontmatter's declared file and no `srcset`, not
+   `next/image`, because the image loader and variant manifest are outside this ticket. PRV-16 adds the post
+   variant manifest; the `srcset` can return then, listing only variants that exist.
 3. **The board's cover `object-position`** is not applied: the post frontmatter has no field for it.
 4. **The credit line's `/seth` and `/christine` links** point at pages PRV-10 builds. They are set to
    `prefetch={false}`. Why: with prefetch on, the post pages (a budget route) never settled on `networkidle`.
@@ -129,8 +130,8 @@ Judgement calls and open items from the build, for QA and the owner.
    unexplained, and the first-load JS measurement depends on `networkidle`. The measurement helper was not changed.
 5. **The `/blog` budget route** is measured through the redirect: Playwright follows the 308 and the 200 is
    `/blog/work`, so the `/blog` key records `/blog/work`'s first-load JS.
-6. **Header** needed no change: `MenuRouteHandler` sets `aria-current` on Writing for any `/blog/...` path after
-   hydration.
+6. **Header**: the Writing link is rendered through a small client component (`WritingLink`) that reads the path,
+   so `aria-current` is in the server HTML on both lists and on posts, with JS off. `MenuRouteHandler` is unchanged.
 7. **Ties on one date** sort by slug descending, which is the order the board draws.
 8. **Inherited, skipped in PR mode:** the `content-model.spec` test that requires a direct 200 for `/blog` is
    gated on `PRV3_BASE`.
