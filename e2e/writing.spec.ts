@@ -759,6 +759,45 @@ main();
 
     // ?project=<slug> opens with that filter pressed, and nothing else shown.
     for (const [label, slug] of FILTERS.filter(([, s]) => s)) {
+      // First render: with hydration held back (no script chunk is allowed
+      // to load), the deep link already shows the filtered state.
+      const held = await browser.newContext({ baseURL });
+      await held.route(/\/_next\/static\/.*\.js/, (route) => route.abort());
+      const early = await held.newPage();
+      await stubVercelInsights(early);
+      await early.goto(`/blog/work?project=${slug}`);
+      const wanted = expected(slug);
+      await expect(
+        group(early).getByRole("button", { name: label, exact: true }),
+        `${slug} before hydration`
+      ).toHaveAttribute("aria-pressed", "true");
+      await expect(count(early), `${slug} before hydration`).toHaveText(
+        `${wanted.length} of ${all.length} posts`
+      );
+      expect(
+        await early
+          .locator("main ol > li")
+          .evaluateAll((lis) =>
+            lis
+              .filter((li) => getComputedStyle(li).display !== "none")
+              .map((li) =>
+                li
+                  .querySelector("h2 a")!
+                  .getAttribute("href")!
+                  .replace("/blog/", "")
+              )
+          ),
+        `${slug} before hydration`
+      ).toEqual(wanted.map((p) => p.slug));
+      for (const button of await group(early).getByRole("button").all()) {
+        const name = (await button.textContent())!.trim();
+        await expect(button, `${slug}: ${name}`).toHaveAttribute(
+          "aria-pressed",
+          name === label ? "true" : "false"
+        );
+      }
+      await held.close();
+
       const fresh = await browser.newContext({ baseURL });
       const p = await fresh.newPage();
       await stubVercelInsights(p);

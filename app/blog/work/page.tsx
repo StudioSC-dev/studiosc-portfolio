@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { getBlogPostsByCategory, getProjects } from "@/lib/mdx";
+import FilterFromUrl from "@/components/blog/FilterFromUrl";
 import WorkList, { type WorkRow } from "@/components/blog/WorkList";
 import WritingPage from "@/components/blog/WritingPage";
 import {
@@ -41,6 +42,7 @@ export default async function WorkWritingPage() {
   return (
     <WritingPage category="work">
       <WorkList rows={rows} />
+      <FilterFromUrl />
     </WritingPage>
   );
 }
