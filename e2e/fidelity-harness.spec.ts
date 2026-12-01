@@ -5797,6 +5797,71 @@ test.describe("fidelity harness", () => {
       }
   });
 
+  test("PRV-34 changes only scoped paths", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv34(range), PRV34_ONLY);
+    const fork = forkOf(range!);
+    const changed = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${range!.base}...${range!.head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    expect(changed).toContain(PRV34_TICKET);
+    const show = (sha: string, p: string) => git(["show", `${sha}:${p}`]);
+    const was = show(fork, REGISTER);
+    const now = show(range!.head, REGISTER);
+    expect(prv34Problems(changed, was, now)).toEqual([]);
+    // The references, the manifest and the sections as at the base.
+    const object = (sha: string, p: string) =>
+      git(["rev-parse", `${sha}:${p}`]).trim();
+    for (const p of [
+      "docs/boards/spec.json",
+      "docs/boards/ref",
+      "docs/boards/manifest.json",
+      "docs/boards/sections.json",
+    ])
+      expect(object(range!.head, p), p).toBe(object(fork, p));
+    // The tolerances as at the base.
+    const compareTs = "scripts/boards/compare.ts";
+    expect(tolerances(show(range!.head, compareTs))).toBe(
+      tolerances(show(fork, compareTs))
+    );
+    // Planted: a path outside the scope, a changed row besides D17, an edit
+    // to the prose besides the kind, and a changed tolerance are reported.
+    expect(
+      prv34Problems([...changed, "components/blog/Mermaid.tsx"], was, now)
+    ).toEqual(["components/blog/Mermaid.tsx: outside PRV-34's scope"]);
+    expect(
+      prv34Problems([...changed, "docs/boards/spec.json"], was, now)
+    ).toEqual(["docs/boards/spec.json: outside PRV-34's scope"]);
+    const d1 = now.split("\n").find((l) => /^\|\s*D1\s*\|/.test(l))!;
+    expect(
+      prv34Problems(
+        changed,
+        was,
+        now.replace(d1, d1.replace("| - |", "| PRV-6 |"))
+      )
+    ).toEqual([`${REGISTER}: changes beyond the frame kind and D17`]);
+    expect(
+      prv34Problems(
+        changed,
+        was,
+        now.replace(
+          "PRV-22 seeds the rows below.",
+          "PRV-22 seeded the rows below."
+        )
+      )
+    ).toEqual([`${REGISTER}: changes beyond the frame kind and D17`]);
+    const head = show(range!.head, compareTs);
+    expect(tolerances(head.replace("key: 2,", "key: 3,"))).not.toBe(
+      tolerances(head)
+    );
+  });
+
   test("PRV-30 changes only scoped paths", () => {
     chromiumOnly();
     const range = prRange();
@@ -7291,6 +7356,60 @@ function blobAt(sha: string, rel: string): Buffer {
   expect(out.status, rel).toBe(0);
   return out.stdout;
 }
+
+const PRV34_TICKET = "docs/tickets/PRV-34.md";
+const PRV34_ONLY = "PRV-34's checks run on the PR that adds its ticket";
+const REGISTER = "docs/boards/deviations.md";
+
+/** Whether the run is PRV-34's PR: its head adds the ticket. */
+const onPrv34 = (range: PrRange | null) =>
+  !!range &&
+  !existsAt(range.base, PRV34_TICKET) &&
+  existsAt(range.head, PRV34_TICKET);
+
+/**
+ * PRV-34's scope: scripts/boards/ and the fidelity spec it feeds, the
+ * register, the harness and the ticket.
+ */
+const inPrv34Scope = (f: string) =>
+  f.startsWith("scripts/boards/") ||
+  [
+    "e2e/fidelity.spec.ts",
+    REGISTER,
+    "e2e/fidelity-harness.spec.ts",
+    PRV34_TICKET,
+  ].includes(f);
+
+/**
+ * What PRV-34's PR changes beyond its scope: each path outside it, and a
+ * register that is not the base's text with the frame kind's description
+ * added right before the catch-all property line and D17 added as the last
+ * row.
+ */
+function prv34Problems(changed: string[], was: string, now: string): string[] {
+  const out = changed
+    .filter((f) => !inPrv34Scope(f))
+    .map((f) => `${f}: outside PRV-34's scope`);
+  const lines = now.split("\n");
+  const start = lines.findIndex((l) => l.startsWith("- `frame` rows"));
+  const end = lines.findIndex((l, i) => i > start && !l.startsWith("  "));
+  const row = lines.findIndex((l) => /^\|\s*D17\s*\|/.test(l));
+  const last = lines.map((l) => l.startsWith("|")).lastIndexOf(true);
+  if (
+    start < 0 ||
+    !lines[end]?.startsWith("- Any other property") ||
+    row !== last ||
+    lines[row] !== D17_LINE ||
+    lines.filter((_, i) => (i < start || i >= end) && i !== row).join("\n") !==
+      was
+  )
+    out.push(`${REGISTER}: changes beyond the frame kind and D17`);
+  return out;
+}
+
+/** The TOLERANCE block of a compare.ts. */
+const tolerances = (source: string) =>
+  /export const TOLERANCE = \{[^}]*\} as const;/.exec(source)?.[0] ?? "none";
 
 /** D17 as AC4 writes it. */
 const D17: Deviation = {
