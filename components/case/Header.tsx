@@ -97,21 +97,12 @@ export function CaseHeader({ project }: { project: Project }) {
   const title = displayTitle(project);
   const description =
     BOARD_COPY[project.slug]?.description ?? project.description;
-  // "In QA with Christine": the set's word, then the words the board adds.
+  // The board's wording: "In QA with Christine" is one plain status, drawn in
+  // the cell as the set's plate wording. A word without extra wording is the
+  // set's own element.
   const { label, plateLabel } = STATUSES[project.status];
-  const suffix = plateLabel.startsWith(label)
-    ? plateLabel.slice(label.length).trim()
-    : "";
-  const status = plateLabel.startsWith(label) ? (
-    <>
-      <StatusText status={project.status} />
-      {/* A no-break space joins the board's words to the status word, so the
-          cell reads "In QA with Christine" while the word stays its one status. */}
-      {suffix ? `\u00a0${suffix}` : null}
-    </>
-  ) : (
-    plateLabel
-  );
+  const status =
+    plateLabel === label ? <StatusText status={project.status} /> : plateLabel;
   const facts: [string, ReactNode][] = [
     ["Status", status],
     ["Started", monthYear(project.date)],
