@@ -576,13 +576,13 @@ interface Load {
 }
 
 /**
- * The requests that are wider than their picture needs. Each request is held
- * to the width of the picture that made it, taken when that picture loaded
- * it (so a picture that later changes source cannot lend its width to
- * another's request): no more than twice that x DPR, unless it is the
- * smallest variant. A request with no recorded load (one the browser dropped)
- * is held to every drawn picture that names it, and a request no drawn
- * picture can have made is a problem too.
+ * The requests that are wider than their picture needs. A request is held to
+ * every picture that could have made it: each one that names the path (a
+ * picture can start a request, switch source and never fire `load` for it,
+ * while another picture completes the same URL) and each load recorded for
+ * it, at the width the picture had then. No more than twice that x DPR,
+ * unless it is the smallest variant. A request no drawn picture can have made
+ * is a problem too.
  */
 function oversized(
   loads: Load[],
@@ -591,28 +591,25 @@ function oversized(
   dpr: number,
   widthOf: (src: string) => number | undefined
 ): string[] {
-  const problems: string[] = [];
+  const problems = new Set<string>();
   const check = (src: string, wide: number, drawn: number) => {
     if (wide > 2 * drawn * dpr && wide !== SMALLEST)
-      problems.push(`${src} for ${drawn}px at DPR ${dpr}`);
+      problems.add(`${src} for ${drawn}px at DPR ${dpr}`);
   };
   for (const src of new Set(requested)) {
     const wide = widthOf(src);
     if (wide === undefined) {
-      problems.push(`${src} is not a committed variant`);
-      continue;
-    }
-    const made = loads.filter((l) => l.src === src);
-    if (made.length) {
-      for (const l of made) check(src, wide, l.width);
+      problems.add(`${src} is not a committed variant`);
       continue;
     }
     const makers = pictures.filter((d) => d.named.includes(src) && d.width > 0);
-    if (makers.length === 0)
-      problems.push(`${src} was asked for by no drawn picture`);
+    const made = loads.filter((l) => l.src === src);
+    if (makers.length === 0 && made.length === 0)
+      problems.add(`${src} was asked for by no drawn picture`);
     for (const d of makers) check(src, wide, d.width);
+    for (const l of made) check(src, wide, l.width);
   }
-  return problems;
+  return [...problems];
 }
 
 async function decoded(page: Page, selector: string) {
@@ -790,6 +787,20 @@ test("sized variants, no optimiser", async ({ browser }, testInfo) => {
       widthOfControl
     )
   ).toEqual([]);
+  // The portrait's 1200 request was superseded before it loaded, so the only
+  // load of that URL is the wide picture's: the portrait still names it.
+  expect(
+    oversized(
+      [
+        { src: "/img/seth-400.webp", width: 112 },
+        { src: "/img/seth-1200.webp", width: 1200 },
+      ],
+      [portrait, wide],
+      ["/img/seth-1200.webp", "/img/seth-400.webp"],
+      1,
+      widthOfControl
+    )
+  ).toEqual(["/img/seth-1200.webp for 112px at DPR 1"]);
   // A request with no recorded load is held to the pictures that name it.
   expect(
     oversized([], [portrait], ["/img/seth-1200.webp"], 1, widthOfControl)
