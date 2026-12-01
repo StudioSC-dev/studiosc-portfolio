@@ -42,7 +42,7 @@ export default async function WorkWritingPage() {
   return (
     <WritingPage category="work">
       <WorkList rows={rows} />
-      <FilterFromUrl />
+      <FilterFromUrl filters={rows.map((row) => row.filter)} />
     </WritingPage>
   );
 }

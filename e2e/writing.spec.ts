@@ -869,8 +869,14 @@ main();
 
       const fresh = await browser.newContext({ baseURL });
       const p = await fresh.newPage();
+      const problems: string[] = [];
+      p.on("console", (m) => {
+        if (m.type() === "error") problems.push(m.text());
+      });
+      p.on("pageerror", (e) => problems.push(e.message));
       await stubVercelInsights(p);
       await p.goto(`/blog/work?project=${slug}`);
+      await p.waitForLoadState("load");
       await expect(
         group(p).getByRole("button", { name: label, exact: true }),
         slug!
@@ -888,6 +894,8 @@ main();
           name === label ? "true" : "false"
         );
       }
+      // Hydration took the pre-narrowed page as it was: no mismatch error.
+      expect(problems, `${slug}: hydration`).toEqual([]);
       await fresh.close();
 
       // With JavaScript off, the same URL shows every work row and the full count.

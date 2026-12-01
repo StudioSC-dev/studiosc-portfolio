@@ -25,6 +25,7 @@ const isFilter = (value: string | null): value is ProjectFilter =>
 
 /** The filter named by `?project=`; "all" for none, an unknown value or the server. */
 function readFilter(): ProjectFilter {
+  if (typeof window === "undefined") return "all";
   const value = new URLSearchParams(window.location.search).get(PARAM);
   return isFilter(value) ? value : "all";
 }
@@ -53,10 +54,12 @@ function pick(value: ProjectFilter) {
  * the page has hydrated.
  */
 export default function WorkList({ rows }: { rows: WorkRow[] }) {
+  // The server snapshot reads the URL too: `FilterFromUrl` has already
+  // narrowed the page before hydration, so the first client render matches it.
   const selected = useSyncExternalStore<ProjectFilter>(
     subscribe,
     readFilter,
-    () => "all"
+    readFilter
   );
   const shown =
     selected === "all" ? rows : rows.filter((row) => row.filter === selected);
@@ -76,7 +79,6 @@ export default function WorkList({ rows }: { rows: WorkRow[] }) {
         />
         <p
           aria-live="polite"
-          suppressHydrationWarning
           className="m-0 mt-3 text-[0.875rem] leading-5 text-muted md:mt-0 md:text-small md:leading-6"
         >
           {count}
@@ -86,7 +88,6 @@ export default function WorkList({ rows }: { rows: WorkRow[] }) {
         {shown.map((row) => (
           <li
             key={row.slug}
-            data-filter={row.filter}
             className="border-t border-rule py-[1.125rem] md:grid md:grid-cols-[8rem_minmax(0,7fr)_minmax(0,2fr)] md:gap-8 md:py-6"
           >
             <p className="m-0 text-[0.875rem] leading-5 text-muted tabular-nums md:mt-1 md:text-small md:leading-6">
