@@ -19,7 +19,7 @@ export function splitBody(content: string): SplitBody {
   const intro: string[] = [];
   const sections: { heading: string; lines: string[] }[] = [];
   // The opening fence's character and length: only a line of at least that
-  // many of the same character, and nothing else, closes it.
+  // many of the same character, and only spaces or tabs after it, closes it.
   let fence: { char: string; length: number } | null = null;
   for (const line of content.split(/\r?\n/)) {
     if (fence === null) {
@@ -28,7 +28,7 @@ export function splitBody(content: string): SplitBody {
       if (open && !(open[1][0] === "`" && open[2].includes("`")))
         fence = { char: open[1][0], length: open[1].length };
     } else {
-      const close = /^\s*(`+|~+)\s*$/.exec(line)?.[1];
+      const close = /^\s*(`+|~+)[ \t]*$/.exec(line)?.[1];
       if (close && close[0] === fence.char && close.length >= fence.length)
         fence = null;
     }

@@ -1372,6 +1372,16 @@ test("section splitting keeps fenced headings", async ({}, testInfo) => {
       ["A", "B"],
     ],
     [
+      "spaces and tabs after the closing fence still close it",
+      "## A\n```\n## not\n```\t \n## B",
+      ["A", "B"],
+    ],
+    [
+      "a no-break space after the fence does not close it",
+      "## A\n```\n## not\n```\u00a0\n## still not\n```\n## B",
+      ["A", "B"],
+    ],
+    [
       "a backtick run after text is no fence",
       "## A\n``` a `b`\n## B",
       ["A", "B"],
