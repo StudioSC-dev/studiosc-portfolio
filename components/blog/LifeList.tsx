@@ -2,17 +2,6 @@ import Link from "next/link";
 import type { BlogPost } from "@/types";
 import { postDate } from "./writing";
 
-/** A cover's widths: the variants scripts/photos/core.ts writes beside the widest one. */
-const COVER_WIDTHS = [400, 800, 1200] as const;
-
-/** The srcset of a cover whose `src` is its widest `<name>-<width>.webp`. */
-export function coverSrcSet(src: string, width: number): string {
-  const widths = COVER_WIDTHS.filter((w) => w <= width);
-  return widths
-    .map((w) => `${src.replace(/-\d+\.webp$/, `-${w}.webp`)} ${w}w`)
-    .join(", ");
-}
-
 /**
  * "Off the clock": photo-led entries, two columns on desktop and one on a
  * phone. Each leads with its cover, then the date, the title and the summary.
@@ -24,13 +13,13 @@ export default function LifeList({ posts }: { posts: BlogPost[] }) {
         <li key={post.slug} className="min-w-0">
           <article aria-labelledby={`post-${post.slug}`}>
             {post.cover && (
-              // The cover is a committed variant under public/blog/, sized by
-              // the frontmatter, so the plain element needs no loader.
+              // The cover is the committed file its frontmatter names, so the
+              // plain element needs no loader. No srcset: only that file is
+              // known to exist until the photo pipeline lists the variants it
+              // writes (PRV-16).
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={post.cover.src}
-                srcSet={coverSrcSet(post.cover.src, post.cover.width)}
-                sizes="(min-width: 768px) 540px, 100vw"
                 alt={post.cover.alt}
                 width={post.cover.width}
                 height={post.cover.height}

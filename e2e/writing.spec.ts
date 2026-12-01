@@ -992,14 +992,34 @@ main();
             imgs.map(async (img) => {
               const i = img as HTMLImageElement;
               await i.decode();
-              return [i.complete, i.naturalWidth, i.naturalHeight] as const;
+              return {
+                complete: i.complete,
+                w: i.naturalWidth,
+                h: i.naturalHeight,
+                current: i.currentSrc,
+                srcset: i.getAttribute("srcset") ?? "",
+              };
             })
           )
         );
-      for (const [complete, w, h] of decoded) {
-        expect(complete).toBe(true);
-        expect(w).toBeGreaterThan(0);
-        expect(h).toBeGreaterThan(0);
+      for (const [n, image] of decoded.entries()) {
+        expect(image.complete).toBe(true);
+        expect(image.w).toBeGreaterThan(0);
+        expect(image.h).toBeGreaterThan(0);
+        // The browser selects the declared cover, and any variant a srcset
+        // advertises is a file that exists.
+        expect(new URL(image.current).pathname, `cover ${n}`).toBe(
+          LIFE()[n].cover!.src
+        );
+        const advertised = image.srcset
+          .split(",")
+          .map((c) => c.trim().split(/\s+/)[0])
+          .filter(Boolean);
+        for (const url of advertised)
+          expect(
+            existsSync(path.join(ROOT, "public", url)),
+            `${url} exists`
+          ).toBe(true);
       }
     }
   });
