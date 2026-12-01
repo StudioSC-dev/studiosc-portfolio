@@ -10,6 +10,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -60,7 +61,20 @@ const SPEC_FILE = "e2e/case-template.spec.ts";
 const BASELINE = "e2e/fixtures/perf-baseline.json";
 const SECTIONS = "docs/boards/sections.json";
 const MERGED = "docs/boards/merged.json";
-const NO_PR = "a CI build without PR_HEAD_SHA (a push) has no PR to judge";
+const NO_PR =
+  "PR_BASE_SHA and PR_HEAD_SHA are not both set, so there is no explicit PR range to judge";
+
+/**
+ * The PR range only when it is named: both PR_BASE_SHA and PR_HEAD_SHA set.
+ * A local run without them would guess a base from origin/main, which is not
+ * the PR's base on a stacked branch, so the checks that judge a PR's own
+ * changes do not run on a guess.
+ */
+function explicitRange(): PrRange | null {
+  const named = (name: string) => Boolean(process.env[name]?.trim());
+  if (!named("PR_BASE_SHA") || !named("PR_HEAD_SHA")) return null;
+  return prRange();
+}
 const SLUGS = [...PROJECT_ORDER];
 const PRV12_ROWS = [
   "case/title",
@@ -1096,7 +1110,7 @@ const showJson = <T>(sha: string, file: string): T =>
 
 /** The PR this suite was written for, as PRV-1's convention binds it. */
 function ownPr(): { range: PrRange } | { skip: string } {
-  const range = prRange();
+  const range = explicitRange();
   if (!range) return { skip: NO_PR };
   const has = spawnSync(
     "git",
@@ -1143,7 +1157,7 @@ test("recorded JS matches measurements", async ({
   expect(over, JSON.stringify(measuredNow)).toEqual([]);
 
   // The exact record binds the PR that writes it.
-  const range = prRange();
+  const range = explicitRange();
   const binds = range !== null && changedByPr(range, BASELINE);
   testInfo.annotations.push({
     type: "exact record",
@@ -1414,7 +1428,7 @@ async function linksOf(
   origin: string,
   route: string,
   scope?: string
-): Promise<{ status: number; links: string[] }> {
+): Promise<{ statuses: number[]; links: string[] }> {
   const context = await browser.newContext({
     viewport: SIZES[1440],
     baseURL: origin,
@@ -1423,6 +1437,14 @@ async function linksOf(
     const page = await context.newPage();
     await stubVercelInsights(page);
     const response = await page.goto(route);
+    // The first response, every redirect hop and the final one.
+    const statuses: number[] = [];
+    for (
+      let request = response?.request() ?? null;
+      request;
+      request = request.redirectedFrom()
+    )
+      statuses.unshift((await request.response())?.status() ?? 0);
     await page.waitForLoadState("networkidle");
     const links = await page
       .locator(scope ? `:is(${scope}) a[href]` : "a[href]")
@@ -1434,7 +1456,7 @@ async function linksOf(
             : url.href;
         })
       );
-    return { status: response?.status() ?? 0, links };
+    return { statuses, links };
   } finally {
     await context.close();
   }
@@ -1531,6 +1553,46 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
     )
   ).toEqual(["case/who is not built"]);
 
+  // The live checks need an explicit range: without PR_BASE_SHA and
+  // PR_HEAD_SHA there is nothing to judge, whatever origin/main holds.
+  const named = {
+    base: process.env.PR_BASE_SHA,
+    head: process.env.PR_HEAD_SHA,
+  };
+  try {
+    delete process.env.PR_BASE_SHA;
+    delete process.env.PR_HEAD_SHA;
+    expect(explicitRange()).toBeNull();
+    expect(ownPr()).toEqual({ skip: NO_PR });
+    process.env.PR_BASE_SHA = "36a21fb5128668e5b1d5365fb71bf63746603adf";
+    expect(explicitRange()).toBeNull();
+  } finally {
+    for (const [key, value] of [
+      ["PR_BASE_SHA", named.base],
+      ["PR_HEAD_SHA", named.head],
+    ] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  // A route's statuses are the first response, each redirect hop and the
+  // last: a direct 200 and a 308 that leads to a 200 are different.
+  const hops = createHttpServer((req, res) => {
+    if (req.url === "/b") {
+      res.writeHead(308, { location: "/a" }).end();
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html" }).end("<p>ok</p>");
+  });
+  await new Promise<void>((resolve) => hops.listen(0, resolve));
+  try {
+    const origin = `http://localhost:${(hops.address() as { port: number }).port}`;
+    expect((await linksOf(browser, origin, "/a")).statuses).toEqual([200]);
+    expect((await linksOf(browser, origin, "/b")).statuses).toEqual([308, 200]);
+  } finally {
+    hops.close();
+  }
+
   // The audit: the real range, the live routes and the manifests.
   const own = ownPr();
   test.skip(
@@ -1584,7 +1646,7 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
         route,
         isCase ? CHROME : undefined
       );
-      expect(after.status, route).toBe(before.status);
+      expect(after.statuses, route).toEqual(before.statuses);
       expect([...new Set(after.links)].sort(), route).toEqual(
         [...new Set(before.links)].sort()
       );
