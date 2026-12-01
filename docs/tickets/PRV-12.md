@@ -57,3 +57,22 @@ PRV-12
       routes match exactly the byte totals captured by the PRV-1 measurement at `measured_sha`. T:
       `guards.spec.ts › JS within baseline` (inherited cap and provenance) and `case-template.spec.ts › recorded JS
       matches measurements`.
+
+## Merge notes
+
+- PRV-10 merges first. Its `da6602a` (the lazy-image fix in `scripts/boards/capture.ts`) is not on this branch or on `main`. PRV-12 then merges `main`, drops its uncommitted local copy of that change, and reruns its fidelity rows (`case-template.spec.ts › PRV-12 fidelity rows`) on a clean head, with visitor loading unchanged.
+- PRV-14 merges first. The post-fixture test (`writing about the project`) must pass against PRV-14's real `lib/posts-schema.ts` on the merged head. Until then it reads the schema if present and assumes `technical` and `non-technical` otherwise.
+- The PRV-3 check `content-model.spec.ts › status words from the set` was amended: a case page's status word is the set's label or its plate wording, because the board's case plate shows the plate wording ("In QA with Christine").
+
+## Known gaps
+
+- Remote screenshots: the offline Cloudinary stub cannot prove that a remote asset exists. The deployed preview checks remote assets, not this suite.
+- The exact JS record (`perf-baseline.json`) is verified independently by CI's `recorded JS matches measurements` on the PR range.
+- Layouts the boards do not draw: no screenshots, a one-panel Who frame, gallery grids with one or two entries, projects with zero posts, and intro or extra sections on cases other than Tally & Trace.
+- Swatch colours are defined only for Tally & Trace and Central Command. Portfolio's `runsOn: Vercel` comes from the repo's CLAUDE.md.
+- The body's "Screenshots" section is always dropped. The contact call is `hidden md:block` at 390.
+- `generateMetadata` still says "Tally And Trace".
+- Follow-up: `ChristineLine` and `components/work/RelatedPosts.tsx` are unused and were not deleted here.
+- The schema docs in CLAUDE.md are not updated.
+- Only six of the 24 invalid frontmatter fixtures are built for real; the loader covers all 24.
+- Proposed deviation, awaiting owner signature: none new.
