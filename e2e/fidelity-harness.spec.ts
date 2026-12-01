@@ -7268,7 +7268,7 @@ function plansAt(sha: string): Record<string, Record<string, string>> {
       input: archive.stdout,
     });
     expect(untar.status).toBe(0);
-    const runner = path.join(dir, "plans.cts");
+    const runner = path.join(dir, "plans.ts");
     writeFileSync(runner, PLANS_RUNNER);
     const run = spawnSync(
       path.join(ROOT, "node_modules/.bin/tsx"),
