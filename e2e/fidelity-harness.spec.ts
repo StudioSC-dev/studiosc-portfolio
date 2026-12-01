@@ -95,6 +95,7 @@ import {
   laterFor,
   laterSelector,
   omittedFor,
+  pendingFor,
   plannedCaptures,
   rowStates,
   type BoardTheme,
@@ -198,7 +199,9 @@ const regen = (
     let stderr = "";
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (d: string) => (stderr += d));
-    const timer = setTimeout(() => child.kill("SIGKILL"), 15 * 60_000);
+    // A range board plans every expiry stage's variants (PRV-30): about
+    // 150 captures, near 15 minutes on an idle host.
+    const timer = setTimeout(() => child.kill("SIGKILL"), 45 * 60_000);
     child.on("error", reject);
     child.on("close", (status) => {
       clearTimeout(timer);
@@ -3206,7 +3209,7 @@ test.describe("fidelity harness", () => {
     chromiumOnly();
     const runtime = pinnedRuntime();
     test.skip(!runtime, NO_RUNTIME);
-    test.setTimeout(40 * 60_000);
+    test.setTimeout(90 * 60_000);
     const inputs = inputsAt(null);
     const d9 = inputs.register.deviations.find((d) => d.id === "D9")!;
     test.skip(inputs.register.merged.includes(d9.expires!), "D9 has expired");
@@ -3232,6 +3235,7 @@ test.describe("fidelity harness", () => {
     const dirs: string[] = [];
     try {
       let checked = 0;
+      const covered = new Set<string>();
       for (const width of d9.width as Width[])
         for (const theme of d9.theme as Theme[]) {
           const board = row.sources[width]![theme].board;
@@ -3239,10 +3243,14 @@ test.describe("fidelity harness", () => {
             (b) => b.theme === theme
           )!;
           const plans = plannedCaptures(inputs.sections, bt, inputs.register);
+          // Every D9 variant: today's, and each expiry stage's (PRV-30).
           const partial = plans.filter((p) => p.pending.includes("D9"));
           const states = partial.map((p) => stateName(p.state, { rm: p.rm }));
           const listed = [...d9.state].sort();
-          expect(states.sort(), `${board} ${theme}`).toEqual(listed);
+          expect([...new Set(states)].sort(), `${board} ${theme}`).toEqual(
+            listed
+          );
+          for (const s of states) covered.add(`${width} ${theme} ${s}`);
           // The control: the same board with the Seth and Christine list
           // items left out of its source. The phone header draws neither.
           const html = readFileSync(path.join(BOARDS, board), "utf8");
@@ -3314,7 +3322,8 @@ test.describe("fidelity harness", () => {
           }
         }
       const cases = d9.width.length * d9.theme.length * d9.state.length;
-      expect(checked).toBe(cases);
+      expect(covered.size).toBe(cases);
+      expect(checked).toBeGreaterThanOrEqual(cases);
     } finally {
       await browser.close();
       for (const d of dirs) rmSync(d, { recursive: true, force: true });
@@ -3325,7 +3334,7 @@ test.describe("fidelity harness", () => {
     chromiumOnly();
     const runtime = pinnedRuntime();
     test.skip(!runtime, NO_RUNTIME);
-    test.setTimeout(60 * 60_000);
+    test.setTimeout(90 * 60_000);
     const inputs = inputsAt(null);
     const d5 = inputs.register.deviations.find((d) => d.id === "D5")!;
     test.skip(inputs.register.merged.includes(d5.expires!), "D5 has expired");
@@ -3467,12 +3476,20 @@ test.describe("fidelity harness", () => {
   test("regenerates the affected board references exactly", async () => {
     chromiumOnly();
     const range = prRange();
-    // On PRV-27's PR, and on PRV-28's (PRV-28 extends it).
+    // On PRV-27's PR, and on PRV-28's and PRV-30's (each extends it).
     test.skip(
-      !range || (existsAt(range.base, PRV27_TICKET) && !onPrv28(range)),
-      `${PRV27_ONLY}; ${PRV28_ONLY}`
+      !range ||
+        (existsAt(range.base, PRV27_TICKET) &&
+          !onPrv28(range) &&
+          !onPrv30(range)),
+      `${PRV27_ONLY}; ${PRV28_ONLY}; ${PRV30_ONLY}`
     );
     test.setTimeout(60 * 60_000);
+    if (onPrv30(range)) {
+      test.setTimeout(RANGE_BOARDS.length * 45 * 60_000);
+      await prv30RegeneratesExactly(range!);
+      return;
+    }
     const prv28 = onPrv28(range);
     const fork = forkOf(range!);
     const base = inputsAt(fork);
@@ -4941,6 +4958,344 @@ test.describe("fidelity harness", () => {
       expect(files(range!.head, board), board).toBe(files(fork, board));
     }
   });
+
+  test("every expiry stage resolves its reference", () => {
+    chromiumOnly();
+    // Every set of merged expiring tickets (read from the register's later
+    // rows), every row, width, theme and state the check compares: the key
+    // the check's own lookup asks for is committed, with its shots.
+    const boards = loadBoards(BOARDS);
+    const tickets = laterTickets(boards.deviations, boards.merged);
+    const stages = mergeStages(boards.deviations, boards.merged);
+    expect(stages.length).toBe(2 ** tickets.length);
+    const requests = stageRequests(boards);
+    for (const s of stages)
+      expect(
+        requests.filter((r) => r.stage.join("+") === s.tickets.join("+"))
+          .length,
+        `[${s.tickets.join(", ")}]`
+      ).toBeGreaterThan(0);
+    test.info().annotations.push({
+      type: "expiry stages",
+      description: `${tickets.join(", ")}: ${stages.length} stages, ${new Set(requests.map((r) => `${r.board} ${r.key}`)).size} references`,
+    });
+    expect(unresolved(boards.spec, requests, BOARDS)).toEqual([]);
+    // The scenario sees a gap: a variant only a later stage reads, taken
+    // out of a copy of the spec, is reported missing, and a shot whose
+    // recorded digest is off is reported.
+    const today = new Set(
+      requests.filter((r) => !r.stage.length).map((r) => `${r.board} ${r.key}`)
+    );
+    const later = requests.find(
+      (r) => r.stage.length && !today.has(`${r.board} ${r.key}`)
+    );
+    if (later) {
+      const gap = structuredClone(boards.spec);
+      delete gap.boards[later.board].captures[later.key];
+      expect(unresolved(gap, requests, BOARDS)).toContainEqual(
+        expect.stringContaining(`${later.board} ${later.key}: missing`)
+      );
+      const off = structuredClone(boards.spec);
+      const row = Object.values(
+        off.boards[later.board].captures[later.key].rows
+      ).find((r) => r?.shot)!;
+      row.shotSha = "0".repeat(64);
+      expect(unresolved(off, requests, BOARDS)).toContainEqual(
+        expect.stringContaining("holds other bytes")
+      );
+      // A drawn row whose shot path and digest are gone is reported too.
+      const bare = structuredClone(boards.spec);
+      const [id, drawnRow] = Object.entries(
+        bare.boards[later.board].captures[later.key].rows
+      ).find(([, r]) => r?.shot)!;
+      delete drawnRow!.shot;
+      delete drawnRow!.shotSha;
+      expect(unresolved(bare, requests, BOARDS)).toContainEqual(
+        `[${later.stage.join(", ")}] ${later.board} ${later.key}: ${id} has no shot`
+      );
+    }
+  });
+
+  test("expiry-stage variants hide only pending rows", () => {
+    chromiumOnly();
+    const boards = loadBoards(BOARDS);
+    const { sections, spec, deviations } = boards;
+    const tickets = laterTickets(deviations, boards.merged);
+    const byId = (id: string) => deviations.find((d) => d.id === id)!;
+    const { problems, reveals, pairs } = expiryVariantChecks(boards);
+    expect(problems).toEqual([]);
+    expect(pairs).toBeGreaterThan(0);
+    // The same references once any one expiring ticket merges, before they
+    // are regenerated: fewer stages, so a merge may be read at one stage
+    // only, and every check still holds.
+    for (const t of tickets)
+      expect(
+        expiryVariantChecks({ ...boards, merged: [...boards.merged, t] })
+          .problems,
+        `with ${t} merged`
+      ).toEqual([]);
+    // A planted wrong-stage shot (Sol's case): light/tab-finance+pre-D14
+    // given the home/range shot of light/tab-finance+pre-D11+D13+D14, read
+    // before any expiring ticket merges.
+    const preExpiry = { ...boards, merged: PRV30_PRE_EXPIRY_MERGED };
+    expect(laterTickets(deviations, preExpiry.merged)).toEqual([
+      "PRV-10",
+      "PRV-19",
+      "PRV-6",
+      "PRV-7",
+      "PRV-8",
+    ]);
+    const wrong = structuredClone(preExpiry);
+    const caps = wrong.spec.boards[RANGE_LIGHT].captures;
+    const early = caps["light/tab-finance+pre-D11+D13+D14"].rows["home/range"]!;
+    Object.assign(caps["light/tab-finance+pre-D14"].rows["home/range"]!, {
+      shot: early.shot,
+      shotSha: early.shotSha,
+    });
+    expect(expiryVariantChecks(wrong).problems).toContainEqual(
+      expect.stringContaining(
+        `${RANGE_DARK} + ${RANGE_LIGHT} tab-finance +PRV-6 [D11+D13+D7] home/range: its controls disagree`
+      )
+    );
+    // And on the dark board, where every merge still changes the shot:
+    // dark/tab-finance+pre-D14 given the home/range shot of
+    // dark/tab-finance+pre-D11+D13, a variant with other deviations naming
+    // home/range in force.
+    const wrongDark = structuredClone(preExpiry);
+    const dark = wrongDark.spec.boards[RANGE_DARK].captures;
+    const earlyDark = dark["dark/tab-finance+pre-D11+D13"].rows["home/range"]!;
+    Object.assign(dark["dark/tab-finance+pre-D14"].rows["home/range"]!, {
+      shot: earlyDark.shot,
+      shotSha: earlyDark.shotSha,
+    });
+    expect(expiryVariantChecks(wrongDark).problems).toContainEqual(
+      `${RANGE_DARK} dark tab-finance home/range: one shot for [D13] (dark/tab-finance+pre-D11+D13) and [D14] (dark/tab-finance+pre-D14)`
+    );
+    // Every expiring deviation, lifted, draws more somewhere.
+    const expiring = deviations
+      .filter(
+        (d) =>
+          isAccepted(d) &&
+          d.expires &&
+          tickets.includes(d.expires) &&
+          (d.property === "later" || (d.property === "copy" && d.built === ""))
+      )
+      .map((d) => d.id);
+    expect(expiring.filter((id) => !reveals.get(id))).toEqual([]);
+
+    // The ticket's case: with D9 expired and D5 pending, chrome/header
+    // shows the Seth and Christine list items (as the board draws them with
+    // nothing pending) and home/people omits the CV links (as today); with
+    // D5 expired as well, both are drawn.
+    const d9 = byId("D9");
+    const d5 = byId("D5");
+    const header = sections.rows.find((r) => r.id === "chrome/header")!;
+    const exact = (row: RowMeasure | null | undefined) =>
+      row ? JSON.stringify({ copy: row.copy, keys: row.keys }) : "absent";
+    let named = 0;
+    /** The phone's D9-and-D5-expired variants planted missing. */
+    const dropped: string[] = [];
+    for (const width of d9.width as Width[])
+      for (const theme of d9.theme as Theme[]) {
+        if (boards.merged.includes(d9.expires!)) break;
+        if (boards.merged.includes(d5.expires!)) break;
+        const board = header.sources[width]![theme].board;
+        const bt = boardThemes(sections, board, width).find(
+          (b) => b.theme === theme
+        )!;
+        expect(
+          bt.rows.some((r) => r.id === "home/people"),
+          `${board} ${theme}`
+        ).toBe(true);
+        const plans = new Map(
+          plannedCaptures(sections, bt, boards).map((p) => [p.key, p])
+        );
+        for (const rm of [false, true]) {
+          const where = { state: stateName("default", { rm }), width, theme };
+          const key = (merged: string[]) =>
+            `${theme}/${stateName("default", {
+              rm,
+              pending: pendingFor({ ...boards, merged }, bt.rows, where),
+            })}`;
+          const now = boards.merged;
+          const k9 = key([...now, d9.expires!]);
+          const k95 = key([...now, d9.expires!, d5.expires!]);
+          const kNow = key(now);
+          const kAll = key([...now, ...tickets]);
+          const at = `${board} ${k9}`;
+          expect(k9, at).toMatch(/\+pre-.*D5/);
+          expect(k9, at).not.toMatch(/D9/);
+          expect(k95, at).not.toMatch(/D5|D9/);
+          const caps = spec.boards[board].captures;
+          const row = (k: string, id: string) => caps[k]?.rows[id];
+          // The header as the board draws it with D9 expired.
+          expect(exact(row(k9, header.id)), at).toBe(
+            exact(row(kAll, header.id))
+          );
+          expect(exact(row(k95, header.id)), at).toBe(
+            exact(row(kAll, header.id))
+          );
+          if (width === "1440") {
+            const labels = row(k9, header.id)!.keys.map((k) => k.label);
+            expect(labels, at).toEqual(
+              expect.arrayContaining(["Seth", "Christine"])
+            );
+            expect(
+              row(kNow, header.id)!.keys.map((k) => k.label),
+              at
+            ).not.toContain("Seth");
+          } else {
+            // The phone header draws no Seth or Christine list item
+            // (amendment 2026-12-01): D9's expiry removes its hide
+            // directives and keeps the board's default header.
+            const d9Hides = hiddenFor(deviations, now, bt.rows, where, [d9.id]);
+            const keys = { now: kNow, d9: k9, d95: k95, all: kAll };
+            expect(d9HeaderKept(plans, caps, d9Hides, keys, header.id)).toEqual(
+              []
+            );
+            // Planted: the D9-expired plan still hiding D9's items, and its
+            // header drawn from another shot.
+            const stillHides = new Map(plans);
+            stillHides.set(k9, {
+              ...plans.get(k9)!,
+              hide: [...plans.get(k9)!.hide, ...d9Hides],
+            });
+            expect(
+              d9HeaderKept(stillHides, caps, d9Hides, keys, header.id)
+            ).toContainEqual(expect.stringContaining(`${k9}: still hides`));
+            const otherShot = structuredClone(caps);
+            otherShot[k9].rows[header.id]!.shotSha = "0".repeat(64);
+            expect(
+              d9HeaderKept(plans, otherShot, d9Hides, keys, header.id)
+            ).toContainEqual(`${k9}: ${header.id} differs from ${kAll}`);
+            // Planted: the plan with D9 and D5 expired missing (Sol's case
+            // is light/default+pre-D15).
+            const unplanned = new Map(plans);
+            unplanned.delete(k95);
+            expect(
+              d9HeaderKept(unplanned, caps, d9Hides, keys, header.id)
+            ).toContainEqual(`${k95}: not planned`);
+            dropped.push(k95);
+          }
+          // The CV links: omitted while D5 is pending, drawn once it expires.
+          const cv = (k: string) => row(k, "home/people")!.copy.includes("CV");
+          expect(cv(kAll), `${board} ${kAll}`).toBe(true);
+          expect(cv(kNow), `${board} ${kNow}`).toBe(false);
+          expect(cv(k9), at).toBe(false);
+          expect(cv(k95), `${board} ${k95}`).toBe(true);
+          expect(drawn(row(k9, "home/people")), at).toBe(
+            drawn(row(kNow, "home/people"))
+          );
+          expect(drawn(row(k95, "home/people")), `${board} ${k95}`).toBe(
+            drawn(row(kAll, "home/people"))
+          );
+          named++;
+        }
+      }
+    if (
+      !boards.merged.includes(d9.expires!) &&
+      !boards.merged.includes(d5.expires!)
+    ) {
+      expect(named).toBe(d9.width.length * d9.theme.length * 2);
+      expect(dropped).toContain("light/default+pre-D15");
+    }
+  });
+
+  test("PRV-30 changes only scoped paths", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv30(range), PRV30_ONLY);
+    const fork = forkOf(range!);
+    const changed = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${range!.base}...${range!.head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    expect(changed).toContain(PRV30_TICKET);
+    // The paths the scenario allows are the ticket's own AC4 list.
+    const ticket = git(["show", `${range!.head}:${PRV30_TICKET}`]);
+    expect(ac4Paths(ticket)).toEqual([...PRV30_SCOPE, PRV30_REF].sort());
+    expect(
+      changed.filter(
+        (f) => !PRV30_SCOPE.includes(f) && !f.startsWith(PRV30_REF)
+      )
+    ).toEqual([]);
+    // The manifest, the register, the sections, merged.json and the
+    // comparison (every tolerance in it) as at the base.
+    const object = (sha: string, p: string) =>
+      git(["rev-parse", `${sha}:${p}`]).trim();
+    for (const p of [
+      "docs/boards/manifest.json",
+      "docs/boards/deviations.md",
+      "docs/boards/sections.json",
+      "docs/boards/merged.json",
+      "scripts/boards/compare.ts",
+    ])
+      expect(object(range!.head, p), p).toBe(object(fork, p));
+    // Every pre-existing spec.json entry and reference file as at the base,
+    // judged with each side's planner; only the expiry-stage variants are
+    // added, on the boards whose plans change.
+    const { affected, added, replanned, problems } = prv30Changes(range!);
+    expect(problems).toEqual([]);
+    expect(affected).toEqual([...RANGE_BOARDS].sort());
+    // Planted defects in a copy of the head's spec, each reported: a row
+    // the named re-render does not list changes; a listed row changes a
+    // field it does not name; the named moved shot is filed elsewhere, with
+    // the same bytes.
+    const planted = (
+      plant: (spec: SpecFile, blobs: Map<string, string>) => void
+    ) => prv30Changes(range!, plant).problems;
+    const key = "light/plate-next";
+    const listed = PRV30_RERENDERED[RANGE_LIGHT][key]
+      .split(" ")
+      .map((c) => c.split(":")[0]);
+    expect(
+      planted((spec) => {
+        const rows = spec.boards[RANGE_LIGHT].captures[key].rows;
+        const id = Object.keys(rows).find(
+          (r) => rows[r] && !listed.includes(r)
+        )!;
+        rows[id]!.box = [
+          rows[id]!.box[0],
+          rows[id]!.box[1] + 1,
+          rows[id]!.box[2],
+          rows[id]!.box[3],
+        ];
+      })
+    ).toContainEqual(
+      expect.stringContaining(`${RANGE_LIGHT} ${key}: changes [`)
+    );
+    expect(
+      planted((spec) => {
+        spec.boards[RANGE_LIGHT].captures[key].rows[listed[0]]!.copy += "!";
+      })
+    ).toContainEqual(
+      expect.stringContaining(`${RANGE_LIGHT} ${key}: changes [`)
+    );
+    const m = PRV30_MOVED[0];
+    expect(
+      planted((spec, blobs) => {
+        const row = spec.boards[m.board].captures[m.key].rows[m.row]!;
+        const elsewhere = `${path.dirname(m.to)}/planted.webp`;
+        blobs.set(elsewhere, blobs.get(row.shot!)!);
+        row.shot = elsewhere;
+      })
+    ).toContainEqual(
+      expect.stringContaining(
+        `${m.board} ${m.key} ${m.row}: not moved as named`
+      )
+    );
+    for (const board of affected) {
+      expect(added[board].length, board).toBeGreaterThan(0);
+      test.info().annotations.push({
+        type: board,
+        description: `${added[board].length} variants added; re-planned (an expiring copy row no longer leaves its text out): ${replanned[board].join(", ") || "none"}`,
+      });
+    }
+  });
 });
 
 /**
@@ -6239,6 +6594,12 @@ const RANGE_LIGHT = "range-light-desktop.dc.html";
 const RANGE_DARK = "range-dark-desktop.dc.html";
 const RANGE_PHONE = "range-phone.dc.html";
 const RANGE_BOARDS = [RANGE_LIGHT, RANGE_DARK, RANGE_PHONE];
+/**
+ * The merged list AC2's planted cases read: PRV-30's, before any expiring
+ * ticket merges. Every stage is then read, so the variants they plant into
+ * stay read whatever merged.json says later.
+ */
+const PRV30_PRE_EXPIRY_MERGED = ["PRV-4"];
 /** The boards PRV-28 regenerates: the range boards and the work boards. */
 const PRV28_BOARDS = [
   ...RANGE_BOARDS,
@@ -6332,4 +6693,993 @@ function blobAt(sha: string, rel: string): Buffer {
   });
   expect(out.status, rel).toBe(0);
   return out.stdout;
+}
+
+const PRV30_TICKET = "docs/tickets/PRV-30.md";
+const PRV30_ONLY = "PRV-30's checks run on the PR that adds its ticket";
+/** Where AC4 lets PRV-30's PR change files: any path under it. */
+const PRV30_REF = "docs/boards/ref/";
+/**
+ * The paths PRV-30's PR may change, beside docs/boards/ref/: AC4's list as
+ * the 2026-12-01 amendment corrects it (`scripts/boards/plan.ts`, not
+ * `scripts/boards/regen.ts`).
+ */
+const PRV30_SCOPE = [
+  "scripts/boards/check.ts",
+  "scripts/boards/capture.ts",
+  "scripts/boards/inpage.js",
+  "scripts/boards/plan.ts",
+  "docs/boards/spec.json",
+  "e2e/fidelity-harness.spec.ts",
+  PRV30_TICKET,
+];
+
+/**
+ * The paths AC4 lists in a ticket's text, sorted, with each amendment that
+ * reads "the allowed paths are `<new>` ..., not `<old>`" applied.
+ */
+function ac4Paths(ticket: string): string[] {
+  const ac = ticket.split("\n").find((l) => /^\s*4\. /.test(l)) ?? "";
+  const list = /lists only (.*?)\. The /.exec(ac)?.[1] ?? "";
+  let paths = [...list.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+  for (const [, now, was] of ticket.matchAll(
+    /the allowed paths are `([^`]+)`[^`\n]*, not `([^`]+)`/g
+  ))
+    paths = paths.map((p) => (p === was ? now : p));
+  return [...new Set(paths)].sort();
+}
+
+/** Whether the run is PRV-30's PR: its head adds the ticket. */
+const onPrv30 = (range: PrRange | null) =>
+  !!range &&
+  !existsAt(range.base, PRV30_TICKET) &&
+  existsAt(range.head, PRV30_TICKET);
+
+/**
+ * The expiring tickets: the unmerged tickets named in the `expires` cells
+ * of the register's `later` rows, read from the register.
+ */
+const laterTickets = (deviations: Deviation[], merged: string[]) =>
+  [
+    ...new Set(
+      deviations
+        .filter((d) => d.property === "later" && d.expires)
+        .map((d) => d.expires!)
+        .filter((t) => !merged.includes(t))
+    ),
+  ].sort();
+
+/**
+ * Every expiry stage: each set of the expiring tickets that may have
+ * merged, the empty set first, as the tickets and the merged list the check
+ * then reads.
+ */
+function mergeStages(deviations: Deviation[], merged: string[]) {
+  const tickets = laterTickets(deviations, merged);
+  const out: { tickets: string[]; merged: string[] }[] = [];
+  for (let mask = 0; mask < 1 << tickets.length; mask++) {
+    const set = tickets.filter((_, i) => mask & (1 << i));
+    out.push({ tickets: set, merged: [...merged, ...set] });
+  }
+  return out;
+}
+
+/** One reference the fidelity check asks for at one expiry stage. */
+interface StageRequest {
+  stage: string[];
+  board: string;
+  width: Width;
+  theme: Theme;
+  state: string;
+  rm: boolean;
+  /** The rows that compare against it. */
+  rows: string[];
+  key: string;
+}
+
+/**
+ * Every reference the check asks for at every expiry stage: for each row
+ * (as if built, since a later ticket builds it), width and theme the
+ * sections map, each state the check runs for it with motion on and
+ * reduced, the key checkSite looks up (the production pendingFor over every
+ * row the board draws there).
+ */
+function stageRequests(boards: BoardsDir): StageRequest[] {
+  const { sections } = boards;
+  const out = new Map<string, StageRequest>();
+  for (const stage of mergeStages(boards.deviations, boards.merged)) {
+    const at: BoardsDir = { ...boards, merged: stage.merged };
+    for (const width of WIDTHS)
+      for (const theme of THEMES)
+        for (const row of sections.rows) {
+          const src = row.sources[width];
+          if (!src) continue;
+          const board = src[theme].board;
+          const onBoard = sections.rows.filter(
+            (r) => r.sources[width]?.[theme].board === board
+          );
+          const states = new Set([
+            "default",
+            ...rowStates(sections, row, width),
+          ]);
+          for (const state of states)
+            for (const rm of [false, true]) {
+              const where = { state: stateName(state, { rm }), width, theme };
+              const pending = pendingFor(at, onBoard, where);
+              const key = `${theme}/${stateName(state, { rm, pending })}`;
+              const id = `${stage.tickets.join("+")}|${board}|${key}`;
+              const had = out.get(id);
+              if (had) had.rows.push(row.id);
+              else
+                out.set(id, {
+                  stage: stage.tickets,
+                  board,
+                  width,
+                  theme,
+                  state,
+                  rm,
+                  rows: [row.id],
+                  key,
+                });
+            }
+        }
+  }
+  return [...out.values()];
+}
+
+/**
+ * The named D9 case on a board that draws no Seth or Christine list item
+ * (the phone, per the 2026-12-01 amendment): the plan with D9 expired, and
+ * with D5 expired as well, no longer carries D9's hide directives, which
+ * today's plan does, and both draw the header as the board draws it with
+ * nothing pending (its text, keys and shot). Each named variant must be
+ * planned and captured first.
+ */
+function d9HeaderKept(
+  plans: Map<string, PlannedCapture>,
+  caps: Record<string, Capture>,
+  d9Hides: Hide[],
+  keys: { now: string; d9: string; d95: string; all: string },
+  header: string
+): string[] {
+  const problems: string[] = [];
+  for (const k of new Set([keys.now, keys.d9, keys.d95, keys.all])) {
+    if (!plans.has(k)) problems.push(`${k}: not planned`);
+    if (!caps[k]) problems.push(`${k}: not captured`);
+  }
+  if (problems.length) return problems;
+  const hides = (k: string, h: Hide) =>
+    plans.get(k)!.hide.some((x) => JSON.stringify(x) === JSON.stringify(h));
+  if (!d9Hides.length) problems.push("D9 hides nothing here");
+  for (const h of d9Hides) {
+    if (!hides(keys.now, h))
+      problems.push(`${keys.now}: does not hide ${h.selector}`);
+    for (const k of [keys.d9, keys.d95])
+      if (hides(k, h)) problems.push(`${k}: still hides ${h.selector}`);
+  }
+  const look = (k: string) => {
+    const r = caps[k]?.rows[header];
+    return r
+      ? JSON.stringify({ copy: r.copy, keys: r.keys, shotSha: r.shotSha })
+      : "absent";
+  };
+  for (const k of [keys.d9, keys.d95])
+    if (look(k) !== look(keys.all))
+      problems.push(`${k}: ${header} differs from ${keys.all}`);
+  return problems;
+}
+
+/**
+ * AC2 over a boards directory: every variant the check reads, per board,
+ * theme, state and motion setting, judged against the register and against
+ * its controls. Returns the problems, the deviations each merge reveals and
+ * the merges judged.
+ */
+function expiryVariantChecks(boards: BoardsDir) {
+  const { sections, spec, deviations } = boards;
+  const tickets = laterTickets(deviations, boards.merged);
+  const byId = (id: string) => deviations.find((d) => d.id === id)!;
+  const problems: string[] = [];
+  /** Per deviation, the variants in which lifting it draws more. */
+  const reveals = new Map<string, number>();
+  /**
+   * The boards that draw the same rows at one width, in either theme (the
+   * light and dark desktop boards, or one board drawing both themes), by
+   * width and rows.
+   */
+  const family = (bt: { width: Width; rows: { id: string }[] }) =>
+    `${bt.width} ${bt.rows
+      .map((r) => r.id)
+      .sort()
+      .join(",")}`;
+  const families = new Map<string, string[]>();
+  for (const [board, pin] of Object.entries(boards.manifest.boards))
+    for (const bt of boardThemes(sections, board, pin.width))
+      families.set(
+        family(bt),
+        [...new Set([...(families.get(family(bt)) ?? []), board])].sort()
+      );
+  /**
+   * Per board family, state with its motion setting, merged ticket, lifted
+   * rows and target row: whether each merge that lifts them, in either
+   * theme, changes that row's shot.
+   */
+  const controls = new Map<
+    string,
+    {
+      /** The family, state and target row whose shots the merge judges. */
+      scope: string;
+      /** The merge, named after the family's boards. */
+      label: string;
+      lifted: string[];
+      merges: { from: string; changes: boolean }[];
+    }
+  >();
+  /**
+   * Per board, theme, state with its motion setting and row: each variant
+   * read, the deviations in force there that name the row itself, and the
+   * row's shot.
+   */
+  const shots = new Map<
+    string,
+    { scope: string; key: string; own: string[]; shot: string }[]
+  >();
+  let pairs = 0;
+  // Every variant the check reads, per board, theme, state and motion
+  // setting: its pending later rows and the expiring copy rows in force.
+  for (const [board, pin] of Object.entries(boards.manifest.boards))
+    for (const bt of boardThemes(sections, board, pin.width)) {
+      const states = new Set([
+        "default",
+        ...bt.rows.flatMap((r) => rowStates(sections, r, bt.width)),
+      ]);
+      const onBoard = (s: string) => bt.rows.some((r) => r.id === s);
+      for (const state of states)
+        for (const rm of [false, true]) {
+          const where = {
+            state: stateName(state, { rm }),
+            width: bt.width,
+            theme: bt.theme,
+          };
+          /** The expiring copy rows in force here at a stage. */
+          const copiesAt = (merged: string[]) =>
+            activeDeviations(deviations, merged)
+              .filter(
+                (d) =>
+                  d.property === "copy" &&
+                  d.built === "" &&
+                  !!d.expires &&
+                  d.section.some(onBoard) &&
+                  d.state.includes(where.state) &&
+                  d.width.includes(where.width) &&
+                  d.theme.includes(where.theme)
+              )
+              .map((d) => d.id);
+          const variantAt = (merged: string[]) => {
+            const pending = pendingFor({ ...boards, merged }, bt.rows, where);
+            return {
+              pending,
+              copies: copiesAt(merged),
+              key: `${bt.theme}/${stateName(state, { rm, pending })}`,
+            };
+          };
+          const variants = mergeStages(deviations, boards.merged).map(
+            (stage) => ({ stage, ...variantAt(stage.merged) })
+          );
+          for (const v of new Map(variants.map((x) => [x.key, x])).values())
+            for (const row of bt.rows) {
+              const shot =
+                spec.boards[board]?.captures[v.key]?.rows[row.id]?.shotSha;
+              if (!shot) continue;
+              const at = `${board} ${bt.theme} ${where.state} ${row.id}`;
+              shots.set(at, [
+                ...(shots.get(at) ?? []),
+                {
+                  scope: `${family(bt)} ${where.state} ${row.id}`,
+                  key: v.key,
+                  own: [...v.pending, ...v.copies]
+                    .filter((id) => byId(id).section.includes(row.id))
+                    .sort(),
+                  shot,
+                },
+              ]);
+            }
+          // Merging one more ticket: the key drops exactly the later rows
+          // that expire with it, the palette stays, and a copy row that
+          // expires with it is left out before and drawn after.
+          for (const v of variants)
+            for (const t of tickets.filter(
+              (x) => !v.stage.tickets.includes(x)
+            )) {
+              const a = v;
+              const b = variantAt([...v.stage.merged, t]);
+              const lifted = a.pending.filter((d) => !b.pending.includes(d));
+              const copies = a.copies.filter((d) => !b.copies.includes(d));
+              if (a.key === b.key && !copies.length) continue;
+              const at = `${board} [${v.stage.tickets.join(", ")}] ${a.key} +${t} ${b.key}`;
+              if (a.key === b.key) {
+                problems.push(`${at}: one key for two references`);
+                continue;
+              }
+              for (const d of b.pending)
+                if (!a.pending.includes(d))
+                  problems.push(`${at}: ${d} pending only after ${t}`);
+              for (const d of [...lifted, ...copies])
+                if (byId(d).expires !== t)
+                  problems.push(`${at}: ${d} lifted by ${t}`);
+              const ca = spec.boards[board]?.captures[a.key];
+              const cb = spec.boards[board]?.captures[b.key];
+              if (!ca || !cb) {
+                problems.push(`${at}: a reference is missing`);
+                continue;
+              }
+              // The control for this merge: the same merge at every other
+              // stage and in the other theme of this board and state. It
+              // changes each target row's shot at all of them or at none.
+              // A merge read at one stage in one theme has no control; the
+              // shot check below judges it by its own deviations.
+              for (const r of new Set(
+                [...lifted, ...copies].flatMap((id) =>
+                  byId(id).section.filter(onBoard)
+                )
+              )) {
+                const merge = `${where.state} +${t} [${[...lifted, ...copies].join("+")}] ${r}`;
+                const g = `${family(bt)} ${merge}`;
+                const c = controls.get(g) ?? {
+                  scope: `${family(bt)} ${where.state} ${r}`,
+                  label: `${families.get(family(bt))!.join(" + ")} ${merge}`,
+                  lifted: [...lifted, ...copies],
+                  merges: [],
+                };
+                c.merges.push({
+                  from: `${a.key} -> ${b.key}`,
+                  changes:
+                    (ca.rows[r]?.shotSha ?? null) !==
+                    (cb.rows[r]?.shotSha ?? null),
+                });
+                controls.set(g, c);
+              }
+              for (const id of lifted)
+                if (
+                  byId(id)
+                    .section.filter(onBoard)
+                    .some((s) => measured(ca.rows[s]) !== measured(cb.rows[s]))
+                )
+                  reveals.set(id, (reveals.get(id) ?? 0) + 1);
+              for (const id of copies) {
+                const d = byId(id);
+                const drawnIn = (c: Capture) =>
+                  d.section
+                    .filter(onBoard)
+                    .some((s) => !!c.rows[s]?.copy.includes(d.board));
+                if (drawnIn(ca))
+                  problems.push(`${at}: ${id}'s text drawn before ${t}`);
+                if (!drawnIn(cb))
+                  problems.push(`${at}: ${id}'s text not drawn after ${t}`);
+                else reveals.set(id, (reveals.get(id) ?? 0) + 1);
+              }
+              if (JSON.stringify(ca.tokens) !== JSON.stringify(cb.tokens))
+                problems.push(`${at}: the palette changes`);
+              pairs++;
+            }
+          // Each row draws only what its own deviations allow: two
+          // variants that agree on the deviations naming the row, its
+          // ancestors or its descendants draw it the same (its text and
+          // its keys), whatever else is pending.
+          const ids = [
+            ...new Set(variants.flatMap((v) => [...v.pending, ...v.copies])),
+          ];
+          for (const row of bt.rows) {
+            const own = ids.filter((id) =>
+              byId(id)
+                .section.filter(onBoard)
+                .some((s) => lineage(sections, s).has(row.id))
+            );
+            const seen = new Map<string, { key: string; drawn: string }>();
+            for (const v of variants) {
+              const cap = spec.boards[board]?.captures[v.key];
+              if (!cap) {
+                problems.push(`${board} ${v.key}: missing`);
+                continue;
+              }
+              const sig = [...v.pending, ...v.copies]
+                .filter((id) => own.includes(id))
+                .sort()
+                .join("+");
+              const now = drawn(cap.rows[row.id]);
+              const had = seen.get(sig);
+              if (!had) seen.set(sig, { key: v.key, drawn: now });
+              else if (had.drawn !== now)
+                problems.push(
+                  `${board} ${row.id}: ${had.key} and ${v.key} draw it differently with [${sig}] pending`
+                );
+            }
+          }
+        }
+    }
+  // A merge its controls contradict: a reference from the wrong stage, or
+  // a target drawn at one stage and not another. Deviations whose merge
+  // leaves a row's shot as it was at every control, and with at least one
+  // control, are inert there.
+  const inert = new Map<string, Set<string>>();
+  for (const { scope, label, lifted, merges } of controls.values()) {
+    if (
+      new Set(merges.map((m) => m.from)).size > 1 &&
+      merges.every((m) => !m.changes)
+    )
+      inert.set(scope, new Set([...(inert.get(scope) ?? []), ...lifted]));
+    if (new Set(merges.map((m) => m.changes)).size > 1)
+      problems.push(
+        `${label}: its controls disagree (${[...new Set(merges.map((m) => `${m.from}: ${m.changes ? "changes" : "same"}`))].join("; ")})`
+      );
+  }
+  // Each variant's own deviations decide the row's shot: two variants that
+  // draw a row with one shot have the same deviations naming that row in
+  // force, but for inert ones. A shot from another stage shares the shot
+  // of a variant with other deviations in force.
+  for (const [at, seen] of shots) {
+    const skip = inert.get(seen[0].scope) ?? new Set<string>();
+    const bySha = new Map<string, Map<string, string>>();
+    for (const v of seen) {
+      const own = v.own.filter((d) => !skip.has(d)).join("+");
+      bySha.set(v.shot, (bySha.get(v.shot) ?? new Map()).set(own, v.key));
+    }
+    for (const owns of bySha.values())
+      if (owns.size > 1)
+        problems.push(
+          `${at}: one shot for ${[...owns]
+            .sort()
+            .map(([own, key]) => `[${own}] (${key})`)
+            .join(" and ")}`
+        );
+  }
+  return { problems: [...new Set(problems)], reveals, pairs };
+}
+
+/**
+ * The requests a spec cannot answer: a capture missing, a row it does not
+ * measure, a drawn row without a shot path and digest, or a shot whose file
+ * is missing or holds other bytes.
+ */
+function unresolved(
+  spec: SpecFile,
+  requests: StageRequest[],
+  dir: string
+): string[] {
+  const problems: string[] = [];
+  const files = new Map<string, string | null>();
+  const digest = (rel: string) => {
+    if (!files.has(rel)) {
+      const f = path.join(dir, rel);
+      files.set(rel, existsSync(f) ? sha256(readFileSync(f)) : null);
+    }
+    return files.get(rel);
+  };
+  for (const r of requests) {
+    const at = `[${r.stage.join(", ")}] ${r.board} ${r.key}`;
+    const cap = spec.boards[r.board]?.captures[r.key];
+    if (!cap) {
+      problems.push(`${at}: missing (${r.rows.join(", ")})`);
+      continue;
+    }
+    for (const id of r.rows)
+      if (!(id in cap.rows)) problems.push(`${at}: ${id} not measured`);
+    for (const [id, row] of Object.entries(cap.rows)) {
+      if (!row) continue;
+      if (!row.shot || !row.shotSha) {
+        problems.push(`${at}: ${id} has no shot`);
+        continue;
+      }
+      const got = digest(row.shot);
+      if (got === null) problems.push(`${at}: ${id} ${row.shot} missing`);
+      else if (got !== row.shotSha)
+        problems.push(`${at}: ${id} ${row.shot} holds other bytes`);
+    }
+  }
+  return problems;
+}
+
+/** What a row draws, beside where it sits: its text and its keys' labels. */
+const drawn = (row: RowMeasure | null | undefined) =>
+  row
+    ? JSON.stringify({
+        copy: row.copy,
+        keys: row.keys.map((k) => `${k.key} ${k.label}`),
+      })
+    : "absent";
+
+/** Everything a row's measure holds but its place on the page. */
+const measured = (row: RowMeasure | null | undefined) =>
+  row
+    ? JSON.stringify({
+        copy: row.copy,
+        keys: row.keys,
+        shows: row.shows,
+        shotSha: row.shotSha,
+      })
+    : "absent";
+
+/** A row's ancestors and descendants in sections.json, and itself. */
+function lineage(sections: Sections, id: string): Set<string> {
+  const parent = new Map(sections.rows.map((r) => [r.id, r.parent]));
+  const up = (x: string) => {
+    const out: string[] = [];
+    for (let p = parent.get(x); p; p = parent.get(p)) out.push(p);
+    return out;
+  };
+  return new Set([
+    id,
+    ...up(id),
+    ...sections.rows.filter((r) => up(r.id).includes(id)).map((r) => r.id),
+  ]);
+}
+
+/**
+ * A runner that prints every board's capture plans, keyed by board and
+ * capture key, as the planner in a scripts/boards copy makes them from a
+ * boards directory.
+ */
+const PLANS_RUNNER = `const path = require("node:path");
+const { readFileSync } = require("node:fs");
+const [scripts, dir] = process.argv.slice(2);
+const plan = require(path.join(scripts, "plan.ts"));
+const model = require(path.join(scripts, "model.ts"));
+const manifest = model.readJson(path.join(dir, "manifest.json"));
+const sections = model.readJson(path.join(dir, "sections.json"));
+const register = {
+  deviations: model.parseDeviations(readFileSync(path.join(dir, "deviations.md"), "utf8")),
+  merged: model.readJson(path.join(dir, "merged.json")),
+};
+const out = {};
+for (const [board, pin] of Object.entries(manifest.boards)) {
+  out[board] = {};
+  for (const bt of plan.boardThemes(sections, board, pin.width))
+    for (const p of plan.plannedCaptures(sections, bt, register))
+      out[board][p.key] = JSON.stringify({ toggle: bt.toggle, plan: p });
+}
+process.stdout.write(JSON.stringify(out));
+`;
+
+/**
+ * Every board's capture plans at a commit, each made by that commit's own
+ * planner from that commit's board inputs: board → key → plan.
+ */
+function plansAt(sha: string): Record<string, Record<string, string>> {
+  const dir = tmp("fidelity-plans-");
+  try {
+    const archive = spawnSync(
+      "git",
+      [
+        "archive",
+        "--format=tar",
+        sha,
+        "scripts/boards",
+        ...[
+          "manifest.json",
+          "sections.json",
+          "deviations.md",
+          "merged.json",
+        ].map((f) => `docs/boards/${f}`),
+      ],
+      { cwd: ROOT, env: cleanEnv(), maxBuffer: 1 << 28 }
+    );
+    expect(archive.status, `git archive ${sha}`).toBe(0);
+    const untar = spawnSync("tar", ["-x", "-C", dir], {
+      input: archive.stdout,
+    });
+    expect(untar.status).toBe(0);
+    const runner = path.join(dir, "plans.ts");
+    writeFileSync(runner, PLANS_RUNNER);
+    const run = spawnSync(
+      path.join(ROOT, "node_modules/.bin/tsx"),
+      [runner, path.join(dir, "scripts/boards"), path.join(dir, "docs/boards")],
+      { cwd: ROOT, env: childEnv(), encoding: "utf8", maxBuffer: 1 << 28 }
+    );
+    expect(run.status, `plans at ${sha}: ${run.stderr}`).toBe(0);
+    return JSON.parse(run.stdout) as Record<string, Record<string, string>>;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** The blob of every committed file under docs/boards/ref/, by path. */
+const refBlobs = (sha: string) =>
+  new Map(
+    git(["ls-tree", "-r", sha, "--", "docs/boards/ref/"])
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => {
+        const [meta, file] = l.split("\t");
+        return [file.slice("docs/boards/".length), meta.split(" ")[2]];
+      })
+  );
+
+/**
+ * The pre-existing captures PRV-30 re-renders, the one class of exception
+ * the ticket's 2026-12-01 amendment names: bare keys (no deviation pending)
+ * that the check reads only once PRV-6 has merged, which the base drew with
+ * D7's or D8's text left out although D7 and D8 have expired there. Per
+ * board and key, each row whose entry may differ from the base, with the
+ * fields that differ (drawing the line moves the rows below it). Every
+ * other row of these captures, and every other pre-existing capture,
+ * equals the base.
+ */
+const PRV30_RERENDERED: Record<string, Record<string, string>> = {
+  [RANGE_LIGHT]: {
+    "light/plate-next":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "light/plate-next-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "light/plate-prev":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "light/plate-prev-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "light/tab-finance":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "light/tab-finance-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "light/tab-testing":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "light/tab-testing-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+  },
+  [RANGE_DARK]: {
+    "dark/plate-next":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "dark/plate-next-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "dark/plate-prev":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/plate-prev-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/tab-finance":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "dark/tab-finance-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "dark/tab-testing":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/tab-testing-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+  },
+  [RANGE_PHONE]: {
+    "dark/plate-next":
+      "home/holly:box home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "dark/plate-next-rm":
+      "home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "dark/plate-prev":
+      "home/holly:box,shot,shotSha home/people:box,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/plate-prev-rm":
+      "home/holly:box,shotSha home/people:box,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/tab-finance":
+      "home/holly:box home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "dark/tab-finance-rm":
+      "home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "dark/tab-testing":
+      "home/holly:box,shot,shotSha home/people:box,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/tab-testing-rm":
+      "home/holly:box,shotSha home/people:box,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "light/plate-next":
+      "home/holly:box home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "light/plate-next-rm":
+      "home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "light/plate-prev":
+      "home/holly:box,shot,shotSha home/people:box,shot,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shot,shotSha home/writing:box",
+    "light/plate-prev-rm":
+      "home/holly:box,shotSha home/people:box,shot,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shot,shotSha home/writing:box",
+    "light/tab-finance":
+      "home/holly:box home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "light/tab-finance-rm":
+      "home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "light/tab-testing":
+      "home/holly:box,shot,shotSha home/people:box,shot,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shot,shotSha home/writing:box",
+    "light/tab-testing-rm":
+      "home/holly:box,shotSha home/people:box,shot,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shot,shotSha home/writing:box",
+  },
+};
+
+/**
+ * The one pre-existing capture whose plan is unchanged but whose shot moved,
+ * named by the 2026-12-01 amendment: regen files a shot under the first
+ * capture in plan order that makes it, and the base's name for this one
+ * came from `light/plate-prev`, which now draws D8 and makes another shot.
+ * No capture labelled `plate-prev` makes these bytes any more, so the base
+ * path cannot be kept without regen remembering old paths. The digest and
+ * bytes are the base's.
+ */
+const PRV30_MOVED = [
+  {
+    board: RANGE_PHONE,
+    key: "dark/theme-reveal+pre-D5+D9-rm",
+    row: "home/work",
+    from: "ref/range-phone/home.work-plate-prev-390-light.webp",
+    to: "ref/range-phone/home.work-plate-next-390-light.webp",
+  },
+];
+
+/**
+ * How a capture's rows differ from another's: each differing row with the
+ * fields that differ, `row:field,field`, in row order.
+ */
+const rowChanges = (was: Capture, now: Capture) =>
+  [...new Set([...Object.keys(was.rows), ...Object.keys(now.rows)])]
+    .sort()
+    .flatMap((id) => {
+      const a = was.rows[id];
+      const b = now.rows[id];
+      if (JSON.stringify(a) === JSON.stringify(b)) return [];
+      if (!a || !b) return [`${id}:${a ? "gone" : "new"}`];
+      const fields = [...new Set([...Object.keys(a), ...Object.keys(b)])]
+        .sort()
+        .filter(
+          (f) =>
+            JSON.stringify(a[f as keyof RowMeasure]) !==
+            JSON.stringify(b[f as keyof RowMeasure])
+        );
+      return [`${id}:${fields.join(",")}`];
+    })
+    .join(" ");
+
+/** Each commit's capture plans, made once per run. */
+const plansMemo = new Map<string, Record<string, Record<string, string>>>();
+const plansOnce = (sha: string) => {
+  if (!plansMemo.has(sha)) plansMemo.set(sha, plansAt(sha));
+  return plansMemo.get(sha)!;
+};
+
+/**
+ * What PRV-30's PR changed in the committed references, judged with each
+ * side's own planner: the boards whose plans differ, the captures the head
+ * adds, the captures whose plan the head changes (re-planned), and every
+ * problem: a re-planned capture that is not one PRV30_RERENDERED names, is
+ * not a bare key, is read at a stage where the copy row it now draws is
+ * still in force, changes its plan beyond dropping that row's omission, or
+ * differs from the base in any row or field the table does not name; a
+ * pre-existing capture whose plan is unchanged but whose entry, shot path or
+ * reference bytes differ, beyond the shot PRV30_MOVED names; a capture the
+ * head drops; an unaffected board whose entry or files differ; and an opener
+ * `tab-sites` capture off its base path or digest. `plant` edits the head's
+ * spec and reference blobs first, for the scenarios' planted defects.
+ */
+function prv30Changes(
+  range: PrRange,
+  plant?: (spec: SpecFile, blobs: Map<string, string>) => void
+) {
+  const fork = forkOf(range);
+  const base = inputsAt(fork);
+  const head = inputsAt(range.head);
+  const before = plansOnce(fork);
+  const after = plansOnce(range.head);
+  const boards = Object.keys(head.manifest.boards).sort();
+  const affected = boards.filter(
+    (b) => JSON.stringify(before[b]) !== JSON.stringify(after[b])
+  );
+  const added: Record<string, string[]> = {};
+  const replanned: Record<string, string[]> = {};
+  const problems: string[] = [];
+  const baseBlobs = refBlobs(fork);
+  const headBlobs = refBlobs(range.head);
+  plant?.(head.spec, headBlobs);
+  const prefix = (board: string) => `ref/${board.replace(/\.dc\.html$/, "")}/`;
+  // The copy rows with an expiry that leave text out, by the text.
+  const expiringOmits = new Map(
+    head.register.deviations
+      .filter((d) => d.property === "copy" && d.built === "" && d.expires)
+      .map((d) => [d.board, d])
+  );
+  // What the check reads at every expiry stage, from the head's inputs.
+  const requests = stageRequests({
+    dir: BOARDS,
+    sections: head.sections,
+    manifest: head.manifest,
+    spec: head.spec,
+    deviations: head.register.deviations,
+    merged: head.register.merged,
+  });
+  const moved = new Map(
+    PRV30_MOVED.map((m) => [`${m.board} ${m.key} ${m.row}`, m])
+  );
+  const movedSeen = new Set<string>();
+  for (const board of boards) {
+    if (!affected.includes(board)) {
+      if (
+        JSON.stringify(head.spec.boards[board]) !==
+        JSON.stringify(base.spec.boards[board])
+      )
+        problems.push(`${board}: its spec.json entry differs from the base`);
+      for (const f of new Set([...baseBlobs.keys(), ...headBlobs.keys()]))
+        if (
+          f.startsWith(prefix(board)) &&
+          baseBlobs.get(f) !== headBlobs.get(f)
+        )
+          problems.push(`${f}: differs from the base`);
+      continue;
+    }
+    const { captures: was, ...wasMeta } = base.spec.boards[board];
+    const { captures: now, ...nowMeta } = head.spec.boards[board];
+    if (JSON.stringify(nowMeta) !== JSON.stringify(wasMeta))
+      problems.push(`${board}: its pins or photos differ from the base`);
+    added[board] = Object.keys(after[board]).filter(
+      (k) => !(k in before[board])
+    );
+    replanned[board] = Object.keys(before[board]).filter(
+      (k) => k in after[board] && after[board][k] !== before[board][k]
+    );
+    const named = PRV30_RERENDERED[board] ?? {};
+    if (
+      JSON.stringify([...replanned[board]].sort()) !==
+      JSON.stringify(Object.keys(named).sort())
+    )
+      problems.push(
+        `${board}: re-planned [${[...replanned[board]].sort().join(", ")}], named [${Object.keys(named).sort().join(", ")}]`
+      );
+    for (const k of Object.keys(before[board]))
+      if (!(k in after[board]))
+        problems.push(`${board} ${k}: no longer planned`);
+    for (const k of Object.keys(after[board]))
+      if (!now[k]) problems.push(`${board} ${k}: planned, not in spec.json`);
+    // The base files the base's captures of this board name, so a row that
+    // keeps its path is checked against the bytes it had.
+    const unchangedFile = (rel: string) =>
+      headBlobs.get(rel) === baseBlobs.get(rel);
+    for (const k of Object.keys(was)) {
+      if (!now[k]) {
+        problems.push(`${board} ${k}: dropped from spec.json`);
+        continue;
+      }
+      const { rows: wasRows, ...wasRest } = was[k];
+      const { rows: nowRows, ...nowRest } = now[k];
+      if (JSON.stringify(nowRest) !== JSON.stringify(wasRest))
+        problems.push(`${board} ${k}: its motion or palette differs`);
+      if (replanned[board].includes(k)) {
+        // A named re-render: a bare key, read only where the copy row whose
+        // omission it drops has expired, its plan otherwise the base's, and
+        // only the named rows and fields changed.
+        type Planned = { toggle: boolean; plan: PlannedCapture };
+        const a = JSON.parse(before[board][k]) as Planned;
+        const b = JSON.parse(after[board][k]) as Planned;
+        if (k.includes("+pre-"))
+          problems.push(`${board} ${k}: re-planned but not a bare key`);
+        const left = [...a.plan.hide.map((h) => JSON.stringify(h))];
+        for (const h of b.plan.hide) {
+          const i = left.indexOf(JSON.stringify(h));
+          if (i < 0)
+            problems.push(`${board} ${k}: adds the hide ${h.selector}`);
+          else left.splice(i, 1);
+        }
+        const dropped = left.map((s) => JSON.parse(s) as Hide);
+        if (!dropped.length)
+          problems.push(`${board} ${k}: re-planned without dropping a hide`);
+        const reads = requests.filter((r) => r.board === board && r.key === k);
+        if (!reads.length)
+          problems.push(`${board} ${k}: no expiry stage reads it`);
+        for (const h of dropped) {
+          const d = h.mode === "omit" ? expiringOmits.get(h.text ?? "") : null;
+          if (!d) {
+            problems.push(`${board} ${k}: drops the hide ${h.selector}`);
+            continue;
+          }
+          for (const r of reads)
+            if (!r.stage.includes(d.expires!))
+              problems.push(
+                `${board} ${k}: read at [${r.stage.join(", ")}] while ${d.id} is in force`
+              );
+        }
+        if (
+          JSON.stringify({ ...a, plan: { ...a.plan, hide: [] } }) !==
+          JSON.stringify({ ...b, plan: { ...b.plan, hide: [] } })
+        )
+          problems.push(`${board} ${k}: its plan changed beyond its hides`);
+        const changes = rowChanges(was[k], now[k]);
+        if (changes !== named[k])
+          problems.push(
+            `${board} ${k}: changes [${changes}], named [${named[k] ?? ""}]`
+          );
+        const listed = new Set(
+          (named[k] ?? "").split(" ").map((c) => c.split(":")[0])
+        );
+        for (const [id, row] of Object.entries(nowRows))
+          if (row?.shot && !listed.has(id) && !unchangedFile(row.shot))
+            problems.push(
+              `${board} ${k} ${id}: ${row.shot} differs from the base`
+            );
+        continue;
+      }
+      // A pre-existing variant whose plan is unchanged: its entry, shot
+      // paths included, and its reference files as at the base, beyond the
+      // one moved shot PRV30_MOVED names.
+      const asWas = { ...now[k], rows: { ...nowRows } };
+      for (const [id, row] of Object.entries(nowRows)) {
+        const m = moved.get(`${board} ${k} ${id}`);
+        if (!m || !row) continue;
+        movedSeen.add(`${board} ${k} ${id}`);
+        const old = wasRows[id];
+        if (
+          old?.shot !== m.from ||
+          row.shot !== m.to ||
+          row.shotSha !== old.shotSha ||
+          headBlobs.get(m.to) !== baseBlobs.get(m.from)
+        )
+          problems.push(
+            `${board} ${k} ${id}: not moved as named (${old?.shot} -> ${row.shot})`
+          );
+        asWas.rows[id] = { ...row, shot: old?.shot };
+      }
+      if (JSON.stringify(asWas) !== JSON.stringify(was[k]))
+        problems.push(`${board} ${k}: its entry differs from the base`);
+      for (const [id, row] of Object.entries(nowRows))
+        if (
+          row?.shot &&
+          !moved.has(`${board} ${k} ${id}`) &&
+          !unchangedFile(row.shot)
+        )
+          problems.push(
+            `${board} ${k} ${id}: ${row.shot} differs from the base`
+          );
+    }
+  }
+  for (const m of moved.keys())
+    if (!movedSeen.has(m)) problems.push(`${m}: the named move is not there`);
+  // Every opener tab-sites capture keeps its base path and digest (owner,
+  // 2026-11-27).
+  let tabSites = 0;
+  for (const board of RANGE_BOARDS)
+    for (const [k, cap] of Object.entries(base.spec.boards[board].captures)) {
+      if (!/^(light|dark)\/tab-sites(\+pre-[^-]+)?(-rm)?$/.test(k)) continue;
+      const was = cap.rows["home/opener"];
+      if (!was?.shot) continue;
+      const now = head.spec.boards[board].captures[k]?.rows["home/opener"];
+      if (
+        now?.shot !== was.shot ||
+        now?.shotSha !== was.shotSha ||
+        headBlobs.get(was.shot) !== baseBlobs.get(was.shot)
+      )
+        problems.push(`${board} ${k} home/opener: off its base path or digest`);
+      tabSites++;
+    }
+  if (!tabSites) problems.push("no opener tab-sites capture at the base");
+  return { fork, base, head, affected, added, replanned, problems };
+}
+
+/**
+ * PRV-30's part of "regenerates the affected board references exactly".
+ * Committed: every pre-existing capture whose plan is unchanged keeps its
+ * entry, shot paths and reference bytes, and every opener tab-sites capture
+ * its base path and digest. With the pinned runtime: regenerating the
+ * affected boards from the head's committed tree, one board per run,
+ * reproduces spec.json byte for byte and every reference path and byte,
+ * with nothing extra.
+ */
+async function prv30RegeneratesExactly(range: PrRange) {
+  const { affected, problems } = prv30Changes(range);
+  expect(problems).toEqual([]);
+  expect(affected.length).toBeGreaterThan(0);
+  if (!pinnedRuntime()) {
+    test.info().annotations.push({ type: "partial", description: NO_RUNTIME });
+    return;
+  }
+  const dir = tmp("fidelity-prv30-");
+  try {
+    const archive = spawnSync(
+      "git",
+      ["archive", "--format=tar", range.head, "docs/boards"],
+      { cwd: ROOT, env: cleanEnv(), maxBuffer: 1 << 30 }
+    );
+    expect(archive.status).toBe(0);
+    const untar = spawnSync("tar", ["-x", "-C", dir], {
+      input: archive.stdout,
+    });
+    expect(untar.status).toBe(0);
+    const work = path.join(dir, "docs/boards");
+    const committed = snapshot(work);
+    for (const board of affected) {
+      const run = await regen(work, { BOARDS_CACHE: runtimeCache() }, [
+        "--board",
+        board,
+      ]);
+      expect(run.status, `${board}: ${run.stderr}`).toBe(0);
+    }
+    expect(snapshot(work)).toEqual(committed);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
