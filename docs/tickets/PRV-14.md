@@ -9,7 +9,7 @@ PRV-14
 - **Depends on:** PRV-4 (`Header`, `FilterGroup`), PRV-8 (the photo script, for the life covers), PRV-22 (the
   board rows and the fidelity suite AC 9 uses).
 - **Scope:**
-  - **Files:** may touch only `lib/posts-schema.ts`, the post loader in `lib/`, `types/index.ts`, the frontmatter
+  - **Files:** may touch only `lib/posts-schema.ts`, the post loader in `lib/` (and `yaml` in `package.json` for it), `types/index.ts`, the frontmatter
     of `content/blog/*.mdx`, `app/blog/`, `components/blog/`, the Writing link logic in
     `components/layout/Header.tsx`, the `.prose` block of `app/globals.css`, the covers under `public/blog/`, the
     redirects in `next.config.*`, `e2e/fixtures/urls.json`, `e2e/writing.spec.ts`, `e2e/blog-rework.spec.ts` and

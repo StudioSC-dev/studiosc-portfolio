@@ -1,6 +1,7 @@
 import { readdir, readFile } from "fs/promises";
 import { join } from "path";
 import matter from "gray-matter";
+import { parse as parseYaml } from "yaml";
 import type { BlogPost, Project } from "@/types";
 import { calculateReadingTime } from "./utils";
 import {
@@ -66,7 +67,9 @@ function parsePost(
   }
   let parsedFile: ReturnType<typeof matter>;
   try {
-    parsedFile = matter(fileContents);
+    // An options object skips gray-matter's content cache, whose hits drop
+    // the raw `matter` text this loader reads.
+    parsedFile = matter(fileContents, {});
   } catch (error) {
     return invalidPost(
       file,
@@ -74,12 +77,19 @@ function parsePost(
     );
   }
   const { content } = parsedFile;
-  // YAML would turn an unquoted date into a Date and roll an impossible day
-  // (2026-02-30) or a timestamp onto another day, so the date is read as
-  // written and the schema judges the text.
-  const data: Record<string, unknown> = { ...parsedFile.data };
-  const written = /^date:[ \t]*(.*?)[ \t]*(?:#.*)?$/m.exec(parsedFile.matter);
-  if (written) data.date = written[1].replace(/^(["'])(.*)\1$/, "$2");
+  // The front matter is parsed with the YAML 1.2 core schema, which has no
+  // timestamp type, so `date: 2026-02-30` stays the text the author wrote
+  // (gray-matter's own parser would turn it into a Date and roll it onto
+  // another day). The date schema then judges that text.
+  let data: unknown;
+  try {
+    data = parseYaml(parsedFile.matter, { schema: "core" }) ?? {};
+  } catch (error) {
+    return invalidPost(
+      file,
+      error instanceof Error ? error.message : String(error)
+    );
+  }
   const parsed = postFrontmatterSchema.safeParse(data);
   if (!parsed.success) {
     return invalidPost(

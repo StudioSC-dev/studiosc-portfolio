@@ -285,6 +285,8 @@ function badPosts(): BadPost[] {
     unquoted("unquoted impossible day", "2026-02-30"),
     unquoted("unquoted timestamp", "2026-01-02T23:30:00-08:00"),
     unquoted("unquoted space timestamp", "2026-01-02 23:30:00 +08:00"),
+    // No space before `#`: YAML reads it as part of the value, not a comment.
+    unquoted("unquoted date glued to hash", "2026-01-02#suffix"),
     bad("unknown project", { projectSlug: "no-such-project" }),
     bad("life without cover", { category: "life" }),
     bad("life cover missing alt", {
@@ -484,6 +486,18 @@ test.describe("writing", () => {
         path.join(control, "unquoted-date.mdx"),
         frontmatter({}).replace('date: "2026-01-02"', "date: 2026-01-03")
       );
+      // Valid YAML spellings of a date: a quoted key, and a comment after a space.
+      writeFileSync(
+        path.join(control, "quoted-key.mdx"),
+        frontmatter({}).replace('date: "2026-01-02"', '"date": 2026-01-04')
+      );
+      writeFileSync(
+        path.join(control, "date-comment.mdx"),
+        frontmatter({}).replace(
+          'date: "2026-01-02"',
+          "date: 2026-01-05 # written on the day"
+        )
+      );
       dirs["control"] = control;
 
       const runner = path.join(root, "run.ts");
@@ -527,6 +541,8 @@ main();
       expect(results["control"]).toMatch(/^ok:/);
       expect(results["control"]).toContain("life-fixture");
       expect(results["control"]).toContain("unquoted-date@2026-01-03");
+      expect(results["control"]).toContain("quoted-key@2026-01-04");
+      expect(results["control"]).toContain("date-comment@2026-01-05");
       // An absent post is still null, not an error.
       expect(results["absent"]).toBe("null");
       expect(results["absent-reserved"]).toBe("null");
@@ -1494,6 +1510,8 @@ main();
     const FILES = [
       "lib/posts-schema.ts",
       "lib/mdx.ts",
+      "package.json",
+      "package-lock.json",
       "types/index.ts",
       "content/blog/",
       "app/blog/",
@@ -1523,14 +1541,14 @@ main();
         "e2e/guards.spec.ts",
         "public/img/seth-400.webp",
         "public/blog/x/cover-400.webp",
-        "package.json",
+        "tsconfig.json",
       ])
     ).toEqual([
       "components/range/Range.tsx",
       "lib/utils.ts",
       "e2e/guards.spec.ts",
       "public/img/seth-400.webp",
-      "package.json",
+      "tsconfig.json",
     ]);
 
     const own = ownPr();
