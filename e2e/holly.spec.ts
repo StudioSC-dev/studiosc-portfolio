@@ -392,8 +392,9 @@ test("pile moves", async ({ page }, testInfo) => {
     // The arrow keys move the pile only while focus is within it.
     await button(page, NEXT).focus();
     await page.keyboard.press("ArrowRight");
+    await check(1, "right with focus on a button");
     await page.keyboard.press("ArrowLeft");
-    await check(1, "arrows with focus on a button");
+    await check(1, "left with focus on a button");
     await page.evaluate(() => (document.activeElement as HTMLElement).blur());
     await page.keyboard.press("ArrowRight");
     await check(1, "arrows with focus on the page");
