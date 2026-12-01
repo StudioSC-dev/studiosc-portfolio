@@ -215,7 +215,14 @@ let sitePromise: Promise<Site> | null = null;
 
 /** The fixture site, started on first use and stopped after this file. */
 function fixtureSite(): Promise<Site> {
-  sitePromise ??= startSite(copyRepo("site"), "fixture site");
+  if (!sitePromise) {
+    const dir = copyRepo("site");
+    // Files under public/ are known when the server starts, so a case's own
+    // screenshots are placed before the build.
+    for (const file of ["lead", "one"])
+      writePublic(dir, `work/${FIXTURE_PREFIX}own-files/${file}.webp`, WEBP);
+    sitePromise = startSite(dir, "fixture site");
+  }
   return sitePromise;
 }
 
@@ -240,8 +247,8 @@ function writeFixture(
   );
 }
 
-function writePublic(site: Site, rel: string, bytes: Buffer) {
-  const file = path.join(site.dir, "public", rel);
+function writePublic(dir: string, rel: string, bytes: Buffer) {
+  const file = path.join(dir, "public", rel);
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, bytes);
 }
@@ -749,8 +756,6 @@ test("screenshot slots", async ({ page }, testInfo) => {
   ];
   for (const [name, front] of fixtures)
     writeFixture(site, "projects", name, caseFile(front));
-  for (const file of ["lead", "one"])
-    writePublic(site, `work/${slugOf("own-files")}/${file}.webp`, WEBP);
   for (const width of WIDTHS)
     for (const [name, front] of fixtures) {
       await open(page, `/work/${slugOf(name)}`, width, site.url);
