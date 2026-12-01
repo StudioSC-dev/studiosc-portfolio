@@ -20,7 +20,7 @@ export function ThreeOfUs() {
           srcSet={[400, 800, 1200]
             .map((w) => `${THREE_OF_US.src}-${w}.webp ${w}w`)
             .join(", ")}
-          sizes="(min-width: 1360px) 75rem, calc(100vw - 2rem)"
+          sizes="(min-width: 1280px) 75rem, (min-width: 768px) calc(100vw - 5rem), calc(100vw - 2rem)"
           alt={THREE_OF_US.alt}
           width={1200}
           height={800}

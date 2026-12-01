@@ -206,6 +206,30 @@ test("section and copy", async ({ page }, testInfo) => {
     expect(served, at).toMatch(/^\/img\/us-three-(400|800|1200)\.webp$/);
   }
   expect(requests, "no request to the image optimiser").toEqual([]);
+
+  // The photo's `sizes` is the width it is drawn at, at every window width
+  // (the slot the browser picks a candidate for, not a larger one).
+  for (const size of [390, 767, 768, 800, 1024, 1279, 1280, 1440]) {
+    await page.setViewportSize({ width: size, height: 900 });
+    const photo = three(page).locator("figure img");
+    const { drawn, slot } = await photo.evaluate((el: HTMLImageElement) => {
+      const entry = el.sizes
+        .split(/,(?![^(]*\))/)
+        .map((e) => e.trim())
+        .map((e) => /^(\(.+?\))?\s*(.+)$/.exec(e)!)
+        .find(([, query]) => !query || matchMedia(query).matches)!;
+      const probe = document.createElement("div");
+      probe.style.cssText = `position:absolute;visibility:hidden;width:${entry[2]}`;
+      document.body.append(probe);
+      const slot = probe.offsetWidth;
+      probe.remove();
+      return { drawn: el.offsetWidth, slot };
+    });
+    expect(
+      Math.abs(slot - drawn),
+      `${size}px window: sizes ${slot}px`
+    ).toBeLessThanOrEqual(1);
+  }
 });
 
 // ===========================================================================
