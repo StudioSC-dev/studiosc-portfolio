@@ -139,3 +139,8 @@ Judgement calls and open items from the build, for QA and the owner.
 9. **The shared header marks Writing as current after hydration, not in the server HTML.** Server-side marking would
    add first-load JS to every route (89 B, or 21 B with a per-link client component) against the may-only-go-down
    budget and the two-client-component header guard. Orchestrator decision 2026-12-01.
+10. **Deep-link pre-filter and a stalled response.** The script that narrows `/blog/work?project=...` runs right after
+    the list in the static HTML, so if the response stalls between the list and the script, the unfiltered list could
+    briefly paint first. Static prerendered pages arrive whole in practice, and hiding the list until a script runs
+    would hide it from JS-off visitors, who must see every row. Accepted; orchestrator decision 2026-12-01.
+
