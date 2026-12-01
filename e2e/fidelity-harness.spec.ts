@@ -5093,6 +5093,8 @@ test.describe("fidelity harness", () => {
     const exact = (row: RowMeasure | null | undefined) =>
       row ? JSON.stringify({ copy: row.copy, keys: row.keys }) : "absent";
     let named = 0;
+    /** The phone's D9-and-D5-expired variants planted missing. */
+    const dropped: string[] = [];
     for (const width of d9.width as Width[])
       for (const theme of d9.theme as Theme[]) {
         if (boards.merged.includes(d9.expires!)) break;
@@ -5166,6 +5168,14 @@ test.describe("fidelity harness", () => {
             expect(
               d9HeaderKept(plans, otherShot, d9Hides, keys, header.id)
             ).toContainEqual(`${k9}: ${header.id} differs from ${kAll}`);
+            // Planted: the plan with D9 and D5 expired missing (Sol's case
+            // is light/default+pre-D15).
+            const unplanned = new Map(plans);
+            unplanned.delete(k95);
+            expect(
+              d9HeaderKept(unplanned, caps, d9Hides, keys, header.id)
+            ).toContainEqual(`${k95}: not planned`);
+            dropped.push(k95);
           }
           // The CV links: omitted while D5 is pending, drawn once it expires.
           const cv = (k: string) => row(k, "home/people")!.copy.includes("CV");
@@ -5185,8 +5195,10 @@ test.describe("fidelity harness", () => {
     if (
       !boards.merged.includes(d9.expires!) &&
       !boards.merged.includes(d5.expires!)
-    )
+    ) {
       expect(named).toBe(d9.width.length * d9.theme.length * 2);
+      expect(dropped).toContain("light/default+pre-D15");
+    }
   });
 
   test("PRV-30 changes only scoped paths", () => {
@@ -6820,7 +6832,8 @@ function stageRequests(boards: BoardsDir): StageRequest[] {
  * (the phone, per the 2026-12-01 amendment): the plan with D9 expired, and
  * with D5 expired as well, no longer carries D9's hide directives, which
  * today's plan does, and both draw the header as the board draws it with
- * nothing pending (its text, keys and shot).
+ * nothing pending (its text, keys and shot). Each named variant must be
+ * planned and captured first.
  */
 function d9HeaderKept(
   plans: Map<string, PlannedCapture>,
@@ -6830,10 +6843,13 @@ function d9HeaderKept(
   header: string
 ): string[] {
   const problems: string[] = [];
+  for (const k of new Set([keys.now, keys.d9, keys.d95, keys.all])) {
+    if (!plans.has(k)) problems.push(`${k}: not planned`);
+    if (!caps[k]) problems.push(`${k}: not captured`);
+  }
+  if (problems.length) return problems;
   const hides = (k: string, h: Hide) =>
-    (plans.get(k)?.hide ?? []).some(
-      (x) => JSON.stringify(x) === JSON.stringify(h)
-    );
+    plans.get(k)!.hide.some((x) => JSON.stringify(x) === JSON.stringify(h));
   if (!d9Hides.length) problems.push("D9 hides nothing here");
   for (const h of d9Hides) {
     if (!hides(keys.now, h))
