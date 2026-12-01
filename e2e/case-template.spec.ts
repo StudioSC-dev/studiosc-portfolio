@@ -33,7 +33,7 @@ import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
 import type { Sections } from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
-import type { BlogPost } from "../types";
+import type { BlogPost, ProjectImage, ProjectShot } from "../types";
 import {
   BAD_CATEGORIES,
   BAD_FIXTURES,
@@ -586,100 +586,176 @@ test("header facts", async ({ page }, testInfo) => {
 const lead = (page: Page) => section(page, "lead").locator("img");
 const gallery = (page: Page) => section(page, "shots");
 
-test("screenshot slots", async ({ page }, testInfo) => {
-  chromiumOnly(testInfo);
-  const alts = (l: Locator) =>
-    l.evaluateAll((els) => els.map((el) => el.getAttribute("alt")));
-  const shotsOf = (c: Case) =>
-    (c.front.screenshots ?? []) as { alt: string; caption: string }[];
+/** A 1x1 PNG, served for every Cloudinary request so the images decode offline. */
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+  "base64"
+);
+/** A 1x1 WebP, for the sources a case ships under `public/work/`. */
+const WEBP = Buffer.from(
+  "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==",
+  "base64"
+);
 
-  for (const width of WIDTHS) {
-    // Tally & Trace: its lead image and its three captioned gallery images.
-    await open(page, "/work/tallyandtrace", width);
-    await expect(section(page, "lead")).toHaveCount(1);
-    expect(await alts(lead(page))).toEqual(["TallyAndTrace Dashboard"]);
-    expect(await alts(gallery(page).locator("img"))).toEqual([
-      "TallyAndTrace Accounts View",
-      "TallyAndTrace Transactions",
-      "TallyAndTrace Light Mode",
-    ]);
-    expect(await gallery(page).locator("figcaption").allInnerTexts()).toEqual([
-      "Accounts",
-      "Transactions",
-      "Light mode",
-    ]);
+const stubCloudinary = (page: Page) =>
+  page.route("https://res.cloudinary.com/**", (route) =>
+    route.fulfill({ status: 200, contentType: "image/png", body: PNG })
+  );
 
-    // Central Command: its three screenshots over the lead and the gallery.
-    await open(page, "/work/central-command", width);
-    const cc = cases().find((c) => c.slug === "central-command")!;
-    const original = [
-      ...(await alts(lead(page))),
-      ...(await alts(gallery(page).locator("img"))),
-    ];
-    expect(original).toHaveLength(3);
-    expect(original).toEqual([
-      (cc.front.lead as { alt: string }).alt,
-      ...shotsOf(cc).map((s) => s.alt),
-    ]);
-    // They are the three the case's body showed before the template.
-    expect(original).toEqual(
-      [...cc.body.matchAll(/<img[^>]*?alt="([^"]*)"/g)].map((m) => m[1])
+/** What each image of `locator` says and loads, once it has decoded. */
+async function shown(locator: Locator) {
+  const out: { alt: string; src: string }[] = [];
+  for (let i = 0; i < (await locator.count()); i++) {
+    const img = locator.nth(i);
+    await img.scrollIntoViewIfNeeded();
+    await expect
+      .poll(() =>
+        img.evaluate(
+          (el) =>
+            (el as HTMLImageElement).complete &&
+            (el as HTMLImageElement).naturalWidth > 0
+        )
+      )
+      .toBe(true);
+    out.push(
+      await img.evaluate((el) => ({
+        alt: (el as HTMLImageElement).alt,
+        src: (el as HTMLImageElement).currentSrc,
+      }))
     );
   }
-  // Tally & Trace's four images are the four its body showed.
-  const tt = cases().find((c) => c.slug === "tallyandtrace")!;
-  const bodyAlts = [...tt.body.matchAll(/<img[^>]*?alt="([^"]*)"/g)].map(
-    (m) => m[1]
-  );
-  expect(bodyAlts).toEqual([
-    (tt.front.lead as { alt: string }).alt,
-    ...shotsOf(tt).map((s) => s.alt),
-  ]);
+  return out;
+}
 
-  // Fixtures: one and two gallery entries show exactly those; none shows
-  // neither image section.
-  test.setTimeout(900_000);
-  const site = await fixtureSite();
-  writeFixture(
-    site,
-    "projects",
-    "one-shot",
-    caseFile({ lead: image(1), screenshots: [shot(2)] })
+/** Whether `rendered` is the case's `configured` source as the site serves it. */
+function servesSource(configured: string, rendered: string): boolean {
+  if (configured.startsWith("/"))
+    return new URL(rendered).pathname === configured;
+  const upload =
+    /^(https:\/\/res\.cloudinary\.com\/dg0t8ipwi\/.*?\/upload\/)(.+)$/.exec(
+      configured
+    );
+  return (
+    upload !== null &&
+    rendered.startsWith(`${upload[1]}f_auto,q_auto,w_`) &&
+    rendered.endsWith(`/${upload[2]}`)
   );
-  writeFixture(
-    site,
-    "projects",
-    "two-shots",
-    caseFile({ lead: image(1), screenshots: [shot(2), shot(3)] })
+}
+
+/** The slots a case's frontmatter fills, as the page shows them. */
+async function expectSlots(
+  page: Page,
+  label: string,
+  front: Record<string, unknown>
+) {
+  const leadFront = front.lead as ProjectImage | undefined;
+  const shots = (front.screenshots ?? []) as ProjectShot[];
+  await expect(section(page, "lead"), label).toHaveCount(leadFront ? 1 : 0);
+  await expect(gallery(page), label).toHaveCount(shots.length ? 1 : 0);
+  const leads = await shown(lead(page));
+  expect(
+    leads.map((i) => i.alt),
+    `${label} lead`
+  ).toEqual(leadFront ? [leadFront.alt] : []);
+  if (leadFront)
+    expect(
+      servesSource(leadFront.src, leads[0].src),
+      `${label} lead source`
+    ).toBe(true);
+  const grid = await shown(gallery(page).locator("img"));
+  expect(
+    grid.map((i) => i.alt),
+    `${label} gallery`
+  ).toEqual(shots.map((x) => x.alt));
+  shots.forEach((x, i) =>
+    expect(
+      servesSource(x.src, grid[i].src),
+      `${label} gallery source ${i}`
+    ).toBe(true)
   );
-  writeFixture(site, "projects", "no-shots", caseFile());
-  writeFixture(site, "projects", "lead-only", caseFile({ lead: image(1) }));
-  for (const width of WIDTHS) {
-    await open(page, `/work/${slugOf("one-shot")}`, width, site.url);
-    expect(await alts(gallery(page).locator("img"))).toEqual([shot(2).alt]);
-    expect(await gallery(page).locator("figcaption").allInnerTexts()).toEqual([
-      shot(2).caption,
-    ]);
-    await open(page, `/work/${slugOf("two-shots")}`, width, site.url);
-    expect(await alts(lead(page))).toEqual([image(1).alt]);
-    expect(await alts(gallery(page).locator("img"))).toEqual([
-      shot(2).alt,
-      shot(3).alt,
-    ]);
-    expect(await gallery(page).locator("figcaption").allInnerTexts()).toEqual([
-      shot(2).caption,
-      shot(3).caption,
-    ]);
-    await open(page, `/work/${slugOf("lead-only")}`, width, site.url);
-    await expect(section(page, "lead")).toHaveCount(1);
-    await expect(gallery(page)).toHaveCount(0);
-    await open(page, `/work/${slugOf("no-shots")}`, width, site.url);
-    await expect(section(page, "lead")).toHaveCount(0);
-    await expect(gallery(page)).toHaveCount(0);
+  expect(
+    shots.length
+      ? await gallery(page).locator("figcaption").allInnerTexts()
+      : [],
+    `${label} captions`
+  ).toEqual(shots.map((x) => x.caption));
+  if (!leadFront && !shots.length)
     await expect(
-      page.getByRole("heading", { name: "Screenshots" })
+      page.getByRole("heading", { name: "Screenshots" }),
+      label
     ).toHaveCount(0);
-  }
+}
+
+test("screenshot slots", async ({ page }, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(900_000);
+  await stubCloudinary(page);
+
+  // The four shipped cases: each fills the slots its frontmatter names, with
+  // the sources it names, decoded.
+  for (const width of WIDTHS)
+    for (const c of cases()) {
+      await open(page, `/work/${c.slug}`, width);
+      await expectSlots(page, `${c.slug} at ${width}`, c.front);
+    }
+
+  // PRV-12 moved the images the bodies showed into frontmatter, unchanged:
+  // that holds on its own PR, and is not asserted once a later PR replaces
+  // the sources.
+  const own = ownPr();
+  if (!("skip" in own))
+    for (const c of cases().filter((x) =>
+      ["tallyandtrace", "central-command"].includes(x.slug)
+    )) {
+      const front = c.front as {
+        lead: { alt: string };
+        screenshots: { alt: string }[];
+      };
+      expect(
+        [...c.body.matchAll(/<img[^>]*?alt="([^"]*)"/g)].map((m) => m[1]),
+        `${c.slug}: the images the body showed`
+      ).toEqual([front.lead.alt, ...front.screenshots.map((x) => x.alt)]);
+    }
+
+  // Fixtures: one and two gallery entries show exactly those; a lead alone
+  // shows no gallery; none shows neither image section; a case's own WebP
+  // files under public/work load as they are.
+  const site = await fixtureSite();
+  const fixtures: [string, Record<string, unknown>][] = [
+    ["one-shot", { lead: image(1), screenshots: [shot(2)] }],
+    ["two-shots", { lead: image(1), screenshots: [shot(2), shot(3)] }],
+    ["lead-only", { lead: image(1) }],
+    ["no-shots", {}],
+    [
+      "own-files",
+      {
+        lead: {
+          src: `/work/${slugOf("own-files")}/lead.webp`,
+          width: 1200,
+          height: 800,
+          alt: "Own lead",
+        },
+        screenshots: [
+          {
+            src: `/work/${slugOf("own-files")}/one.webp`,
+            width: 1200,
+            height: 800,
+            alt: "Own one",
+            caption: "Own caption",
+          },
+        ],
+      },
+    ],
+  ];
+  for (const [name, front] of fixtures)
+    writeFixture(site, "projects", name, caseFile(front));
+  for (const file of ["lead", "one"])
+    writePublic(site, `work/${slugOf("own-files")}/${file}.webp`, WEBP);
+  for (const width of WIDTHS)
+    for (const [name, front] of fixtures) {
+      await open(page, `/work/${slugOf(name)}`, width, site.url);
+      await expectSlots(page, `${name} at ${width}`, front);
+    }
 });
 
 // ---------------------------------------------------------------------------
@@ -1254,9 +1330,11 @@ test("PRV-12 fidelity rows", async ({ browser }, testInfo) => {
   );
   expect(mine.map((r) => r.id)).toEqual(PRV12_ROWS);
   for (const row of mine) expect(row.built, row.id).toBe(true);
-  // The screenshot rows are PRV-13's and stay unbuilt.
-  for (const row of sections.rows.filter((r) => r.ticket === "PRV-13"))
-    expect(row.built, row.id).toBe(false);
+  // The screenshot rows are PRV-13's and stay unbuilt on PRV-12's own PR;
+  // PRV-13 turns them on.
+  if (!("skip" in ownPr()))
+    for (const row of sections.rows.filter((r) => r.ticket === "PRV-13"))
+      expect(row.built, row.id).toBe(false);
   expect(JSON.parse(read(MERGED))).toContain("PRV-12");
   // Each row in its first drawn state, at both widths and in both themes;
   // the contact call is drawn only at 1440.
