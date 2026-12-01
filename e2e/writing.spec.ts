@@ -1345,7 +1345,48 @@ main();
     ])
       expect(existsSync(path.join(ROOT, f)), f).toBe(false);
 
-    // Nothing animates on load.
+    // Nothing animates on load. The recorder is installed before navigation,
+    // so an effect that starts and ends inside the first half second (a
+    // brief entrance) is still seen.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __motion: string[] };
+      w.__motion = [];
+      const note = (what: string) => w.__motion.push(what);
+      for (const type of ["animationstart", "transitionrun"])
+        document.addEventListener(
+          type,
+          (e) =>
+            note(
+              `${type} ${(e as AnimationEvent).animationName ?? (e as TransitionEvent).propertyName}`
+            ),
+          true
+        );
+      const animate = Element.prototype.animate;
+      Element.prototype.animate = function (...args) {
+        note("animate()");
+        return animate.apply(this, args);
+      };
+    });
+    const motion = () =>
+      page.evaluate(
+        () => (window as unknown as { __motion: string[] }).__motion
+      );
+    // Control: a 80ms entrance effect, finished long before a 500ms sample,
+    // is recorded; sampling getAnimations() afterwards misses it.
+    await page.route("**/blog/work", async (route) => {
+      const res = await route.fetch();
+      const html = (await res.text()).replace(
+        "</head>",
+        "<style>main{animation:blip 80ms}@keyframes blip{from{opacity:.4}to{opacity:1}}</style></head>"
+      );
+      await route.fulfill({ response: res, body: html });
+    });
+    await open(page, "/blog/work");
+    await page.waitForTimeout(500);
+    expect(await motion()).toEqual(["animationstart blip"]);
+    expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
+    await page.unroute("**/blog/work");
+
     for (const route of [
       "/blog/work",
       "/blog/life",
@@ -1354,14 +1395,11 @@ main();
     ]) {
       await open(page, route);
       await page.waitForTimeout(500);
-      const running = await page.evaluate(() =>
-        document
-          .getAnimations()
-          .map(
-            (a) => `${(a as CSSAnimation).animationName ?? a.constructor.name}`
-          )
-      );
-      expect(running, route).toEqual([]);
+      expect(await motion(), route).toEqual([]);
+      expect(
+        await page.evaluate(() => document.getAnimations().length),
+        route
+      ).toBe(0);
       const animated = await page.evaluate(() =>
         [...document.querySelectorAll("main *")]
           .filter((el) => {
