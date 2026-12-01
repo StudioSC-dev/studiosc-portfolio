@@ -1405,6 +1405,9 @@ const SCOPE = [
   "lib/projects-schema.ts",
   "lib/mdx.ts",
   "e2e/fixtures/case-template/",
+  // The PRV-3 status-words spec: its case-page loop takes the plate wording
+  // the board's case plate shows.
+  "e2e/content-model.spec.ts",
   BASELINE,
   SPEC_FILE,
   SECTIONS,
@@ -1585,6 +1588,7 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
       "components/case/Header.tsx",
       "content/projects/tallyandtrace.mdx",
       "e2e/fixtures/case-template/fixtures.ts",
+      "e2e/content-model.spec.ts",
       "e2e/fixtures/perf-baseline.json",
       "docs/boards/sections.json",
     ])
