@@ -80,6 +80,7 @@ import {
   runSteps,
   shoot,
   siteContext,
+  toWebp,
 } from "../scripts/boards/capture";
 import { runtimeBytes, runtimeSource } from "../scripts/boards-regen";
 import {
@@ -1905,23 +1906,26 @@ test.describe("fidelity harness", () => {
       // a CSS transition from its resting offset; the second click of the
       // two-click state comes back to the first photo, as "Next photo of
       // Holly" does on the real boards. Only the offset's direction differs.
+      // PRV-33: and the check reports the changed line as drift.
       const deck = tmp("fidelity-deck-");
       try {
         const cache = path.join(deck, "cache");
         const env = { BOARDS_CACHE: cache, BOARDS_RUNTIME_BASE: server.url };
         const board = "fx-desktop.dc.html";
         const regenDeck = async (offset: string) => {
-          const work = path.join(deck, offset.replace(/\W+/g, "_"));
+          // A minus sign is kept, so the two offsets get directories apart.
+          const work = path.join(
+            deck,
+            offset.replace(/-/g, "m").replace(/\W+/g, "_")
+          );
           cpSync(CANVAS, work, {
             recursive: true,
             filter: (f) => path.relative(CANVAS, f) !== "ref",
           });
           const file = path.join(work, board);
           const html = readFileSync(file, "utf8");
-          const slid = html.replace(
-            "</style>",
-            `.frame.holly img { transform: ${offset}; transition: transform 220ms ease; }\n.frame.holly img.on { transform: none; }\n</style>`
-          );
+          const css = deckCss(offset);
+          const slid = html.replace("</style>", `${css}\n</style>`);
           expect(slid, "the deck edit applied").not.toBe(html);
           writeFileSync(file, slid);
           const manifest = readJson<Manifest>(path.join(work, "manifest.json"));
@@ -1946,6 +1950,7 @@ test.describe("fidelity harness", () => {
           expect(run.status, run.stderr).toBe(0);
           const spec = readSpec(path.join(work, "spec.json"));
           return {
+            work,
             json: JSON.stringify(spec.boards[board]),
             slides: spec.boards[board].captures["light/holly-3"].motion
               .filter((m) => m.name === "transition:transform")
@@ -1964,6 +1969,60 @@ test.describe("fidelity harness", () => {
           right.slides.map((m) => m.replace("x+y-", "x-y+"))
         );
         expect(left.json).not.toBe(right.json);
+
+        // The site's deck slides in from the right. Checked against the
+        // right-hand board it matches; against the board whose pile now
+        // slides in from the left, each changed line is reported.
+        const checkDeck = async (work: string) => {
+          server.setDrift({ css: deckCss("translate(12px, -4px)") });
+          try {
+            const result = await checkSite({
+              dir: work,
+              baseURL: server.url,
+              browser,
+              only: {
+                rows: ["fx/holly"],
+                states: ["holly-3"],
+                widths: ["1440"],
+                themes: ["light"],
+                rm: false,
+              },
+            });
+            expect(result.checked).toContain("fx/holly holly-3 1440 light");
+            return result.failures;
+          } finally {
+            server.setDrift(null);
+          }
+        };
+        expect(
+          (await checkDeck(right.work)).map(describeFailure),
+          "the right-hand deck against the right-hand board"
+        ).toEqual([]);
+        const drifted = await checkDeck(left.work);
+        for (const key of ["image:0", "row"])
+          for (const [was, now] of [
+            ["enter x-y+", "enter x+y-"],
+            ["exit x-y+", "exit x+y-"],
+          ])
+            expectFailure(
+              drifted,
+              {
+                section: "fx/holly",
+                state: "holly-3",
+                width: "1440",
+                theme: "light",
+                property: `motion ${key} direction`,
+                expected: `transition:transform ${was}`,
+                actual: `transition:transform ${now}`,
+              },
+              `the left-hand board's ${key} ${was}`
+            );
+        expect(
+          drifted
+            .filter((f) => !/^motion (image:0|row) direction$/.test(f.property))
+            .map(describeFailure),
+          "only the direction lines drift"
+        ).toEqual([]);
       } finally {
         rmSync(deck, { recursive: true, force: true });
       }
@@ -7683,3 +7742,743 @@ async function prv30RegeneratesExactly(range: PrRange) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+/**
+ * PRV-33: repeated-click motion and the opener's settled shot do not depend
+ * on timing, and both sides record a repeated click alike.
+ */
+test.describe("motion and opener captures", () => {
+  test("motion and opener captures do not depend on timing", async () => {
+    chromiumOnly();
+    // Each frame case captures its state five times, every row shot.
+    test.setTimeout(60 * 60_000);
+
+    // AC1: a root-cause record for each instability, citing its cases.
+    const doc = readFileSync(path.join(ROOT, TICKET_33), "utf8");
+    const at = doc.indexOf("\n## Root cause\n");
+    expect(at, "a Root cause section").toBeGreaterThan(0);
+    const records = doc
+      .slice(at)
+      .split(/\n## (?!Root cause)/)[0]
+      .split("\n### ")
+      .slice(1);
+    for (const [title, row] of [
+      ["Repeated-click start direction", "home/holly"],
+      ["Opener `tab-sites` frame", "home/opener"],
+    ]) {
+      const record = records.find((r) => r.startsWith(title));
+      expect(record, `a root-cause record: ${title}`).toBeDefined();
+      expect(record, `${title} names ${row}`).toContain(`\`${row}\``);
+    }
+    for (const c of TIMING_CASES) {
+      const record = records.find((r) => r.includes(`\`${c.id}\``));
+      expect(record, `a root-cause record cites ${c.id}`).toBeDefined();
+      expect(record, `${c.id}'s record names ${c.row}`).toContain(
+        `\`${c.row}\``
+      );
+      expect(record, `${c.id}'s record names ${c.board}`).toContain(
+        `\`${c.board}\``
+      );
+    }
+
+    // AC2: the same two conditions, at the base and at the head.
+    const runtime = pinnedRuntime33();
+    test.skip(!runtime, NO_RUNTIME_33);
+    const manifest = readJson<Manifest>(path.join(BOARDS, "manifest.json"));
+    const sections = readJson<Sections>(path.join(BOARDS, "sections.json"));
+    const register = {
+      deviations: parseDeviations(
+        readFileSync(path.join(BOARDS, "deviations.md"), "utf8")
+      ),
+      merged: readJson<string[]>(path.join(BOARDS, "merged.json")),
+    };
+    const committed = readSpec(path.join(BOARDS, "spec.json"));
+    const archives = new Map<string, string>();
+    /** The capture code at a revision, from a git archive of it. */
+    const codeAt = (rev: string): CaptureCode => {
+      let dir = archives.get(rev);
+      if (!dir) {
+        dir = tmp("fidelity-prv33-base-");
+        archives.set(rev, dir);
+        const archive = spawnSync(
+          "git",
+          ["archive", "--format=tar", rev, "scripts/boards"],
+          { cwd: ROOT, env: cleanEnv(), maxBuffer: 1 << 28 }
+        );
+        expect(archive.status).toBe(0);
+        const untar = spawnSync("tar", ["-x", "-C", dir], {
+          input: archive.stdout,
+        });
+        expect(untar.status).toBe(0);
+        symlinkSync(
+          path.join(ROOT, "node_modules"),
+          path.join(dir, "node_modules")
+        );
+      }
+      return createRequire(__filename)(
+        path.join(dir, "scripts/boards/capture.ts")
+      ) as CaptureCode;
+    };
+    const head: CaptureCode = {
+      boardContext,
+      load,
+      captureState,
+      rowQueries,
+      shoot,
+    };
+    const browser = await chromium.launch({ args: RASTER_ARGS });
+
+    /**
+     * One capture of a case's board, as regeneration makes it: every row the
+     * board-theme draws is measured and shot in turn. Returns the case row's
+     * recorded motion, or the WebP digest of its shot.
+     */
+    const observe = async (
+      code: CaptureCode,
+      c: TimingCase,
+      key: string,
+      condition: "normal" | "reproduced"
+    ) => {
+      const width = manifest.boards[c.board].width;
+      const bt = boardThemes(sections, c.board, width).find(
+        (t) => t.theme === c.theme
+      )!;
+      const plan = plannedCaptures(sections, bt, register).find(
+        (p) => p.key === key
+      );
+      expect(plan, `${c.board} plans ${key}`).toBeDefined();
+      const ctx = await code.boardContext(
+        browser,
+        sections,
+        BOARDS,
+        manifest,
+        runtime!,
+        { width, reducedMotion: plan!.rm }
+      );
+      const page = await ctx.newPage();
+      const undo =
+        condition === "reproduced"
+          ? c.kind === "steps"
+            ? await hostSpeed(ctx, page, "slow driver")
+            : await loadedHost(ctx, page)
+          : c.kind === "steps"
+            ? await hostSpeed(ctx, page, "never behind")
+            : () => {};
+      try {
+        await code.load(page, `${BOARD_ORIGIN}/${c.board}`, sections.clock);
+        const rows =
+          c.kind === "steps"
+            ? [sections.rows.find((r) => r.id === c.row)!]
+            : bt.rows;
+        const capture = await code.captureState(
+          page,
+          sections,
+          code.rowQueries(rows, sections.rows, "board"),
+          { state: plan!.state, theme: bt.theme, toggle: bt.toggle },
+          "board",
+          { hide: plan!.hide, allMotion: plan!.rm }
+        );
+        if (c.kind === "steps") return motionLines(capture.motion, c.row);
+        let digest = "";
+        for (const [id, row] of Object.entries(capture.rows)) {
+          if (!row) continue;
+          const png = await code.shoot(page, row.box, capture.frame);
+          if (id === c.row) digest = sha256(await toWebp(page, png));
+        }
+        expect(digest, `${key} shoots ${c.row}`).not.toBe("");
+        return digest;
+      } finally {
+        undo();
+        await ctx.close();
+      }
+    };
+
+    try {
+      for (const c of TIMING_CASES)
+        await test.step(c.id, async () => {
+          const base = codeAt(c.base);
+          const baseNormal = await observe(base, c, c.key, "normal");
+          const baseReproduced = await observe(base, c, c.key, "reproduced");
+          expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
+          const headNormal = await observe(head, c, c.key, "normal");
+          const headReproduced = await observe(head, c, c.key, "reproduced");
+          if (c.kind === "steps") {
+            expect(headReproduced, `${c.id} at the head`).toBe(headNormal);
+            return;
+          }
+          // The planned capture point is the state at rest, once the page
+          // has drawn on after it settled. The base files that frame when
+          // its first full-page shot is held back while the page draws on
+          // (the reproduction), so that is the frame the head must file.
+          const expected = baseReproduced;
+          expect(headNormal, `${c.id} at the head, normal`).toBe(expected);
+          expect(headReproduced, `${c.id} at the head, reproduced`).toBe(
+            expected
+          );
+          // The committed reference holds that frame.
+          const ref =
+            committed.boards[c.board].captures[c.key].rows[c.row]?.shotSha;
+          expect(ref, `${c.id}: the committed shot`).toBe(expected);
+        });
+    } finally {
+      await browser.close();
+      for (const dir of archives.values())
+        rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("repeated-click motion is recorded the same on boards and site", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    test.setTimeout(20 * 60_000);
+    const sections = readJson<Sections>(path.join(BOARDS, "sections.json"));
+    const manifest = readJson<Manifest>(path.join(BOARDS, "manifest.json"));
+    const spec = readSpec(path.join(BOARDS, "spec.json"));
+    const row = sections.rows.find((r) => r.id === "home/holly")!;
+    const html = pileFixture();
+    const dir = tmp("fidelity-pile-");
+    writeFileSync(path.join(dir, PILE_BOARD), html);
+    const pinned: Manifest = {
+      ...manifest,
+      boards: {
+        [PILE_BOARD]: { sha256: sha256(html), width: "1440", theme: "light" },
+      },
+    };
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://pile.local");
+      if (url.pathname !== "/") {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(html);
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const site = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+    try {
+      const lines: Record<string, string> = {};
+      for (const width of ["1440", "390"] as const) {
+        // The states that click the same control more than once.
+        const repeated = rowStates(sections, row, width).filter(
+          (s) => (sections.states[s]?.steps?.length ?? 0) > 1
+        );
+        expect(repeated, `repeated clicks at ${width}`).toEqual([
+          "holly-3",
+          "holly-4",
+          "holly-5",
+          "holly-6",
+        ]);
+        for (const theme of THEMES)
+          for (const state of repeated) {
+            const seen: Record<string, string> = {};
+            for (const side of ["board", "site"] as const)
+              for (const condition of PILE_CONDITIONS) {
+                const source = row.sources[width]![theme]!;
+                // Each side reaches the theme as its check does: a board
+                // drawn in it, or the toggle pressed; the site toggles.
+                const toggle =
+                  side === "board"
+                    ? source.theme === "toggle"
+                    : theme === "dark";
+                const drawnDark =
+                  side === "board" && theme === "dark" && !toggle;
+                const opts = { width, reducedMotion: false };
+                const ctx =
+                  side === "board"
+                    ? await boardContext(
+                        browser,
+                        sections,
+                        dir,
+                        pinned,
+                        Buffer.from(""),
+                        opts
+                      )
+                    : await siteContext(browser, sections, site, opts);
+                const page = await ctx.newPage();
+                const restore = await hostSpeed(ctx, page, condition);
+                try {
+                  await load(
+                    page,
+                    side === "board"
+                      ? `${BOARD_ORIGIN}/${PILE_BOARD}${drawnDark ? "?theme=dark" : ""}`
+                      : "/",
+                    sections.clock
+                  );
+                  const capture = await captureState(
+                    page,
+                    sections,
+                    rowQueries([row], sections.rows, side),
+                    { state, theme, toggle },
+                    side
+                  );
+                  seen[`${side} ${condition}`] = motionLines(
+                    capture.motion,
+                    row.id
+                  );
+                } finally {
+                  restore();
+                  await ctx.close();
+                }
+              }
+            const label = `${state} ${width} ${theme}`;
+            const [first, ...rest] = Object.values(seen);
+            expect(first, `${label}: the slides are recorded`).toContain(
+              "transition:transform enter"
+            );
+            for (const [k, v] of Object.entries(seen))
+              expect(v, `${label}, ${k}`).toBe(first);
+            expect(rest.length).toBe(Object.keys(seen).length - 1);
+            lines[label] = first;
+            // The fixture runs the board's own pile: it records what
+            // regeneration committed for the real board.
+            const committed =
+              spec.boards[boardOf(row, width, theme)].captures[
+                `${theme}/${state}`
+              ];
+            expect(committed, `${label} is committed`).toBeDefined();
+            expect(first, `${label}: as committed`).toBe(
+              motionLines(committed.motion, row.id)
+            );
+          }
+      }
+      expect(Object.keys(lines)).toHaveLength(16);
+    } finally {
+      await new Promise((r) => server.close(r));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+/** The board a row is drawn on at a width and theme. */
+const boardOf = (row: Row, width: Width, theme: Theme) =>
+  row.sources[width]![theme]!.board;
+
+/** A row's recorded motion, one line per motion, in recorded order. */
+const motionLines = (motion: Motion[], row: string) =>
+  motion
+    .filter((m) => m.row === row)
+    .map((m) => `${m.key} ${m.name} ${m.direction} ${m.duration}`)
+    .join("\n");
+
+/**
+ * A holly-style deck for the fixture's two Holly photos: each slides in on a
+ * 220 ms transform transition from its resting `offset`.
+ */
+const deckCss = (offset: string) =>
+  `.frame.holly img { transform: ${offset}; transition: transform 220ms ease; }\n.frame.holly img.on { transform: none; }`;
+
+/** The fixture page's name when it is served as a board. */
+const PILE_BOARD = "pile.dc.html";
+
+/**
+ * The two host speeds a repeated click is captured under: one never behind
+ * (the page's animation clock at 1/100, so no slide has moved when the next
+ * click lands) and a slow driver (each click waits SLOW_CLICK_MS, longer
+ * than the slide and the tuck, while the page draws frames throughout).
+ */
+const PILE_CONDITIONS = ["never behind", "slow driver"] as const;
+
+/** The capture code PRV-33 starts from: its PR base on main (PRV-30). */
+const PRE_PRV33 = "2e6f4a3";
+
+/**
+ * The two captures PRV-33 makes independent of timing, each with the case
+ * that reproduces it. A "steps" case records the row's motion after
+ * repeated clicks; its base is the capture code PRV-9 and PRV-10 are built
+ * on, where the motion still depended on timing (see the root-cause record).
+ * A "frame" case shoots the row once its state has settled; its base is
+ * PRV-33's PR base.
+ */
+const TIMING_CASES = [
+  {
+    id: "pile-click-mid-slide",
+    kind: "steps",
+    row: "home/holly",
+    board: "range-light-desktop.dc.html",
+    theme: "light",
+    key: "light/holly-4",
+    base: PRE_PRV29,
+  },
+  {
+    id: "opener-late-frame-dark",
+    kind: "frame",
+    row: "home/opener",
+    board: "range-dark-desktop.dc.html",
+    theme: "dark",
+    key: "dark/tab-sites",
+    base: PRE_PRV33,
+  },
+  {
+    id: "opener-late-frame-light",
+    kind: "frame",
+    row: "home/opener",
+    board: "range-light-desktop.dc.html",
+    theme: "light",
+    key: "light/tab-sites",
+    base: PRE_PRV33,
+  },
+] as const;
+type TimingCase = (typeof TIMING_CASES)[number];
+
+/** The pinned runtime, or null when .cache/boards/ lacks it. */
+function pinnedRuntime33(): Buffer | null {
+  const file = path.join(ROOT, ".cache/boards/support.js");
+  if (!existsSync(file)) return null;
+  const bytes = readFileSync(file);
+  const pin = readJson<Manifest>(path.join(BOARDS, "manifest.json")).runtime
+    .sha256;
+  return sha256(bytes) === pin ? bytes : null;
+}
+const NO_RUNTIME_33 = "the pinned canvas runtime is not in .cache/boards/";
+
+/**
+ * A loaded host, for a new page: the page draws frames all the time, and
+ * every request for a full-page shot (raw or through Playwright) waits
+ * SLOW_SHOT_MS before it goes out, long enough for the page's own late
+ * rendering to land first. Returns what undoes it.
+ */
+async function loadedHost(
+  ctx: Awaited<ReturnType<Browser["newContext"]>>,
+  page: Page
+): Promise<() => void> {
+  await page.addInitScript(() => {
+    const loop = () => requestAnimationFrame(loop);
+    loop();
+  });
+  const session = await ctx.newCDPSession(page);
+  const cdp = Object.getPrototypeOf(session) as {
+    send: (method: string, params?: Record<string, unknown>) => unknown;
+  };
+  await session.detach();
+  const send = cdp.send;
+  cdp.send = async function (this: unknown, method, params) {
+    if (method === "Page.captureScreenshot" && params?.captureBeyondViewport)
+      await new Promise((r) => setTimeout(r, SLOW_SHOT_MS));
+    return send.call(this, method, params);
+  };
+  const shots = Object.getPrototypeOf(page) as {
+    screenshot: Page["screenshot"];
+  };
+  const screenshot = shots.screenshot;
+  shots.screenshot = async function (this: Page, opts) {
+    if (opts?.fullPage) await new Promise((r) => setTimeout(r, SLOW_SHOT_MS));
+    return screenshot.call(this, opts);
+  };
+  return () => {
+    cdp.send = send;
+    shots.screenshot = screenshot;
+  };
+}
+
+/** Applies a host speed to a new page; returns what undoes it. */
+async function hostSpeed(
+  ctx: Awaited<ReturnType<Browser["newContext"]>>,
+  page: Page,
+  condition: (typeof PILE_CONDITIONS)[number]
+): Promise<() => void> {
+  if (condition === "never behind") {
+    const cdp = await ctx.newCDPSession(page);
+    await cdp.send("Animation.enable");
+    await cdp.send("Animation.setPlaybackRate", { playbackRate: 0.01 });
+    return () => {};
+  }
+  await page.addInitScript(() => {
+    const loop = () => requestAnimationFrame(loop);
+    loop();
+  });
+  const proto = Object.getPrototypeOf(page.locator("html")) as {
+    click: Locator["click"];
+  };
+  const click = proto.click;
+  proto.click = async function (this: Locator, ...args) {
+    await new Promise((r) => setTimeout(r, SLOW_CLICK_MS));
+    return click.apply(this, args);
+  };
+  return () => {
+    proto.click = click;
+  };
+}
+
+/**
+ * A page that runs Holly's pile script as the range boards carry it: the
+ * board's own lines, from her treats to the `holly` object it draws (the
+ * layout array, the depth, the tuck and untuck animations and the turns),
+ * on six prints with the board's 220 ms transform transition and the
+ * board's tuck keyframes. It carries both the board's and the site's row
+ * selector, and a theme toggle, so it is captured as a board and as a site.
+ */
+function pileFixture(): string {
+  const board = readFileSync(
+    path.join(BOARDS, "range-light-desktop.dc.html"),
+    "utf8"
+  );
+  const lines = board.split("\n");
+  const from = lines.findIndex((l) => l.includes("const treats = st.treats"));
+  const give = lines.findIndex(
+    (l, i) => i > from && l.includes("give: () => hTurn(")
+  );
+  expect(from, "the board's pile script").toBeGreaterThan(0);
+  expect(give, "the board's pile script ends").toBeGreaterThan(from);
+  const script = lines.slice(from, give + 2).join("\n");
+  expect(script.trimEnd().endsWith("};"), "the holly object closes").toBe(true);
+  // Every range board carries the same pile.
+  for (const other of ["range-dark-desktop.dc.html", "range-phone.dc.html"])
+    expect(
+      readFileSync(path.join(BOARDS, other), "utf8"),
+      `${other} carries the same pile script`
+    ).toContain(script);
+  const keyframes = board.match(/@keyframes (?:un)?tuck-[ab]\{.*\}\}/g) ?? [];
+  expect(keyframes, "the tuck keyframes").toHaveLength(4);
+  const transition = "transition: transform 220ms ease;";
+  const prints = board.match(/<img src="img\/holly-[^>]*>/g) ?? [];
+  expect(prints, "six prints").toHaveLength(6);
+  for (const p of prints) expect(p).toContain(transition);
+  const photo =
+    "data:image/svg+xml," +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600"><rect width="600" height="600" fill="#8a7"/></svg>'
+    );
+  const imgs = prints
+    .map(
+      (_, i) =>
+        `<img src="${photo}" alt="" width="600" height="600" data-print="${i}" style="position: absolute; top: 0.75rem; left: 0.75rem; display: block; width: calc(100% - 1.5rem); height: calc(100% - 1.5rem); box-sizing: border-box; ${transition}">`
+    )
+    .join("\n      ");
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Pile</title>
+<style>
+:root { --ink: #1a1a1a; --paper: #fbfaf7; }
+:root.dark { --ink: #f2f0ea; --paper: #141414; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/24px sans-serif; }
+${keyframes.join("\n")}
+</style></head>
+<body>
+<header><button type="button" id="theme"></button></header>
+<main>
+  <section aria-labelledby="holly-title" data-board-section="home/holly" style="padding: 40px;">
+    <h2 id="holly-title">Holly</h2>
+    <div role="group" aria-label="Photos of Holly" style="position: relative; width: 13rem; height: 13rem;">
+      ${imgs}
+    </div>
+    <button type="button" id="prev" aria-label="Previous photo of Holly">&lsaquo;</button>
+    <p id="counter" aria-live="polite"></p>
+    <button type="button" id="next" aria-label="Next photo of Holly">&rsaquo;</button>
+  </section>
+</main>
+<script>
+(() => {
+  let st = {};
+  let dark = location.search.includes("theme=dark");
+  const set = (patch) => {
+    st = Object.assign({}, st, patch);
+    draw();
+  };
+  const view = () => {
+${script}
+    return holly;
+  };
+  let holly;
+  const theme = document.getElementById("theme");
+  function draw() {
+    holly = view();
+    document.querySelectorAll("[data-print]").forEach((img, i) => {
+      img.alt = holly["alt" + i];
+      img.style.zIndex = holly["z" + i];
+      img.style.transform = holly["tf" + i];
+      img.style.animation = holly["an" + i];
+    });
+    document.getElementById("counter").textContent = holly.counter;
+    document.documentElement.classList.toggle("dark", dark);
+    theme.textContent = dark ? "Switch to the light theme" : "Switch to the dark theme";
+  }
+  draw();
+  document.getElementById("prev").addEventListener("click", () => holly.prev());
+  document.getElementById("next").addEventListener("click", () => holly.next());
+  theme.addEventListener("click", () => {
+    dark = !dark;
+    draw();
+  });
+})();
+</script>
+</body></html>
+`;
+}
+
+test("PRV-33 changes only scoped paths", () => {
+  chromiumOnly();
+  const range = prRange();
+  test.skip(!range, "a build without PR_HEAD_SHA has no PR to judge");
+  const { base, head } = range!;
+  test.skip(
+    existsAt(base, TICKET_33),
+    `${base} already holds ${TICKET_33}: PRV-33's scope is checked on its own PR`
+  );
+  expect(existsAt(head, TICKET_33), "the PR adds its ticket").toBe(true);
+  const changed = git([
+    "diff",
+    "--name-only",
+    "--no-renames",
+    `${base}...${head}`,
+  ])
+    .split("\n")
+    .filter(Boolean);
+  const scope =
+    /^(scripts\/boards\/|e2e\/fidelity-harness\.spec\.ts$|docs\/boards\/spec\.json$|docs\/boards\/ref\/|docs\/tickets\/PRV-33\.md$)/;
+  expect(
+    changed.filter((f) => !scope.test(f)),
+    "outside Scope"
+  ).toEqual([]);
+
+  // Tolerances (compare.ts), row definitions (sections.json), the
+  // deviations register and the manifest equal the base.
+  for (const f of [
+    "scripts/boards/compare.ts",
+    "docs/boards/sections.json",
+    "docs/boards/deviations.md",
+    "docs/boards/manifest.json",
+  ])
+    expect(git(["rev-parse", `${head}:${f}`]), f).toBe(
+      git(["rev-parse", `${base}:${f}`])
+    );
+
+  // The root-cause record lists every capture whose values may change.
+  const record = git(["show", `${head}:${TICKET_33}`]);
+  for (const [row, { states, boards }] of Object.entries(PRV33_MOTION))
+    expect(record, `the record lists ${row}`).toContain(
+      `\`${row}\`: ${states.map((s) => `\`${s}\``).join(", ")} on ${boards
+        .map((b) => `\`${b}\``)
+        .join(", ")}.`
+    );
+  expect(record, "the record lists the opener's captures").toContain(
+    `\`home/opener\`: every \`${PRV33_OPENER.state}\` capture on ${PRV33_OPENER.boards
+      .map((b) => `\`${b}\``)
+      .join(", ")}.`
+  );
+
+  /** The state a capture key reaches: its theme, variant and -rm dropped. */
+  const stateOf = (key: string) =>
+    key
+      .slice(key.indexOf("/") + 1)
+      .replace(/-rm$/, "")
+      .split("+")[0];
+  const motionListed = (board: string, row: string | null, key: string) =>
+    row !== null &&
+    !!PRV33_MOTION[row]?.boards.includes(board) &&
+    PRV33_MOTION[row].states.includes(stateOf(key));
+  const openerListed = (board: string, key: string) =>
+    (PRV33_OPENER.boards as readonly string[]).includes(board) &&
+    stateOf(key) === PRV33_OPENER.state;
+  /** A capture with what the record lets change left out. */
+  const rest = (board: string, key: string, capture: Capture) => {
+    const rows = { ...capture.rows };
+    const opener = rows["home/opener"];
+    if (opener && openerListed(board, key)) {
+      const kept: Partial<RowMeasure> = { ...opener };
+      delete kept.shot;
+      delete kept.shotSha;
+      rows["home/opener"] = kept as RowMeasure;
+    }
+    return JSON.stringify({
+      ...capture,
+      rows,
+      motion: capture.motion.filter((m) => !motionListed(board, m.row, key)),
+    });
+  };
+  // Each side must pack back to its own bytes, so nothing the comparison
+  // below cannot see is in either file.
+  const specAt = (sha: string) => {
+    const text = git(["show", `${sha}:docs/boards/spec.json`]);
+    const spec = unpackSpec(text);
+    expect(packSpec(spec), `${sha}: spec.json packs back to its bytes`).toBe(
+      text
+    );
+    return spec;
+  };
+  const was = specAt(base);
+  const now = specAt(head);
+  const { boards: wasBoards, ...wasTop } = was;
+  const { boards: nowBoards, ...nowTop } = now;
+  expect(JSON.stringify(nowTop), "the spec's top level").toBe(
+    JSON.stringify(wasTop)
+  );
+  expect(Object.keys(nowBoards)).toEqual(Object.keys(wasBoards));
+  const stray: string[] = [];
+  for (const [board, b] of Object.entries(nowBoards)) {
+    const { captures: ca, ...restA } = wasBoards[board];
+    const { captures: cb, ...restB } = b;
+    if (JSON.stringify(restA) !== JSON.stringify(restB)) stray.push(board);
+    expect(Object.keys(cb), board).toEqual(Object.keys(ca));
+    for (const [key, capture] of Object.entries(cb))
+      if (rest(board, key, capture) !== rest(board, key, ca[key]))
+        stray.push(`${board} ${key}`);
+  }
+  expect(stray, "spec.json changes outside the recorded captures").toEqual([]);
+
+  // A reference file may be added, removed or changed only when every
+  // capture that names it, at the base or the head, is a listed opener
+  // capture's opener shot.
+  const namedBy = new Map<string, string[]>();
+  for (const spec of [was, now])
+    for (const [board, b] of Object.entries(spec.boards))
+      for (const [key, capture] of Object.entries(b.captures))
+        for (const [row, m] of Object.entries(capture.rows))
+          if (m?.shot)
+            namedBy.set(m.shot, [
+              ...(namedBy.get(m.shot) ?? []),
+              row === "home/opener" && openerListed(board, key)
+                ? "listed"
+                : `${board} ${key} ${row}`,
+            ]);
+  const refs = changed.filter((f) => f.startsWith("docs/boards/ref/"));
+  const unlisted = refs.filter((f) => {
+    const users = namedBy.get(f.slice("docs/boards/".length)) ?? [];
+    return !users.length || users.some((u) => u !== "listed");
+  });
+  expect(unlisted, "reference files outside the recorded captures").toEqual([]);
+});
+
+/** PRV-33's ticket, with the root-cause records. */
+const TICKET_33 = "docs/tickets/PRV-33.md";
+
+/**
+ * The repeated-click captures PRV-33's root-cause record lists: on these
+ * boards, these states' recorded motion of the row may change.
+ */
+const PRV33_MOTION: Record<
+  string,
+  { states: readonly string[]; boards: readonly string[] }
+> = {
+  "home/holly": {
+    states: ["holly-3", "holly-4", "holly-5", "holly-6"],
+    boards: [
+      "range-light-desktop.dc.html",
+      "range-dark-desktop.dc.html",
+      "range-phone.dc.html",
+    ],
+  },
+  "seth/photos": {
+    states: ["gallery-3", "gallery-4"],
+    boards: ["range-profile-seth-desktop.dc.html", "pages-seth-phone.dc.html"],
+  },
+  "christine/photos": {
+    states: ["gallery-3", "gallery-4"],
+    boards: [
+      "range-profile-christine-desktop.dc.html",
+      "pages-christine-phone.dc.html",
+    ],
+  },
+  "post-life/gallery": {
+    states: ["gallery-3", "gallery-4", "gallery-5", "gallery-6"],
+    boards: [
+      "pages-post-life-desktop.dc.html",
+      "pages-post-life-phone.dc.html",
+    ],
+  },
+};
+
+/** The opener captures PRV-33's record lists: their opener shot may change. */
+const PRV33_OPENER = {
+  state: "tab-sites",
+  boards: ["range-light-desktop.dc.html", "range-dark-desktop.dc.html"],
+} as const;
