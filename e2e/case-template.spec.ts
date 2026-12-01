@@ -586,14 +586,14 @@ test("header facts", async ({ page }, testInfo) => {
 const lead = (page: Page) => section(page, "lead").locator("img");
 const gallery = (page: Page) => section(page, "shots");
 
-/** A 1x1 PNG, served for every Cloudinary request so the images decode offline. */
+/** A 2x2 PNG, served for every Cloudinary request so the images decode offline. */
 const PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVR4nGOQ97WS97VigFAAEcoCmXv8p90AAAAASUVORK5CYII=",
   "base64"
 );
-/** A 1x1 WebP, for the sources a case ships under `public/work/`. */
+/** A 2x2 WebP, for the sources a case ships under `public/work/`. */
 const WEBP = Buffer.from(
-  "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==",
+  "UklGRi4AAABXRUJQVlA4ICIAAABQAQCdASoCAAIAAUAmJYgABAAAAP73WO//rV5Vesq6AAAA",
   "base64"
 );
 
