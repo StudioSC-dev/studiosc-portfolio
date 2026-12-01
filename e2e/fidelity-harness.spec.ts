@@ -5003,6 +5003,16 @@ test.describe("fidelity harness", () => {
       expect(unresolved(off, requests, BOARDS)).toContainEqual(
         expect.stringContaining("holds other bytes")
       );
+      // A drawn row whose shot path and digest are gone is reported too.
+      const bare = structuredClone(boards.spec);
+      const [id, drawnRow] = Object.entries(
+        bare.boards[later.board].captures[later.key].rows
+      ).find(([, r]) => r?.shot)!;
+      delete drawnRow!.shot;
+      delete drawnRow!.shotSha;
+      expect(unresolved(bare, requests, BOARDS)).toContainEqual(
+        `[${later.stage.join(", ")}] ${later.board} ${later.key}: ${id} has no shot`
+      );
     }
   });
 
@@ -6814,7 +6824,8 @@ function stageRequests(boards: BoardsDir): StageRequest[] {
 
 /**
  * The requests a spec cannot answer: a capture missing, a row it does not
- * measure, or a shot whose file is missing or holds other bytes.
+ * measure, a drawn row without a shot path and digest, or a shot whose file
+ * is missing or holds other bytes.
  */
 function unresolved(
   spec: SpecFile,
@@ -6840,7 +6851,11 @@ function unresolved(
     for (const id of r.rows)
       if (!(id in cap.rows)) problems.push(`${at}: ${id} not measured`);
     for (const [id, row] of Object.entries(cap.rows)) {
-      if (!row?.shot) continue;
+      if (!row) continue;
+      if (!row.shot || !row.shotSha) {
+        problems.push(`${at}: ${id} has no shot`);
+        continue;
+      }
       const got = digest(row.shot);
       if (got === null) problems.push(`${at}: ${id} ${row.shot} missing`);
       else if (got !== row.shotSha)
