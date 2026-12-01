@@ -37,5 +37,18 @@
     "/blog/triple-audit",
     "/blog/welcome",
     "/preview/home"
-  ]
+  ],
+  "responses": {
+    "note": "Initial responses, without following redirects, for the routes whose answer is not a plain 200 or is new. Every other url answers 200 or its inherited redirect.",
+    "/blog": {
+      "status": 308,
+      "location": "/blog/work"
+    },
+    "/blog/work": {
+      "status": 200
+    },
+    "/blog/life": {
+      "status": 200
+    }
+  }
 }

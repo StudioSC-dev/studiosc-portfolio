@@ -1447,6 +1447,28 @@ main();
       "/blog/work",
     ]);
     expect(urlsAfter).toContain("/blog");
+    // The fixture records the initial answers (redirects not followed).
+    const recorded = showJson<{
+      responses: Record<string, { status: number; location?: string }>;
+    }>(head, URLS_FILE).responses;
+    expect(recorded["/blog"]).toEqual({ status: 308, location: "/blog/work" });
+    expect(recorded["/blog/work"]).toEqual({ status: 200 });
+    expect(recorded["/blog/life"]).toEqual({ status: 200 });
+    for (const [route, want] of Object.entries(recorded)) {
+      if (route === "note") continue;
+      const res = await fetch(
+        `${String(testInfo.project.use.baseURL)}${route}`,
+        {
+          redirect: "manual",
+        }
+      );
+      expect(res.status, `${route} initial status`).toBe(want.status);
+      if (want.location)
+        expect(
+          new URL(res.headers.get("location")!, "http://x").pathname,
+          `${route} location`
+        ).toBe(want.location);
+    }
 
     // sections.json changes only the built flags of the three views' rows,
     // and merged.json only gains PRV-14.
