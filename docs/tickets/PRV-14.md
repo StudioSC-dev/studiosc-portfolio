@@ -136,3 +136,10 @@ Judgement calls and open items from the build, for QA and the owner.
 8. **Inherited, skipped in PR mode:** the `content-model.spec` test that requires a direct 200 for `/blog` is
    gated on `PRV3_BASE`.
 9. **No `node_modules` existed** in the worktree; `npm ci` was run to install them.
+9. **Perf budget, open decision:** rendering Writing's `aria-current` in the server HTML needs the header's Writing link
+   to read the route, which is client JavaScript in the shared bundle. It adds 89 bytes of first-load JS on every
+   budget route (for example `/` 272691 to 272780), and `perf-baseline.json` `current` may only go down, so
+   `measured JS matches current` fails. `current` was not raised. A variant that makes every nav link self-marking and
+   drops the DOM loop in `MenuRouteHandler` costs +21 bytes, but it edits files outside this ticket's scope
+   (`MenuRouteHandler.tsx`, a new `components/layout/NavLink.tsx`, and the inherited `chrome.spec` client-component
+   list). Needs a decision: accept the bytes, or the wider variant.
