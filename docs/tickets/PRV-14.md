@@ -130,17 +130,12 @@ Judgement calls and open items from the build, for QA and the owner.
    unexplained, and the first-load JS measurement depends on `networkidle`. The measurement helper was not changed.
 5. **The `/blog` budget route** is measured through the redirect: Playwright follows the 308 and the 200 is
    `/blog/work`, so the `/blog` key records `/blog/work`'s first-load JS.
-6. **Header**: the Writing link is rendered through a small client component (`WritingLink`) that reads the path,
-   so `aria-current` is in the server HTML on both lists and on posts, with JS off. `MenuRouteHandler` is unchanged.
+6. **Header** needed no change: `MenuRouteHandler` sets `aria-current` on Writing for any `/blog/...` path after
+   hydration.
 7. **Ties on one date** sort by slug descending, which is the order the board draws.
 8. **Inherited, skipped in PR mode:** the `content-model.spec` test that requires a direct 200 for `/blog` is
    gated on `PRV3_BASE`.
 9. **No `node_modules` existed** in the worktree; `npm ci` was run to install them.
-9. **Perf budget, open decision:** rendering Writing's `aria-current` in the server HTML needs the header's Writing link
-   to read the route, which is client JavaScript in the shared bundle. It adds 89 bytes of first-load JS on every
-   budget route (for example `/` 272691 to 272780), and `perf-baseline.json` `current` may only go down, so
-   `measured JS matches current` and `people.spec` `JS baseline records measured bytes` fail, and the inherited
-   `chrome.spec` `plain chrome` fails because the header now imports a third client component. `current` was not raised. A variant that makes every nav link self-marking and
-   drops the DOM loop in `MenuRouteHandler` costs +21 bytes, but it edits files outside this ticket's scope
-   (`MenuRouteHandler.tsx`, a new `components/layout/NavLink.tsx`, and the inherited `chrome.spec` client-component
-   list). Needs a decision: accept the bytes, or the wider variant.
+9. **The shared header marks Writing as current after hydration, not in the server HTML.** Server-side marking would
+   add first-load JS to every route (89 B, or 21 B with a per-link client component) against the may-only-go-down
+   budget and the two-client-component header guard. Orchestrator decision 2026-12-01.

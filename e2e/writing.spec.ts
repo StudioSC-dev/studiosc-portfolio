@@ -695,9 +695,11 @@ main();
       await expect(
         bare.getByRole("navigation", { name: "Writing" }).getByRole("link")
       ).toHaveCount(2);
-      // The server HTML already marks Writing current in the shared header.
-      await expect(writing(bare)).toHaveAttribute("href", "/blog");
-      await expect(writing(bare)).toHaveAttribute("aria-current", "page");
+      await expect(
+        bare
+          .getByRole("navigation", { name: "Writing" })
+          .locator("a[aria-current='page']")
+      ).toHaveText(view.title);
       await plain.close();
 
       // The view switch works: the other view's link lands on the other view.
@@ -711,34 +713,8 @@ main();
       );
     }
 
-    // Without JavaScript the posts carry the current state too, and a page
-    // outside Writing does not.
-    const plainPosts = await browser.newContext({
-      baseURL,
-      javaScriptEnabled: false,
-    });
-    const bareTwo = await plainPosts.newPage();
-    await stubVercelInsights(bareTwo);
-    for (const route of [
-      `/blog/${WORK()[0].slug}`,
-      `/blog/${LIFE()[0].slug}`,
-    ]) {
-      await bareTwo.goto(route);
-      await expect(writing(bareTwo), route).toHaveAttribute(
-        "aria-current",
-        "page"
-      );
-    }
-    for (const route of ["/about", "/work"]) {
-      await bareTwo.goto(route);
-      await expect(writing(bareTwo), route).not.toHaveAttribute(
-        "aria-current",
-        /.+/
-      );
-    }
-    await plainPosts.close();
-
-    // Writing is current on a work post and a life post, and only on Writing pages.
+    // Hydrated, Writing is current on both lists' posts (work and life) and
+    // only on Writing pages.
     for (const route of [
       `/blog/${SOLVENCY}`,
       ...LIFE().map((p) => `/blog/${p.slug}`),
@@ -1452,7 +1428,6 @@ main();
       "content/blog/",
       "app/blog/",
       "components/blog/",
-      "components/layout/Header.tsx",
       "app/globals.css",
       "public/blog/",
       "next.config.ts",
@@ -1597,20 +1572,8 @@ main();
     expect(after("next.config.ts")).toContain("redirects()");
     expect(before("next.config.ts")).not.toContain("redirects()");
 
-    // The Header: only its Writing link logic. Undoing that logic (the two
-    // imports, the NavItemLink helper, and its use) gives back the base.
-    const headerBase = before("components/layout/Header.tsx");
-    const headerUndone = after("components/layout/Header.tsx")
-      .replace('import type { ComponentProps } from "react";\n', "")
-      .replace('import WritingLink from "@/components/blog/WritingLink";\n', "")
-      .replace(
-        /\/\*\*\n \* A primary nav link\. Writing[\s\S]*?\n}\n\n(?=\/\*\*)/,
-        ""
-      )
-      .split("NavItemLink")
-      .join("Link");
-    expect(headerUndone).toBe(headerBase);
-    expect(after("components/layout/Header.tsx")).not.toBe(headerBase);
+    // The Header: unchanged.
+    expect(files.includes("components/layout/Header.tsx")).toBe(false);
 
     // Legacy specs: exactly the substitutions AC 7 allows, nothing else.
     const legacyOk = (file: string, baseText: string, headText: string) =>
