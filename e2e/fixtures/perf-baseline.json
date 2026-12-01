@@ -1,5 +1,5 @@
 {
-  "measured_sha": "7cfa6ad1f38ebc4fbe1282de207f4656f0168dd5",
+  "measured_sha": "90aea66882031fb3ef54974fde6825fa2e45e6c0",
   "metric": "First-load JS: total transferred (encoded) response-body bytes of script requests, from navigation to the first network idle, in a fresh Chromium context, against a production build.",
   "unit": "bytes",
   "rules": "`original` is never edited. `current` may only go down, and only with a fresh measurement at `measured_sha`.",
