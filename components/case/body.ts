@@ -18,12 +18,19 @@ export interface SplitBody {
 export function splitBody(content: string): SplitBody {
   const intro: string[] = [];
   const sections: { heading: string; lines: string[] }[] = [];
-  let fence: string | null = null;
+  // The opening fence's character and length: only a line of at least that
+  // many of the same character, and nothing else, closes it.
+  let fence: { char: string; length: number } | null = null;
   for (const line of content.split(/\r?\n/)) {
-    const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-    if (marker) {
-      if (fence === null) fence = marker[0];
-      else if (marker[0] === fence) fence = null;
+    if (fence === null) {
+      const open = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+      // A backtick fence's info string holds no backtick.
+      if (open && !(open[1][0] === "`" && open[2].includes("`")))
+        fence = { char: open[1][0], length: open[1].length };
+    } else {
+      const close = /^\s*(`+|~+)\s*$/.exec(line)?.[1];
+      if (close && close[0] === fence.char && close.length >= fence.length)
+        fence = null;
     }
     const heading = fence === null ? /^##\s+(.+?)\s*#*\s*$/.exec(line) : null;
     if (heading) {

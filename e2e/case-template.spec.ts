@@ -20,6 +20,7 @@ import {
   type TestInfo,
 } from "@playwright/test";
 import matter from "gray-matter";
+import { splitBody } from "../components/case/body";
 import { BOARD_COPY } from "../components/case/board-copy";
 import { neighbours, PROJECT_ORDER } from "../components/case/order";
 import { writingAbout } from "../components/case/posts";
@@ -1103,6 +1104,39 @@ test("recorded JS matches measurements", async ({
     );
   // Each route's `current` is exactly the first-load JS this build measures.
   expect(measuredNow).toEqual(baseline.current);
+});
+
+// ---------------------------------------------------------------------------
+// Section boundaries
+
+test("section splitting keeps fenced headings", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const heads = (md: string) => splitBody(md).sections.map((x) => x.heading);
+  // A `##` line inside a fence is code; a longer fence is not closed by a
+  // shorter run, nor by a line that carries an info string, nor by another
+  // fence character.
+  const cases: [string, string, string[]][] = [
+    ["backticks", "## A\n```\n## not\n```\n## B", ["A", "B"]],
+    ["a longer fence", "## A\n````\n```\n## not\n```\n````\n## B", ["A", "B"]],
+    [
+      "an info string does not close",
+      "## A\n```md\n```js\n## not\n```\n## B",
+      ["A", "B"],
+    ],
+    ["tildes", "## A\n~~~\n## not\n~~~\n## B", ["A", "B"]],
+    [
+      "another character does not close",
+      "## A\n```\n~~~\n## not\n```\n## B",
+      ["A", "B"],
+    ],
+    [
+      "a backtick run after text is no fence",
+      "## A\n``` a `b`\n## B",
+      ["A", "B"],
+    ],
+  ];
+  for (const [name, md, expected] of cases)
+    expect(heads(md), name).toEqual(expected);
 });
 
 // ---------------------------------------------------------------------------
