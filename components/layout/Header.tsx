@@ -1,4 +1,6 @@
 import Link from "next/link";
+import type { ComponentProps } from "react";
+import WritingLink from "@/components/blog/WritingLink";
 import ThemeToggle from "@/components/ui/ThemeToggle";
 import MenuRouteHandler from "@/components/layout/MenuRouteHandler";
 import { PHONE_MENU_ID, PRIMARY_NAV } from "@/components/layout/nav";
@@ -6,6 +8,18 @@ import { PHONE_MENU_ID, PRIMARY_NAV } from "@/components/layout/nav";
 /** The boards' current section: a 2px underline, set well below the text. */
 const CURRENT =
   "aria-[current=page]:underline aria-[current=page]:decoration-2 aria-[current=page]:underline-offset-[0.45em]";
+
+/**
+ * A primary nav link. Writing reads the route itself, so its current state
+ * is already in the server HTML; the others are marked after hydration.
+ */
+function NavItemLink(props: ComponentProps<typeof Link>) {
+  return props.href === "/blog" ? (
+    <WritingLink {...props} />
+  ) : (
+    <Link {...props} />
+  );
+}
 
 /**
  * The shared header, as the Range boards draw it (`range-light-desktop`,
@@ -34,7 +48,7 @@ export default function Header() {
             <ul className="m-0 flex list-none items-center gap-8 p-0 text-small font-medium">
               {PRIMARY_NAV.map((item) => (
                 <li key={item.href}>
-                  <Link
+                  <NavItemLink
                     href={item.href}
                     data-nav-link
                     className={
@@ -44,7 +58,7 @@ export default function Header() {
                     }
                   >
                     {item.label}
-                  </Link>
+                  </NavItemLink>
                 </li>
               ))}
             </ul>
@@ -72,7 +86,7 @@ export default function Header() {
           <ul className="m-0 list-none p-0 text-small">
             {PRIMARY_NAV.map((item) => (
               <li key={item.href}>
-                <Link
+                <NavItemLink
                   href={item.href}
                   data-nav-link
                   className={
@@ -82,7 +96,7 @@ export default function Header() {
                   }
                 >
                   {item.label}
-                </Link>
+                </NavItemLink>
               </li>
             ))}
           </ul>

@@ -527,12 +527,14 @@ main();
         title: "How we build",
         lead: "Notes from the projects on this page",
         other: "Off the clock",
+        otherRoute: "/blog/life",
       },
       {
         route: "/blog/life",
         title: "Off the clock",
         lead: "Trips, food, Holly, and whatever we got up to lately",
         other: "How we build",
+        otherRoute: "/blog/work",
       },
     ];
     const writing = (p: Page) =>
@@ -563,6 +565,13 @@ main();
       await expect(
         nav.getByRole("link", { name: view.other })
       ).not.toHaveAttribute("aria-current", /.+/);
+      // Each link leads to its own view, and the two are different routes.
+      await expect(
+        nav.getByRole("link", { name: view.title, exact: true })
+      ).toHaveAttribute("href", view.route);
+      await expect(
+        nav.getByRole("link", { name: view.other, exact: true })
+      ).toHaveAttribute("href", view.otherRoute);
       await expect(
         page.getByRole("link", { name: /^All( posts)?$/ })
       ).toHaveCount(0);
@@ -593,14 +602,53 @@ main();
       await expect(
         bare.getByRole("navigation", { name: "Writing" }).getByRole("link")
       ).toHaveCount(2);
+      // The server HTML already marks Writing current in the shared header.
+      await expect(writing(bare)).toHaveAttribute("href", "/blog");
+      await expect(writing(bare)).toHaveAttribute("aria-current", "page");
       await plain.close();
+
+      // The view switch works: the other view's link lands on the other view.
+      await page
+        .getByRole("navigation", { name: "Writing" })
+        .getByRole("link", { name: view.other, exact: true })
+        .click();
+      await expect(page).toHaveURL(new RegExp(`${view.otherRoute}$`));
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+        view.other
+      );
     }
+
+    // Without JavaScript the posts carry the current state too, and a page
+    // outside Writing does not.
+    const plainPosts = await browser.newContext({
+      baseURL,
+      javaScriptEnabled: false,
+    });
+    const bareTwo = await plainPosts.newPage();
+    await stubVercelInsights(bareTwo);
+    for (const route of [
+      `/blog/${WORK()[0].slug}`,
+      `/blog/${LIFE()[0].slug}`,
+    ]) {
+      await bareTwo.goto(route);
+      await expect(writing(bareTwo), route).toHaveAttribute(
+        "aria-current",
+        "page"
+      );
+    }
+    for (const route of ["/about", "/work"]) {
+      await bareTwo.goto(route);
+      await expect(writing(bareTwo), route).not.toHaveAttribute(
+        "aria-current",
+        /.+/
+      );
+    }
+    await plainPosts.close();
 
     // Writing is current on a work post and a life post, and only on Writing pages.
     for (const route of [
       `/blog/${SOLVENCY}`,
-      "/blog/first-marathon",
-      "/blog/welcome",
+      ...LIFE().map((p) => `/blog/${p.slug}`),
     ]) {
       await open(page, route);
       await expect(writing(page), route).toHaveAttribute("href", "/blog");
