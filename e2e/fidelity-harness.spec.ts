@@ -5073,6 +5073,9 @@ test.describe("fidelity harness", () => {
           bt.rows.some((r) => r.id === "home/people"),
           `${board} ${theme}`
         ).toBe(true);
+        const plans = new Map(
+          plannedCaptures(sections, bt, boards).map((p) => [p.key, p])
+        );
         for (const rm of [false, true]) {
           const where = { state: stateName("default", { rm }), width, theme };
           const key = (merged: string[]) =>
@@ -5107,6 +5110,30 @@ test.describe("fidelity harness", () => {
               row(kNow, header.id)!.keys.map((k) => k.label),
               at
             ).not.toContain("Seth");
+          } else {
+            // The phone header draws no Seth or Christine list item
+            // (amendment 2026-12-01): D9's expiry removes its hide
+            // directives and keeps the board's default header.
+            const d9Hides = hiddenFor(deviations, now, bt.rows, where, [d9.id]);
+            const keys = { now: kNow, d9: k9, d95: k95, all: kAll };
+            expect(d9HeaderKept(plans, caps, d9Hides, keys, header.id)).toEqual(
+              []
+            );
+            // Planted: the D9-expired plan still hiding D9's items, and its
+            // header drawn from another shot.
+            const stillHides = new Map(plans);
+            stillHides.set(k9, {
+              ...plans.get(k9)!,
+              hide: [...plans.get(k9)!.hide, ...d9Hides],
+            });
+            expect(
+              d9HeaderKept(stillHides, caps, d9Hides, keys, header.id)
+            ).toContainEqual(expect.stringContaining(`${k9}: still hides`));
+            const otherShot = structuredClone(caps);
+            otherShot[k9].rows[header.id]!.shotSha = "0".repeat(64);
+            expect(
+              d9HeaderKept(plans, otherShot, d9Hides, keys, header.id)
+            ).toContainEqual(`${k9}: ${header.id} differs from ${kAll}`);
           }
           // The CV links: omitted while D5 is pending, drawn once it expires.
           const cv = (k: string) => row(k, "home/people")!.copy.includes("CV");
@@ -6748,6 +6775,44 @@ function stageRequests(boards: BoardsDir): StageRequest[] {
         }
   }
   return [...out.values()];
+}
+
+/**
+ * The named D9 case on a board that draws no Seth or Christine list item
+ * (the phone, per the 2026-12-01 amendment): the plan with D9 expired, and
+ * with D5 expired as well, no longer carries D9's hide directives, which
+ * today's plan does, and both draw the header as the board draws it with
+ * nothing pending (its text, keys and shot).
+ */
+function d9HeaderKept(
+  plans: Map<string, PlannedCapture>,
+  caps: Record<string, Capture>,
+  d9Hides: Hide[],
+  keys: { now: string; d9: string; d95: string; all: string },
+  header: string
+): string[] {
+  const problems: string[] = [];
+  const hides = (k: string, h: Hide) =>
+    (plans.get(k)?.hide ?? []).some(
+      (x) => JSON.stringify(x) === JSON.stringify(h)
+    );
+  if (!d9Hides.length) problems.push("D9 hides nothing here");
+  for (const h of d9Hides) {
+    if (!hides(keys.now, h))
+      problems.push(`${keys.now}: does not hide ${h.selector}`);
+    for (const k of [keys.d9, keys.d95])
+      if (hides(k, h)) problems.push(`${k}: still hides ${h.selector}`);
+  }
+  const look = (k: string) => {
+    const r = caps[k]?.rows[header];
+    return r
+      ? JSON.stringify({ copy: r.copy, keys: r.keys, shotSha: r.shotSha })
+      : "absent";
+  };
+  for (const k of [keys.d9, keys.d95])
+    if (look(k) !== look(keys.all))
+      problems.push(`${k}: ${header} differs from ${keys.all}`);
+  return problems;
 }
 
 /**
