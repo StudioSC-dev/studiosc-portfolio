@@ -24,7 +24,12 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
-import { checkSite, pairName, type Only } from "../scripts/boards/check";
+import {
+  checkSite,
+  pairName,
+  stillRow,
+  type Only,
+} from "../scripts/boards/check";
 import {
   TOLERANCE,
   applyToReference,
@@ -38,6 +43,7 @@ import {
   resolveFrames,
   rowFolds,
   rowMotion,
+  stillDiffers,
   withoutFrames,
   type Failure,
 } from "../scripts/boards/compare";
@@ -5724,6 +5730,73 @@ test.describe("fidelity harness", () => {
     }
   });
 
+  test("D17 is the owner's signed frame row", async ({ browser }) => {
+    chromiumOnly();
+    test.setTimeout(10 * 60_000);
+    const boards = loadBoards(BOARDS);
+    const d17 = boards.deviations.find((d) => d.id === "D17");
+    expect(d17, "D17 in the committed register").toBeDefined();
+    // Every cell as AC4 writes it, in the register's text and as parsed.
+    expect(d17Problems(d17!)).toEqual([]);
+    expect(isAccepted(d17!)).toBe(true);
+    const text = readFileSync(path.join(BOARDS, "deviations.md"), "utf8");
+    expect(text.split("\n").filter((l) => /^\|\s*D17\s*\|/.test(l))).toEqual([
+      D17_LINE,
+    ]);
+    // Planted: a change to any one cell is caught.
+    for (const [field, value] of [
+      ["section", ["post-work/toc"]],
+      ["state", ["default", "default-rm"]],
+      ["width", ["1440"]],
+      ["theme", ["light"]],
+      ["property", "copy"],
+      ["board", "figure, figcaption"],
+      ["built", "figure"],
+      ["from", "the post's diagram"],
+      ["accepted", "owner, 2026-12-02"],
+      ["expires", "PRV-14"],
+    ] as const)
+      expect(d17Problems({ ...d17!, [field]: value }), field).toEqual([field]);
+    // The register's header list describes the kind.
+    const prose = text
+      .split("\n")
+      .filter((l) => !l.trim().startsWith("|"))
+      .join("\n");
+    expect(prose).toMatch(/^- `frame` rows compare one element as a frame\./m);
+    // Each work-post board holds one figure, the diagram's frame.
+    const row = boards.sections.rows.find((r) => r.id === "post-work/article")!;
+    for (const width of WIDTHS)
+      for (const theme of THEMES) {
+        const board = row.sources[width]![theme].board;
+        const html = readFileSync(path.join(BOARDS, board), "utf8");
+        expect(html.match(/<figure[\s>]/g), board).toHaveLength(1);
+        // Its selector picks that figure in the article, the reference's
+        // frame:1, from the markup the reference measured.
+        const ref =
+          boards.spec.boards[board].captures[`${theme}/default`].rows[row.id]!;
+        const still = await stillRow(browser, boards, board, width, row, [
+          { id: "D17", selector: d17!.board },
+          { id: "two", selector: "figure, figcaption" },
+          { id: "built", selector: d17!.built },
+        ]);
+        expect(still, `${board} ${width} ${theme}`).not.toBeNull();
+        expect(stillDiffers(ref, still!)).toBeNull();
+        expect(still!.frames!.D17).toMatchObject({ count: 1, key: "frame:1" });
+        expect(ref.keys.find((k) => k.key === "frame:1")!.label).toMatch(
+          /^Bill due \(with due date\)/
+        );
+        // Planted: a selector that picks two elements, or none, is counted
+        // as such (the board marks nothing aria-busy, so the built selector
+        // also picks its one figure).
+        expect(still!.frames!.two.count).toBe(2);
+        expect(still!.frames!.built.count).toBe(1);
+        const none = await stillRow(browser, boards, board, width, row, [
+          { id: "D17", selector: "figure[aria-busy]" },
+        ]);
+        expect(none!.frames!.D17.count).toBe(0);
+      }
+  });
+
   test("PRV-30 changes only scoped paths", () => {
     chromiumOnly();
     const range = prRange();
@@ -7218,6 +7291,29 @@ function blobAt(sha: string, rel: string): Buffer {
   expect(out.status, rel).toBe(0);
   return out.stdout;
 }
+
+/** D17 as AC4 writes it. */
+const D17: Deviation = {
+  id: "D17",
+  section: ["post-work/article"],
+  state: ["default"],
+  width: ["1440", "390"],
+  theme: ["light", "dark"],
+  property: "frame",
+  board: "figure",
+  built: "figure:not([aria-busy])",
+  from: "the post's diagram is Mermaid generated from its own MDX; the board draws a static flowchart (owner, 2026-12-01)",
+  accepted: "owner, 2026-12-01",
+  expires: null,
+};
+const D17_LINE =
+  "| D17 | post-work/article | default | 1440, 390 | light, dark | `frame` | `figure` | `figure:not([aria-busy])` | the post's diagram is Mermaid generated from its own MDX; the board draws a static flowchart (owner, 2026-12-01) | owner, 2026-12-01 | - |";
+
+/** The fields in which a register row differs from D17 as AC4 writes it. */
+const d17Problems = (d: Deviation) =>
+  (Object.keys(D17) as (keyof Deviation)[]).filter(
+    (k) => !isDeepStrictEqual(d[k], D17[k])
+  );
 
 const PRV30_TICKET = "docs/tickets/PRV-30.md";
 const PRV30_ONLY = "PRV-30's checks run on the PR that adds its ticket";
