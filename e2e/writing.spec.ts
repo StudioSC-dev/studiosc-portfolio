@@ -322,6 +322,84 @@ function badPosts(): BadPost[] {
   ];
 }
 
+// ---------------------------------------------------------------------------
+// Scope guards, as functions so a planted defect can be shown to fail them.
+
+/** Every style rule's selector in `css`, including those inside at-rules. */
+function styleSelectors(css: string): string[] {
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  const atDepths: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "{") {
+      const prelude = text.slice(start, i).trim();
+      if (prelude.startsWith("@")) atDepths.push(depth);
+      else out.push(prelude.replace(/\s+/g, " "));
+      depth++;
+      start = i + 1;
+    } else if (ch === "}") {
+      depth--;
+      if (atDepths[atDepths.length - 1] === depth) atDepths.pop();
+      start = i + 1;
+    } else if (ch === ";") start = i + 1;
+  }
+  return out;
+}
+
+/** The at-rule preludes in `css` (for example `@media (min-width: 48rem)`). */
+const atRulesOf = (css: string): string[] =>
+  [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/(@[^{;]+)\{/g)].map((m) =>
+    m[1].trim().replace(/\s+/g, " ")
+  );
+
+/**
+ * What a head stylesheet adds to the base beyond prose-scoped rules: it must
+ * keep the base byte for byte as a prefix, and every selector it adds (in
+ * any block) must sit under `.prose.prose-post`.
+ */
+function proseScopeViolations(base: string, head: string): string[] {
+  const out: string[] = [];
+  if (!head.startsWith(base)) out.push("the base stylesheet is not a prefix");
+  const seen = new Map<string, number>();
+  for (const sel of styleSelectors(base))
+    seen.set(sel, (seen.get(sel) ?? 0) + 1);
+  for (const sel of styleSelectors(head)) {
+    const left = seen.get(sel) ?? 0;
+    if (left > 0) seen.set(sel, left - 1);
+    else if (
+      !sel
+        .split(",")
+        .every((part) => part.trim().startsWith(".prose.prose-post"))
+    )
+      out.push(`added selector outside .prose.prose-post: ${sel}`);
+  }
+  const knownAt = new Set(atRulesOf(base));
+  for (const rule of atRulesOf(head))
+    if (!knownAt.has(rule) && !rule.startsWith("@media"))
+      out.push(`added at-rule: ${rule}`);
+  return out;
+}
+
+/** The exact edits AC 7 allows in the legacy specs, applied to the base text. */
+const LEGACY_EDITS: Record<string, [string, string][]> = {
+  "e2e/blog-columnar-pad.spec.ts": [
+    [
+      'expect(data.category).toBe("technical");',
+      'expect(data.category).toBe("work");',
+    ],
+    ['await page.goto("/blog");', 'await page.goto("/blog/work");'],
+  ],
+  "e2e/blog-rework.spec.ts": [],
+};
+const legacyExpected = (file: string, baseText: string) =>
+  LEGACY_EDITS[file].reduce(
+    (text, [from, to]) => text.split(from).join(to),
+    baseText
+  );
+
 test.describe("writing", () => {
   test("post schema", async ({}, testInfo) => {
     chromiumOnly(testInfo);
@@ -1401,13 +1479,37 @@ main();
         .sort()
     );
 
-    // globals.css: nothing changes above the .prose block.
-    const MARK = "/*\n  Long-form MDX.";
+    // globals.css: the base is untouched, and everything added is scoped to
+    // `.prose.prose-post`.
     const css0 = before("app/globals.css");
     const css1 = after("app/globals.css");
-    expect(css0.includes(MARK)).toBe(true);
-    const prose0 = css0.indexOf(MARK);
-    expect(css1.slice(0, prose0)).toBe(css0.slice(0, prose0));
+    expect(proseScopeViolations(css0, css1)).toEqual([]);
+    // Controls: an unrelated global rule, a new at-rule and an edit of the
+    // base are all caught; a prose-scoped rule is not.
+    expect(
+      proseScopeViolations(css0, `${css1}\n.card { color: red; }\n`)
+    ).toEqual([expect.stringContaining(".card")]);
+    expect(
+      proseScopeViolations(
+        css0,
+        `${css1}\n@media (min-width: 48rem) { body { margin: 0; } }\n`
+      )
+    ).toEqual([expect.stringContaining("body")]);
+    expect(
+      proseScopeViolations(css0, `${css1}\n@font-face { font-family: x; }\n`)
+    ).toEqual([expect.stringContaining("@font-face")]);
+    expect(
+      proseScopeViolations(
+        css0,
+        css1.replace("--text-copy: 1rem", "--text-copy: 2rem")
+      )
+    ).toEqual(["the base stylesheet is not a prefix"]);
+    expect(
+      proseScopeViolations(
+        css0,
+        `${css0}\n.prose.prose-post em { color: red; }\n`
+      )
+    ).toEqual([]);
 
     // next.config.ts: only redirects() is new.
     const noRedirects = (s: string) =>
@@ -1423,20 +1525,25 @@ main();
       files.includes("components/layout/Header.tsx") ? "changed" : "unchanged"
     ).toBe("unchanged");
 
-    // Legacy specs: only the assertions AC 7 names (category value, old list).
-    for (const file of [
-      "e2e/blog-rework.spec.ts",
-      "e2e/blog-columnar-pad.spec.ts",
-    ]) {
-      if (!files.includes(file)) continue;
-      const diff = git(["diff", "-U0", base, head, "--", file])
-        .split("\n")
-        .filter((l) => /^[+-](?![+-])/.test(l));
-      for (const line of diff)
-        expect(line, `${file}: ${line}`).toMatch(
-          /technical|"work"|\/blog|work-list|toBe\(\"work\"\)|href|toBeVisible|listed|list/i
-        );
-    }
+    // Legacy specs: exactly the substitutions AC 7 allows, nothing else.
+    const legacyOk = (file: string, baseText: string, headText: string) =>
+      headText === legacyExpected(file, baseText);
+    for (const file of Object.keys(LEGACY_EDITS))
+      expect(legacyOk(file, before(file), after(file)), file).toBe(true);
+    // Controls: deleting a list-link assertion, or any other edit, is caught.
+    const columnar = "e2e/blog-columnar-pad.spec.ts";
+    const allowed = legacyExpected(columnar, before(columnar));
+    const dropped = allowed
+      .split("\n")
+      .filter((l) => !l.includes('a[href="/blog/${SLUG}"]'))
+      .join("\n");
+    expect(allowed).toContain('a[href="/blog/${SLUG}"]');
+    expect(dropped).not.toContain('a[href="/blog/${SLUG}"]');
+    expect(legacyOk(columnar, before(columnar), dropped)).toBe(false);
+    expect(
+      legacyOk(columnar, before(columnar), allowed.replace('"work"', '"life"'))
+    ).toBe(false);
+    expect(legacyOk(columnar, before(columnar), allowed)).toBe(true);
 
     // urls.json: every old entry stays, and the two views are new.
     const urlsBefore = showJson<{ urls: string[] }>(base, URLS_FILE).urls;
