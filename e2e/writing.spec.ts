@@ -942,9 +942,9 @@ main();
               .map((n) => n.textContent ?? "")
               .join("")
               .trim();
-            // Only the authored words are exempt from the glyph test; the
+            // Only the exact authored words are exempt from the glyph test; the
             // element's svg, pseudo-elements and descendants are still checked.
-            const authored = own && summaries.some((d) => own.startsWith(d));
+            const authored = own !== "" && summaries.includes(own);
             const tag = el.tagName.toLowerCase();
             if (
               tag === "svg" ||
@@ -1028,6 +1028,9 @@ main();
         document.head.append(style);
       })
     ).toHaveLength(WORK().length);
+    // An arrow appended to an authored summary or title is not the author's
+    // exact text: it is caught, whether trailing in the same element or as a
+    // separate "Title →" decoration.
     await open(page, "/blog/work");
     expect(
       await planted(() => {
@@ -1035,7 +1038,24 @@ main();
           document.querySelector("main ol > li h2")!.nextElementSibling!;
         summary.append(" \u2192");
       })
-    ).toEqual([]);
+    ).toEqual([expect.stringContaining("text")]);
+    await open(page, "/blog/work");
+    expect(
+      await planted(() => {
+        const row = document.querySelector("main ol > li")!;
+        const title = row.querySelector("h2 a")!.textContent!;
+        row.insertAdjacentHTML("beforeend", `<span>${title} \u2192</span>`);
+      })
+    ).toEqual([expect.stringContaining("text")]);
+    // An author's own arrow, exactly as written, is content.
+    await open(page, "/blog/work");
+    const authoredArrow = `${WORK()[0].description} \u2192`;
+    await page.evaluate((text) => {
+      document.querySelector(
+        "main ol > li h2"
+      )!.nextElementSibling!.textContent = text;
+    }, authoredArrow);
+    expect(await chromeArrows([...summaries, authoredArrow])).toEqual([]);
 
     for (const width of [1440, 390] as const) {
       await open(page, "/blog/work", width);
