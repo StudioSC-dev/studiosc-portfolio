@@ -5035,8 +5035,17 @@ test.describe("fidelity harness", () => {
         `with ${t} merged`
       ).toEqual([]);
     // A planted wrong-stage shot (Sol's case): light/tab-finance+pre-D14
-    // given the home/range shot of light/tab-finance+pre-D11+D13+D14.
-    const wrong = structuredClone(boards);
+    // given the home/range shot of light/tab-finance+pre-D11+D13+D14, read
+    // before any expiring ticket merges.
+    const preExpiry = { ...boards, merged: PRV30_PRE_EXPIRY_MERGED };
+    expect(laterTickets(deviations, preExpiry.merged)).toEqual([
+      "PRV-10",
+      "PRV-19",
+      "PRV-6",
+      "PRV-7",
+      "PRV-8",
+    ]);
+    const wrong = structuredClone(preExpiry);
     const caps = wrong.spec.boards[RANGE_LIGHT].captures;
     const early = caps["light/tab-finance+pre-D11+D13+D14"].rows["home/range"]!;
     Object.assign(caps["light/tab-finance+pre-D14"].rows["home/range"]!, {
@@ -5052,7 +5061,7 @@ test.describe("fidelity harness", () => {
     // dark/tab-finance+pre-D14 given the home/range shot of
     // dark/tab-finance+pre-D11+D13, a variant with other deviations naming
     // home/range in force.
-    const wrongDark = structuredClone(boards);
+    const wrongDark = structuredClone(preExpiry);
     const dark = wrongDark.spec.boards[RANGE_DARK].captures;
     const earlyDark = dark["dark/tab-finance+pre-D11+D13"].rows["home/range"]!;
     Object.assign(dark["dark/tab-finance+pre-D14"].rows["home/range"]!, {
@@ -6573,6 +6582,12 @@ const RANGE_LIGHT = "range-light-desktop.dc.html";
 const RANGE_DARK = "range-dark-desktop.dc.html";
 const RANGE_PHONE = "range-phone.dc.html";
 const RANGE_BOARDS = [RANGE_LIGHT, RANGE_DARK, RANGE_PHONE];
+/**
+ * The merged list AC2's planted cases read: PRV-30's, before any expiring
+ * ticket merges. Every stage is then read, so the variants they plant into
+ * stay read whatever merged.json says later.
+ */
+const PRV30_PRE_EXPIRY_MERGED = ["PRV-4"];
 /** The boards PRV-28 regenerates: the range boards and the work boards. */
 const PRV28_BOARDS = [
   ...RANGE_BOARDS,
