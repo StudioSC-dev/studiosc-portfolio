@@ -97,12 +97,19 @@ export function CaseHeader({ project }: { project: Project }) {
   const title = displayTitle(project);
   const description =
     BOARD_COPY[project.slug]?.description ?? project.description;
-  // The board's wording: "In QA with Christine" is one plain status, drawn in
-  // the cell as the set's plate wording. A word without extra wording is the
-  // set's own element.
+  // The board's wording: "In QA with Christine" reads as one status. The set's
+  // word is still its own element inside it, laid out as part of the line
+  // (`contents`), so it wraps as the board's text does.
   const { label, plateLabel } = STATUSES[project.status];
   const status =
-    plateLabel === label ? <StatusText status={project.status} /> : plateLabel;
+    plateLabel === label ? (
+      <StatusText status={project.status} />
+    ) : (
+      <span>
+        <StatusText status={project.status} className="contents" />
+        {plateLabel.slice(label.length)}
+      </span>
+    );
   const facts: [string, ReactNode][] = [
     ["Status", status],
     ["Started", monthYear(project.date)],
