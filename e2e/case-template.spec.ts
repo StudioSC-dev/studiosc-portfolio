@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -82,10 +83,10 @@ function chromiumOnly(testInfo: TestInfo) {
   );
 }
 
-async function open(page: Page, route: string, width: Width) {
+async function open(page: Page, route: string, width: Width, origin = "") {
   await page.setViewportSize(SIZES[width]);
   await stubVercelInsights(page);
-  const response = await page.goto(route);
+  const response = await page.goto(`${origin}${route}`);
   expect(response?.status(), route).toBe(200);
   await expect(page.locator("h1")).toHaveCount(1);
 }
@@ -182,24 +183,54 @@ const boardTags = (html: string, tag: string) =>
   );
 
 // ---------------------------------------------------------------------------
-// Fixtures served by the running site. A case that no build knows is rendered
-// on request, from the file written here, so each fixture has its own slug.
+// Fixtures served by a site of their own. A case that no build knows is
+// rendered on request, from the file written here. The site is a copy of the
+// working tree, built once and served on a free port, so the fixture files
+// never enter the checkout that other tests (the heading guard, the loader
+// checks) list and read while they run.
 
 const FIXTURE_PREFIX = "zz-case-";
-const written: string[] = [];
 
-function writeFixture(dir: "projects" | "blog", name: string, content: string) {
-  const file = path.join(ROOT, "content", dir, `${FIXTURE_PREFIX}${name}.mdx`);
-  writeFileSync(file, content);
-  written.push(file);
+interface Site {
+  dir: string;
+  url: string;
+  stop: () => void;
 }
 
-function clearFixtures() {
-  for (const file of written.splice(0)) rmSync(file, { force: true });
+let sitePromise: Promise<Site> | null = null;
+
+/** The fixture site, started on first use and stopped after this file. */
+function fixtureSite(): Promise<Site> {
+  sitePromise ??= startSite(copyRepo("site"), "fixture site");
+  return sitePromise;
 }
 
-test.afterEach(clearFixtures);
-test.afterAll(clearFixtures);
+test.afterAll(async () => {
+  const started = sitePromise;
+  sitePromise = null;
+  if (started) (await started).stop();
+});
+
+// This file's tests run in order in one worker, so they share the one site.
+test.describe.configure({ mode: "default" });
+
+function writeFixture(
+  site: Site,
+  dir: "projects" | "blog",
+  name: string,
+  content: string
+) {
+  writeFileSync(
+    path.join(site.dir, "content", dir, `${FIXTURE_PREFIX}${name}.mdx`),
+    content
+  );
+}
+
+function writePublic(site: Site, rel: string, bytes: Buffer) {
+  const file = path.join(site.dir, "public", rel);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, bytes);
+}
 
 const slugOf = (name: string) => `${FIXTURE_PREFIX}${name}`;
 
@@ -522,9 +553,12 @@ test("header facts", async ({ page }, testInfo) => {
     },
     { name: "undocumented", front: {}, runs: "Not specified" },
   ];
-  for (const m of matrix) writeFixture("projects", m.name, caseFile(m.front));
+  test.setTimeout(900_000);
+  const site = await fixtureSite();
+  for (const m of matrix)
+    writeFixture(site, "projects", m.name, caseFile(m.front));
   for (const m of matrix) {
-    await open(page, `/work/${slugOf(m.name)}`, 1440);
+    await open(page, `/work/${slugOf(m.name)}`, 1440, site.url);
     const got = await facts(page);
     expect(got.open, m.name).toBe((m.front.liveUrl as string) ?? null);
     expect(got.code, m.name).toBe((m.front.githubUrl as string) ?? null);
@@ -590,25 +624,29 @@ test("screenshot slots", async ({ page }, testInfo) => {
 
   // Fixtures: one and two gallery entries show exactly those; none shows
   // neither image section.
+  test.setTimeout(900_000);
+  const site = await fixtureSite();
   writeFixture(
+    site,
     "projects",
     "one-shot",
     caseFile({ lead: image(1), screenshots: [shot(2)] })
   );
   writeFixture(
+    site,
     "projects",
     "two-shots",
     caseFile({ lead: image(1), screenshots: [shot(2), shot(3)] })
   );
-  writeFixture("projects", "no-shots", caseFile());
-  writeFixture("projects", "lead-only", caseFile({ lead: image(1) }));
+  writeFixture(site, "projects", "no-shots", caseFile());
+  writeFixture(site, "projects", "lead-only", caseFile({ lead: image(1) }));
   for (const width of WIDTHS) {
-    await open(page, `/work/${slugOf("one-shot")}`, width);
+    await open(page, `/work/${slugOf("one-shot")}`, width, site.url);
     expect(await alts(gallery(page).locator("img"))).toEqual([shot(2).alt]);
     expect(await gallery(page).locator("figcaption").allInnerTexts()).toEqual([
       shot(2).caption,
     ]);
-    await open(page, `/work/${slugOf("two-shots")}`, width);
+    await open(page, `/work/${slugOf("two-shots")}`, width, site.url);
     expect(await alts(lead(page))).toEqual([image(1).alt]);
     expect(await alts(gallery(page).locator("img"))).toEqual([
       shot(2).alt,
@@ -618,10 +656,10 @@ test("screenshot slots", async ({ page }, testInfo) => {
       shot(2).caption,
       shot(3).caption,
     ]);
-    await open(page, `/work/${slugOf("lead-only")}`, width);
+    await open(page, `/work/${slugOf("lead-only")}`, width, site.url);
     await expect(section(page, "lead")).toHaveCount(1);
     await expect(gallery(page)).toHaveCount(0);
-    await open(page, `/work/${slugOf("no-shots")}`, width);
+    await open(page, `/work/${slugOf("no-shots")}`, width, site.url);
     await expect(section(page, "lead")).toHaveCount(0);
     await expect(gallery(page)).toHaveCount(0);
     await expect(
@@ -858,10 +896,26 @@ test("writing about the project", async ({ page }, testInfo) => {
   // Served from files: a project with four matches, the posts that must not
   // match, and a project with none.
   const proj = slugOf("writing");
-  writeFixture("projects", "writing", caseFile());
-  writeFixture("projects", "writing-none", caseFile());
+  test.setTimeout(900_000);
+  const site = await fixtureSite();
+  writeFixture(site, "projects", "writing", caseFile());
+  writeFixture(site, "projects", "writing-none", caseFile());
   const mk = (name: string, front: Record<string, unknown>) =>
-    writeFixture("blog", name, blogFile({ title: `Post ${name}`, ...front }));
+    writeFixture(
+      site,
+      "blog",
+      name,
+      blogFile({ title: `Post ${name}`, ...front })
+    );
+  // The fixtures live in the fixture site's copy, never in this checkout,
+  // where the heading guard and the loader checks list the content files.
+  for (const dir of ["projects", "blog"])
+    expect(
+      readdirSync(path.join(ROOT, "content", dir)).filter((f) =>
+        f.startsWith(FIXTURE_PREFIX)
+      ),
+      `fixtures in this checkout's content/${dir}`
+    ).toEqual([]);
   const cat = await postCategories();
   mk("w-a", { date: "2026-01-01", category: cat.work, projectSlug: proj });
   mk("w-b", { date: "2026-03-01", category: cat.work, projectSlug: proj });
@@ -879,7 +933,7 @@ test("writing about the project", async ({ page }, testInfo) => {
     projectSlug: "tallyandtrace",
   });
   for (const width of WIDTHS) {
-    await open(page, `/work/${proj}`, width);
+    await open(page, `/work/${proj}`, width, site.url);
     expect(await rowsOf(page)).toEqual(
       ["d", "b", "c"].map((k) => ({
         date: DATE(
@@ -900,7 +954,7 @@ test("writing about the project", async ({ page }, testInfo) => {
     // No post of another project or a life post.
     await expect(posts(page).getByText("w-life")).toHaveCount(0);
     await expect(posts(page).getByText("w-other")).toHaveCount(0);
-    await open(page, `/work/${slugOf("writing-none")}`, width);
+    await open(page, `/work/${slugOf("writing-none")}`, width, site.url);
     await expect(
       page.locator('[data-board-section="case/posts"] li')
     ).toHaveCount(0);
@@ -975,8 +1029,10 @@ flowchart LR
     X["Content"] --> Y["Page"]
 \`\`\`
 `;
-  writeFixture("projects", "diagram", caseFile({}, body));
-  await open(page, `/work/${slugOf("diagram")}`, 1440);
+  test.setTimeout(900_000);
+  const site = await fixtureSite();
+  writeFixture(site, "projects", "diagram", caseFile({}, body));
+  await open(page, `/work/${slugOf("diagram")}`, 1440, site.url);
   const diagrams = page.locator("main svg[id^='mermaid']");
   await expect(diagrams).toHaveCount(2);
   for (const d of await diagrams.all()) await expect(d).toBeVisible();
@@ -1295,9 +1351,16 @@ async function serveCommit(
     path.join(ROOT, "node_modules"),
     path.join(dir, "node_modules")
   );
+  return startSite(dir, "base");
+}
+
+/** Builds the tree in `dir` and serves it on a free port, until `stop`. */
+async function startSite(dir: string, label: string): Promise<Site> {
   const built = build(dir);
-  if (built.status !== 0)
-    throw new Error(`base build failed:\n${built.output.slice(-3000)}`);
+  if (built.status !== 0) {
+    rmSync(dir, { recursive: true, force: true });
+    throw new Error(`${label} build failed:\n${built.output.slice(-3000)}`);
+  }
   const port = await new Promise<number>((resolve, reject) => {
     const probe = createServer();
     probe.once("error", reject);
@@ -1318,6 +1381,10 @@ async function serveCommit(
       stdio: "ignore",
     }
   );
+  const stop = () => {
+    server.kill();
+    rmSync(dir, { recursive: true, force: true });
+  };
   const url = `http://localhost:${port}`;
   const until = Date.now() + 60_000;
   for (;;) {
@@ -1327,18 +1394,12 @@ async function serveCommit(
       // not up yet
     }
     if (Date.now() > until) {
-      server.kill();
-      throw new Error("base server did not start");
+      stop();
+      throw new Error(`${label} server did not start`);
     }
     await new Promise((r) => setTimeout(r, 500));
   }
-  return {
-    url,
-    stop: () => {
-      server.kill();
-      rmSync(dir, { recursive: true, force: true });
-    },
-  };
+  return { dir, url, stop };
 }
 
 const URLS: string[] = (
