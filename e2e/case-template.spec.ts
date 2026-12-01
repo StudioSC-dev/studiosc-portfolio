@@ -34,7 +34,11 @@ import { describe as describeFailure } from "../scripts/boards/compare";
 import type { Sections } from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
 import type { BlogPost, ProjectImage, ProjectShot } from "../types";
-import { servesSource } from "./fixtures/case-template/helpers";
+import {
+  servesSource,
+  walkDifferences,
+  type Walk,
+} from "./fixtures/case-template/helpers";
 import {
   BAD_CATEGORIES,
   BAD_FIXTURES,
@@ -1582,7 +1586,7 @@ async function linksOf(
   origin: string,
   route: string,
   scope?: string
-): Promise<{ statuses: number[]; links: string[] }> {
+): Promise<Walk & { links: string[] }> {
   const context = await browser.newContext({
     viewport: SIZES[1440],
     baseURL: origin,
@@ -1593,12 +1597,18 @@ async function linksOf(
     const response = await page.goto(route);
     // The first response, every redirect hop and the final one.
     const statuses: number[] = [];
+    const destinations: string[] = [new URL(page.url()).pathname];
     for (
       let request = response?.request() ?? null;
       request;
       request = request.redirectedFrom()
-    )
-      statuses.unshift((await request.response())?.status() ?? 0);
+    ) {
+      const hop = await request.response();
+      statuses.unshift(hop?.status() ?? 0);
+      const location = hop?.headers()["location"];
+      if (location !== undefined)
+        destinations.unshift(new URL(location, request.url()).pathname);
+    }
     await page.waitForLoadState("networkidle");
     const links = await page
       .locator(scope ? `:is(${scope}) a[href]` : "a[href]")
@@ -1610,7 +1620,7 @@ async function linksOf(
             : url.href;
         })
       );
-    return { statuses, links };
+    return { statuses, destinations, links };
   } finally {
     await context.close();
   }
@@ -1737,13 +1747,24 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
       res.writeHead(308, { location: "/a" }).end();
       return;
     }
+    if (req.url === "/d") {
+      res.writeHead(308, { location: "/e" }).end();
+      return;
+    }
     res.writeHead(200, { "content-type": "text/html" }).end("<p>ok</p>");
   });
   await new Promise<void>((resolve) => hops.listen(0, resolve));
   try {
     const origin = `http://localhost:${(hops.address() as { port: number }).port}`;
     expect((await linksOf(browser, origin, "/a")).statuses).toEqual([200]);
-    expect((await linksOf(browser, origin, "/b")).statuses).toEqual([308, 200]);
+    const b = await linksOf(browser, origin, "/b");
+    expect(b.statuses).toEqual([308, 200]);
+    expect(b.destinations).toEqual(["/a", "/a"]);
+    // The same statuses to a different destination is a difference.
+    const d = await linksOf(browser, origin, "/d");
+    expect(d.statuses).toEqual(b.statuses);
+    expect(walkDifferences(b, d)).toEqual(["destinations /a,/a became /e,/e"]);
+    expect(walkDifferences(b, b)).toEqual([]);
   } finally {
     hops.close();
   }
@@ -1801,7 +1822,7 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
         route,
         isCase ? CHROME : undefined
       );
-      expect(after.statuses, route).toEqual(before.statuses);
+      expect(walkDifferences(before, after), route).toEqual([]);
       expect([...new Set(after.links)].sort(), route).toEqual(
         [...new Set(before.links)].sort()
       );

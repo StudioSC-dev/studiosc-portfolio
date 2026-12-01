@@ -4,6 +4,28 @@ import manifest from "../../../scripts/photos/manifest.json";
  * Pure checks the case-template spec shares with its planted-defect proofs.
  */
 
+/** A route as a visitor's browser walks it. */
+export interface Walk {
+  /** The first response, each redirect hop and the last. */
+  statuses: number[];
+  /** The resolved path each redirect hop leads to, then the final path. */
+  destinations: string[];
+}
+
+/** How two walks differ: the status sequence or any destination. */
+export function walkDifferences(before: Walk, after: Walk): string[] {
+  const out: string[] = [];
+  if (before.statuses.join() !== after.statuses.join())
+    out.push(
+      `statuses ${before.statuses.join()} became ${after.statuses.join()}`
+    );
+  if (before.destinations.join() !== after.destinations.join())
+    out.push(
+      `destinations ${before.destinations.join()} became ${after.destinations.join()}`
+    );
+  return out;
+}
+
 /** The variant paths the image manifest registers for a local photo. */
 export function manifestVariants(src: string): string[] {
   const images = manifest.images as Record<
