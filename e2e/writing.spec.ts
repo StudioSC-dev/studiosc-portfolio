@@ -926,10 +926,11 @@ main();
     chromiumOnly(testInfo);
     /**
      * Arrows in the row and entry chrome: svg or icon elements, arrow glyphs
-     * in text, and pseudo-element content, outside each title and summary
-     * (an author's own words are content).
+     * in text, and pseudo-element content, anywhere in a row or entry,
+     * title links included. Only the author's own title and summary text is
+     * content; decoration inside the title link is still checked.
      */
-    const chromeArrows = (descriptions: string[]) =>
+    const chromeArrows = (authored: string[]) =>
       page.evaluate((summaries) => {
         const GLYPH =
           /[\u2190-\u21ff\u27f0-\u27ff\u2900-\u297f\u2b00-\u2bff\u279c\u2794\u00bb\u00ab\u203a\u2039]/;
@@ -937,7 +938,6 @@ main();
         const rows = document.querySelectorAll("main ol > li, main article");
         for (const row of rows) {
           for (const el of [row, ...row.querySelectorAll("*")]) {
-            if (el.closest("h2")) continue;
             const own = [...el.childNodes]
               .filter((n) => n.nodeType === Node.TEXT_NODE)
               .map((n) => n.textContent ?? "")
@@ -964,9 +964,9 @@ main();
           }
         }
         return found;
-      }, descriptions);
-    const noExtras = async (route: string, descriptions: string[]) => {
-      expect(await chromeArrows(descriptions), `${route}: arrows`).toEqual([]);
+      }, authored);
+    const noExtras = async (route: string, authored: string[]) => {
+      expect(await chromeArrows(authored), `${route}: arrows`).toEqual([]);
       const text = (await page.locator("main").innerText()).replace(
         /\s+/g,
         " "
@@ -982,7 +982,7 @@ main();
     // Control: arrows planted in the chrome are caught; the same glyph in a
     // summary is content and is not.
     await open(page, "/blog/work");
-    const summaries = WORK().map((p) => p.description);
+    const summaries = WORK().flatMap((p) => [p.title, p.description]);
     const planted = async (mutate: () => void) => {
       await page.evaluate(mutate);
       return chromeArrows(summaries);
@@ -1008,6 +1008,22 @@ main();
         const style = document.createElement("style");
         style.textContent =
           "main ol > li p:first-child::after{content:'\\2192'}";
+        document.head.append(style);
+      })
+    ).toHaveLength(WORK().length);
+    await open(page, "/blog/work");
+    expect(
+      await planted(() => {
+        document
+          .querySelector("main ol > li h2 a")!
+          .insertAdjacentHTML("beforeend", "<svg width='8' height='8'></svg>");
+      })
+    ).toEqual(["svg"]);
+    await open(page, "/blog/work");
+    expect(
+      await planted(() => {
+        const style = document.createElement("style");
+        style.textContent = "main ol > li h2 a::after{content:'\\2192'}";
         document.head.append(style);
       })
     ).toHaveLength(WORK().length);
@@ -1061,7 +1077,7 @@ main();
       expect(new Set(rules)).toEqual(new Set(["1px"]));
       await noExtras(
         `/blog/work at ${width}`,
-        work.map((p) => p.description)
+        work.flatMap((p) => [p.title, p.description])
       );
     }
 
@@ -1099,7 +1115,7 @@ main();
       else expect(lefts[0]).toBe(lefts[1]);
       await noExtras(
         `/blog/life at ${width}`,
-        LIFE().map((p) => p.description)
+        LIFE().flatMap((p) => [p.title, p.description])
       );
       // Both covers load and decode.
       const decoded = await page
