@@ -29,6 +29,13 @@ PRV-30
 - **AC3 adjusted:** besides the rerun from the PR head, every pre-existing opener `tab-sites` capture (both desktop boards, every theme and reduced-motion variant) keeps its PR-base path and digest. T: `fidelity-harness.spec.ts › regenerates the affected board references exactly` (extended).
 - **Known gaps:** this amendment was added after the ticket audit, under the owner's PRV-29 ruling, and was not ticket-audited; the diff audit covers it.
 
+**Amendment 2026-12-01 (orchestrator decision, after the Sol diff audit):**
+- **AC3, existing variants:** existing variants keep their bytes, entries and paths, with one class of named exception. A bare key is a stage with no pending deviation. If the base drew that key with D7 or D8 content hidden even though D7/D8 are not pending there, its base reference was wrong, and it is re-rendered. The AC3/AC4 test lists exactly those keys and the rows allowed to differ in each. It compares every other row of those captures, and every other capture, with the base. The phone shot that moved its path keeps its base path unless that is impossible; then it is listed as a named exception too.
+- **AC3, pinned-runtime replay:** the replay on the local pinned runtime is waived as load-flaky under the owner's PRV-29 ruling until the opener-race follow-up lands. The test keeps its full byte comparison.
+- **AC2, phone:** where the phone board shows no Seth/Christine list items, the named D9 case checks that expiry removes D9's hide directives and keeps the board's default header.
+- **AC4:** the allowed paths are `scripts/boards/plan.ts` (the planner), not `scripts/boards/regen.ts`.
+- **Evidence:** the PR body records the CI `test` job at the PR head. Regeneration logs stay local; the PR records their spec.json and ref-manifest hashes.
+
 ## Writer's notes (2026-11-30)
 
 - **How the variants are planned.** `plannedCaptures` in `scripts/boards/plan.ts` now walks every expiry stage: each set of the unmerged tickets that a `later` row, or a `copy` row that leaves its text out, expires with (PRV-6, PRV-7, PRV-8, PRV-10 and PRV-19 today: 32 stages). For each stage it asks the check's own lookup (`pendingFor`) which key it reads, and renders that key as at that stage: the entries still pending are hidden, and only the copy rows still in force leave their text out. The variants made before PRV-30 keep their place in the plan; the new ones follow them, so a shot they share with an older capture is filed where it was. Two stages that need one key rendered differently stop the plan with an error rather than pick one.
