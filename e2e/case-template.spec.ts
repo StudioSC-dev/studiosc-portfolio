@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
   cpSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -202,12 +203,45 @@ test.afterAll(clearFixtures);
 
 const slugOf = (name: string) => `${FIXTURE_PREFIX}${name}`;
 
-const blogFile = (front: Record<string, string>) =>
+const blogFile = (front: Record<string, unknown>) =>
   matter.stringify("A fixture post.\n", {
     description: "A fixture post.",
     author: "StudioSC",
     ...front,
   });
+
+/**
+ * The post categories the active loader accepts: PRV-14's `lib/posts-schema.ts`
+ * once it is in the tree, the `technical` and `non-technical` pair before.
+ * Live fixtures take their categories from here, so they stay valid when the
+ * schema changes; a life post carries the cover that schema requires.
+ */
+async function postCategories(): Promise<{
+  work: string;
+  life: string;
+  lifeExtra: (slug: string) => Record<string, unknown>;
+}> {
+  const schema = path.join(ROOT, "lib/posts-schema.ts");
+  if (!existsSync(schema))
+    return { work: "technical", life: "non-technical", lifeExtra: () => ({}) };
+  const { POST_CATEGORIES } = (await import(schema)) as {
+    POST_CATEGORIES: readonly string[];
+  };
+  const work = POST_CATEGORIES.find((c) => c === "work") ?? POST_CATEGORIES[0];
+  const life = POST_CATEGORIES.find((c) => c !== work) ?? work;
+  return {
+    work,
+    life,
+    lifeExtra: (slug) => ({
+      cover: {
+        src: `/blog/${slug}/cover-640.webp`,
+        width: 640,
+        height: 427,
+        alt: "A fixture cover",
+      },
+    }),
+  };
+}
 
 // ---------------------------------------------------------------------------
 // AC1
@@ -826,20 +860,22 @@ test("writing about the project", async ({ page }, testInfo) => {
   const proj = slugOf("writing");
   writeFixture("projects", "writing", caseFile());
   writeFixture("projects", "writing-none", caseFile());
-  const mk = (name: string, front: Record<string, string>) =>
+  const mk = (name: string, front: Record<string, unknown>) =>
     writeFixture("blog", name, blogFile({ title: `Post ${name}`, ...front }));
-  mk("w-a", { date: "2026-01-01", category: "technical", projectSlug: proj });
-  mk("w-b", { date: "2026-03-01", category: "work", projectSlug: proj });
-  mk("w-c", { date: "2026-02-01", category: "technical", projectSlug: proj });
-  mk("w-d", { date: "2026-04-01", category: "work", projectSlug: proj });
+  const cat = await postCategories();
+  mk("w-a", { date: "2026-01-01", category: cat.work, projectSlug: proj });
+  mk("w-b", { date: "2026-03-01", category: cat.work, projectSlug: proj });
+  mk("w-c", { date: "2026-02-01", category: cat.work, projectSlug: proj });
+  mk("w-d", { date: "2026-04-01", category: cat.work, projectSlug: proj });
   mk("w-life", {
     date: "2026-06-01",
-    category: "non-technical",
+    category: cat.life,
     projectSlug: proj,
+    ...cat.lifeExtra(slugOf("w-life")),
   });
   mk("w-other", {
     date: "2026-07-01",
-    category: "technical",
+    category: cat.work,
     projectSlug: "tallyandtrace",
   });
   for (const width of WIDTHS) {
