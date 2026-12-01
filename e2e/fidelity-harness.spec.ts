@@ -5289,6 +5289,53 @@ test.describe("fidelity harness", () => {
     const { affected, added, replanned, problems } = prv30Changes(range!);
     expect(problems).toEqual([]);
     expect(affected).toEqual([...RANGE_BOARDS].sort());
+    // Planted defects in a copy of the head's spec, each reported: a row
+    // the named re-render does not list changes; a listed row changes a
+    // field it does not name; the named moved shot is filed elsewhere, with
+    // the same bytes.
+    const planted = (
+      plant: (spec: SpecFile, blobs: Map<string, string>) => void
+    ) => prv30Changes(range!, plant).problems;
+    const key = "light/plate-next";
+    const listed = PRV30_RERENDERED[RANGE_LIGHT][key]
+      .split(" ")
+      .map((c) => c.split(":")[0]);
+    expect(
+      planted((spec) => {
+        const rows = spec.boards[RANGE_LIGHT].captures[key].rows;
+        const id = Object.keys(rows).find(
+          (r) => rows[r] && !listed.includes(r)
+        )!;
+        rows[id]!.box = [
+          rows[id]!.box[0],
+          rows[id]!.box[1] + 1,
+          rows[id]!.box[2],
+          rows[id]!.box[3],
+        ];
+      })
+    ).toContainEqual(
+      expect.stringContaining(`${RANGE_LIGHT} ${key}: changes [`)
+    );
+    expect(
+      planted((spec) => {
+        spec.boards[RANGE_LIGHT].captures[key].rows[listed[0]]!.copy += "!";
+      })
+    ).toContainEqual(
+      expect.stringContaining(`${RANGE_LIGHT} ${key}: changes [`)
+    );
+    const m = PRV30_MOVED[0];
+    expect(
+      planted((spec, blobs) => {
+        const row = spec.boards[m.board].captures[m.key].rows[m.row]!;
+        const elsewhere = `${path.dirname(m.to)}/planted.webp`;
+        blobs.set(elsewhere, blobs.get(row.shot!)!);
+        row.shot = elsewhere;
+      })
+    ).toContainEqual(
+      expect.stringContaining(
+        `${m.board} ${m.key} ${m.row}: not moved as named`
+      )
+    );
     for (const board of affected) {
       expect(added[board].length, board).toBeGreaterThan(0);
       test.info().annotations.push({
@@ -6981,22 +7028,160 @@ const refBlobs = (sha: string) =>
   );
 
 /**
+ * The pre-existing captures PRV-30 re-renders, the one class of exception
+ * the ticket's 2026-12-01 amendment names: bare keys (no deviation pending)
+ * that the check reads only once PRV-6 has merged, which the base drew with
+ * D7's or D8's text left out although D7 and D8 have expired there. Per
+ * board and key, each row whose entry may differ from the base, with the
+ * fields that differ (drawing the line moves the rows below it). Every
+ * other row of these captures, and every other pre-existing capture,
+ * equals the base.
+ */
+const PRV30_RERENDERED: Record<string, Record<string, string>> = {
+  [RANGE_LIGHT]: {
+    "light/plate-next":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "light/plate-next-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "light/plate-prev":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "light/plate-prev-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "light/tab-finance":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "light/tab-finance-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "light/tab-testing":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "light/tab-testing-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+  },
+  [RANGE_DARK]: {
+    "dark/plate-next":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "dark/plate-next-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "dark/plate-prev":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/plate-prev-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/tab-finance":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "dark/tab-finance-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "dark/tab-testing":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/tab-testing-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+  },
+  [RANGE_PHONE]: {
+    "dark/plate-next":
+      "home/holly:box home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "dark/plate-next-rm":
+      "home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "dark/plate-prev":
+      "home/holly:box,shot,shotSha home/people:box,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/plate-prev-rm":
+      "home/holly:box,shotSha home/people:box,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/tab-finance":
+      "home/holly:box home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "dark/tab-finance-rm":
+      "home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "dark/tab-testing":
+      "home/holly:box,shot,shotSha home/people:box,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/tab-testing-rm":
+      "home/holly:box,shotSha home/people:box,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "light/plate-next":
+      "home/holly:box home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "light/plate-next-rm":
+      "home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "light/plate-prev":
+      "home/holly:box,shot,shotSha home/people:box,shot,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shot,shotSha home/writing:box",
+    "light/plate-prev-rm":
+      "home/holly:box,shotSha home/people:box,shot,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shot,shotSha home/writing:box",
+    "light/tab-finance":
+      "home/holly:box home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "light/tab-finance-rm":
+      "home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "light/tab-testing":
+      "home/holly:box,shot,shotSha home/people:box,shot,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shot,shotSha home/writing:box",
+    "light/tab-testing-rm":
+      "home/holly:box,shotSha home/people:box,shot,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shot,shotSha home/writing:box",
+  },
+};
+
+/**
+ * The one pre-existing capture whose plan is unchanged but whose shot moved,
+ * named by the 2026-12-01 amendment: regen files a shot under the first
+ * capture in plan order that makes it, and the base's name for this one
+ * came from `light/plate-prev`, which now draws D8 and makes another shot.
+ * No capture labelled `plate-prev` makes these bytes any more, so the base
+ * path cannot be kept without regen remembering old paths. The digest and
+ * bytes are the base's.
+ */
+const PRV30_MOVED = [
+  {
+    board: RANGE_PHONE,
+    key: "dark/theme-reveal+pre-D5+D9-rm",
+    row: "home/work",
+    from: "ref/range-phone/home.work-plate-prev-390-light.webp",
+    to: "ref/range-phone/home.work-plate-next-390-light.webp",
+  },
+];
+
+/**
+ * How a capture's rows differ from another's: each differing row with the
+ * fields that differ, `row:field,field`, in row order.
+ */
+const rowChanges = (was: Capture, now: Capture) =>
+  [...new Set([...Object.keys(was.rows), ...Object.keys(now.rows)])]
+    .sort()
+    .flatMap((id) => {
+      const a = was.rows[id];
+      const b = now.rows[id];
+      if (JSON.stringify(a) === JSON.stringify(b)) return [];
+      if (!a || !b) return [`${id}:${a ? "gone" : "new"}`];
+      const fields = [...new Set([...Object.keys(a), ...Object.keys(b)])]
+        .sort()
+        .filter(
+          (f) =>
+            JSON.stringify(a[f as keyof RowMeasure]) !==
+            JSON.stringify(b[f as keyof RowMeasure])
+        );
+      return [`${id}:${fields.join(",")}`];
+    })
+    .join(" ");
+
+/** Each commit's capture plans, made once per run. */
+const plansMemo = new Map<string, Record<string, Record<string, string>>>();
+const plansOnce = (sha: string) => {
+  if (!plansMemo.has(sha)) plansMemo.set(sha, plansAt(sha));
+  return plansMemo.get(sha)!;
+};
+
+/**
  * What PRV-30's PR changed in the committed references, judged with each
  * side's own planner: the boards whose plans differ, the captures the head
  * adds, the captures whose plan the head changes (re-planned), and every
- * problem: a pre-existing capture whose plan is unchanged but whose entry,
- * shot path or reference bytes differ (a shot it shares with a re-planned
- * capture may be filed under another name, with the base's bytes); a re-planned capture whose plan
- * changed beyond dropping what an expiring copy row leaves out; a capture
- * the head drops; an unaffected board whose entry or files differ; and an
- * opener `tab-sites` capture off its base path or digest.
+ * problem: a re-planned capture that is not one PRV30_RERENDERED names, is
+ * not a bare key, is read at a stage where the copy row it now draws is
+ * still in force, changes its plan beyond dropping that row's omission, or
+ * differs from the base in any row or field the table does not name; a
+ * pre-existing capture whose plan is unchanged but whose entry, shot path or
+ * reference bytes differ, beyond the shot PRV30_MOVED names; a capture the
+ * head drops; an unaffected board whose entry or files differ; and an opener
+ * `tab-sites` capture off its base path or digest. `plant` edits the head's
+ * spec and reference blobs first, for the scenarios' planted defects.
  */
-function prv30Changes(range: PrRange) {
+function prv30Changes(
+  range: PrRange,
+  plant?: (spec: SpecFile, blobs: Map<string, string>) => void
+) {
   const fork = forkOf(range);
   const base = inputsAt(fork);
   const head = inputsAt(range.head);
-  const before = plansAt(fork);
-  const after = plansAt(range.head);
+  const before = plansOnce(fork);
+  const after = plansOnce(range.head);
   const boards = Object.keys(head.manifest.boards).sort();
   const affected = boards.filter(
     (b) => JSON.stringify(before[b]) !== JSON.stringify(after[b])
@@ -7006,14 +7191,27 @@ function prv30Changes(range: PrRange) {
   const problems: string[] = [];
   const baseBlobs = refBlobs(fork);
   const headBlobs = refBlobs(range.head);
+  plant?.(head.spec, headBlobs);
   const prefix = (board: string) => `ref/${board.replace(/\.dc\.html$/, "")}/`;
-  // The texts a copy row with an expiry leaves out: once it expires, the
-  // reference draws them again.
-  const expiringOmits = new Set(
+  // The copy rows with an expiry that leave text out, by the text.
+  const expiringOmits = new Map(
     head.register.deviations
       .filter((d) => d.property === "copy" && d.built === "" && d.expires)
-      .map((d) => d.board)
+      .map((d) => [d.board, d])
   );
+  // What the check reads at every expiry stage, from the head's inputs.
+  const requests = stageRequests({
+    dir: BOARDS,
+    sections: head.sections,
+    manifest: head.manifest,
+    spec: head.spec,
+    deviations: head.register.deviations,
+    merged: head.register.merged,
+  });
+  const moved = new Map(
+    PRV30_MOVED.map((m) => [`${m.board} ${m.key} ${m.row}`, m])
+  );
+  const movedSeen = new Set<string>();
   for (const board of boards) {
     if (!affected.includes(board)) {
       if (
@@ -7039,29 +7237,41 @@ function prv30Changes(range: PrRange) {
     replanned[board] = Object.keys(before[board]).filter(
       (k) => k in after[board] && after[board][k] !== before[board][k]
     );
+    const named = PRV30_RERENDERED[board] ?? {};
+    if (
+      JSON.stringify([...replanned[board]].sort()) !==
+      JSON.stringify(Object.keys(named).sort())
+    )
+      problems.push(
+        `${board}: re-planned [${[...replanned[board]].sort().join(", ")}], named [${Object.keys(named).sort().join(", ")}]`
+      );
     for (const k of Object.keys(before[board]))
       if (!(k in after[board]))
         problems.push(`${board} ${k}: no longer planned`);
-    // The base shots a re-planned capture made.
-    const sharedWithReplanned = new Set(
-      replanned[board].flatMap((k) =>
-        Object.values(was[k]?.rows ?? {}).flatMap((r) =>
-          r?.shot ? [r.shot] : []
-        )
-      )
-    );
     for (const k of Object.keys(after[board]))
       if (!now[k]) problems.push(`${board} ${k}: planned, not in spec.json`);
+    // The base files the base's captures of this board name, so a row that
+    // keeps its path is checked against the bytes it had.
+    const unchangedFile = (rel: string) =>
+      headBlobs.get(rel) === baseBlobs.get(rel);
     for (const k of Object.keys(was)) {
       if (!now[k]) {
         problems.push(`${board} ${k}: dropped from spec.json`);
         continue;
       }
+      const { rows: wasRows, ...wasRest } = was[k];
+      const { rows: nowRows, ...nowRest } = now[k];
+      if (JSON.stringify(nowRest) !== JSON.stringify(wasRest))
+        problems.push(`${board} ${k}: its motion or palette differs`);
       if (replanned[board].includes(k)) {
-        // Only the omissions an expiring copy row makes may go.
+        // A named re-render: a bare key, read only where the copy row whose
+        // omission it drops has expired, its plan otherwise the base's, and
+        // only the named rows and fields changed.
         type Planned = { toggle: boolean; plan: PlannedCapture };
         const a = JSON.parse(before[board][k]) as Planned;
         const b = JSON.parse(after[board][k]) as Planned;
+        if (k.includes("+pre-"))
+          problems.push(`${board} ${k}: re-planned but not a bare key`);
         const left = [...a.plan.hide.map((h) => JSON.stringify(h))];
         for (const h of b.plan.hide) {
           const i = left.indexOf(JSON.stringify(h));
@@ -7069,55 +7279,79 @@ function prv30Changes(range: PrRange) {
             problems.push(`${board} ${k}: adds the hide ${h.selector}`);
           else left.splice(i, 1);
         }
-        for (const h of left.map((s) => JSON.parse(s) as Hide))
-          if (h.mode !== "omit" || !expiringOmits.has(h.text ?? ""))
+        const dropped = left.map((s) => JSON.parse(s) as Hide);
+        if (!dropped.length)
+          problems.push(`${board} ${k}: re-planned without dropping a hide`);
+        const reads = requests.filter((r) => r.board === board && r.key === k);
+        if (!reads.length)
+          problems.push(`${board} ${k}: no expiry stage reads it`);
+        for (const h of dropped) {
+          const d = h.mode === "omit" ? expiringOmits.get(h.text ?? "") : null;
+          if (!d) {
             problems.push(`${board} ${k}: drops the hide ${h.selector}`);
+            continue;
+          }
+          for (const r of reads)
+            if (!r.stage.includes(d.expires!))
+              problems.push(
+                `${board} ${k}: read at [${r.stage.join(", ")}] while ${d.id} is in force`
+              );
+        }
         if (
           JSON.stringify({ ...a, plan: { ...a.plan, hide: [] } }) !==
           JSON.stringify({ ...b, plan: { ...b.plan, hide: [] } })
         )
           problems.push(`${board} ${k}: its plan changed beyond its hides`);
+        const changes = rowChanges(was[k], now[k]);
+        if (changes !== named[k])
+          problems.push(
+            `${board} ${k}: changes [${changes}], named [${named[k] ?? ""}]`
+          );
+        const listed = new Set(
+          (named[k] ?? "").split(" ").map((c) => c.split(":")[0])
+        );
+        for (const [id, row] of Object.entries(nowRows))
+          if (row?.shot && !listed.has(id) && !unchangedFile(row.shot))
+            problems.push(
+              `${board} ${k} ${id}: ${row.shot} differs from the base`
+            );
         continue;
       }
-      // A pre-existing variant: its entry, shot paths included, and its
-      // reference files as at the base. One exception: regen files a shot
-      // once per board, under the first capture that makes it, so a shot
-      // this variant shares with a re-planned capture may be filed under
-      // another name; its digest and bytes stay the base's.
-      const moved = (id: string) => {
-        const a = was[k].rows[id];
-        const b = now[k].rows[id];
-        return (
-          !!a?.shot &&
-          !!b?.shot &&
-          a.shot !== b.shot &&
-          sharedWithReplanned.has(a.shot) &&
-          a.shotSha === b.shotSha &&
-          headBlobs.get(b.shot) === baseBlobs.get(a.shot)
-        );
-      };
-      const asWas = {
-        ...now[k],
-        rows: Object.fromEntries(
-          Object.entries(now[k].rows).map(([id, row]) => [
-            id,
-            row && moved(id) ? { ...row, shot: was[k].rows[id]!.shot } : row,
-          ])
-        ),
-      };
+      // A pre-existing variant whose plan is unchanged: its entry, shot
+      // paths included, and its reference files as at the base, beyond the
+      // one moved shot PRV30_MOVED names.
+      const asWas = { ...now[k], rows: { ...nowRows } };
+      for (const [id, row] of Object.entries(nowRows)) {
+        const m = moved.get(`${board} ${k} ${id}`);
+        if (!m || !row) continue;
+        movedSeen.add(`${board} ${k} ${id}`);
+        const old = wasRows[id];
+        if (
+          old?.shot !== m.from ||
+          row.shot !== m.to ||
+          row.shotSha !== old.shotSha ||
+          headBlobs.get(m.to) !== baseBlobs.get(m.from)
+        )
+          problems.push(
+            `${board} ${k} ${id}: not moved as named (${old?.shot} -> ${row.shot})`
+          );
+        asWas.rows[id] = { ...row, shot: old?.shot };
+      }
       if (JSON.stringify(asWas) !== JSON.stringify(was[k]))
         problems.push(`${board} ${k}: its entry differs from the base`);
-      for (const [id, row] of Object.entries(now[k].rows))
+      for (const [id, row] of Object.entries(nowRows))
         if (
           row?.shot &&
-          !moved(id) &&
-          headBlobs.get(row.shot) !== baseBlobs.get(row.shot)
+          !moved.has(`${board} ${k} ${id}`) &&
+          !unchangedFile(row.shot)
         )
           problems.push(
             `${board} ${k} ${id}: ${row.shot} differs from the base`
           );
     }
   }
+  for (const m of moved.keys())
+    if (!movedSeen.has(m)) problems.push(`${m}: the named move is not there`);
   // Every opener tab-sites capture keeps its base path and digest (owner,
   // 2026-11-27).
   let tabSites = 0;
