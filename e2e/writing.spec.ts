@@ -958,14 +958,16 @@ main();
               .map((n) => n.textContent ?? "")
               .join("")
               .trim();
-            if (own && summaries.some((d) => own.startsWith(d))) continue;
+            // Only the authored words are exempt from the glyph test; the
+            // element's svg, pseudo-elements and descendants are still checked.
+            const authored = own && summaries.some((d) => own.startsWith(d));
             const tag = el.tagName.toLowerCase();
             if (
               tag === "svg" ||
               (tag === "img" && /\.svg/.test(el.getAttribute("src") ?? ""))
             )
               found.push(`${tag}`);
-            if (GLYPH.test(own)) found.push(`text ${own}`);
+            if (!authored && GLYPH.test(own)) found.push(`text ${own}`);
             for (const pseudo of ["::before", "::after"]) {
               const content = getComputedStyle(el, pseudo).content;
               if (
@@ -1557,6 +1559,12 @@ main();
     // base are all caught; a prose-scoped rule is not.
     expect(
       proseScopeViolations(css0, `${css1}\n.card { color: red; }\n`)
+    ).toEqual([expect.stringContaining(".card")]);
+    expect(
+      proseScopeViolations(
+        css0,
+        `${css1}\n.prose.prose-post :is(a, b), .card { color: red; }\n`
+      )
     ).toEqual([expect.stringContaining(".card")]);
     expect(
       proseScopeViolations(
