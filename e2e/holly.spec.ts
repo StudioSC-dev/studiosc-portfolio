@@ -742,24 +742,34 @@ const PRINT_VARIANT = /^public\/img\/holly-[a-z-]+-(400|800)\.webp$/;
 const PHOTO_MANIFEST = "scripts/photos/manifest.json";
 const PEOPLE_SPEC = "e2e/people.spec.ts";
 
-const SCOPE = [
-  "components/holly/",
-  PHOTO_MANIFEST,
-  PEOPLE_SPEC,
-  "content/holly.ts",
-  RANGE_HOME,
-  "app/not-found.tsx",
-  NAVIGATION,
-  SPEC_FILE,
-  SECTIONS,
-  MERGED,
-];
+/**
+ * The paths a ticket lets its change touch: the backticked paths in its
+ * Files scope bullet and in each amendment paragraph. A path has a slash and
+ * does not start with one; a lone top-level directory (`public/`) is not a
+ * scope, so it cannot open a whole tree.
+ */
+function scopeOf(ticket: string): string[] {
+  const start = ticket.indexOf("**Files:**");
+  const end = ticket.indexOf("\n  - ", start + 1);
+  const text = [
+    ticket.slice(start, end),
+    ...ticket.split("\n").filter((l) => l.startsWith("**Amendment")),
+  ].join("\n");
+  const paths = [...text.matchAll(/`([^`\s]+)`/g)]
+    .map((m) => m[1])
+    .filter(
+      (t) =>
+        /^[\w.-]+(\/[\w.-]+)+\/?$/.test(t) &&
+        !(t.endsWith("/") && t.split("/").length === 2)
+    );
+  return [...new Set(paths)];
+}
 
-const outsideScope = (files: string[]) =>
+const outsideScope = (files: string[], scope: string[]) =>
   files.filter(
     (f) =>
       !PRINT_VARIANT.test(f) &&
-      !SCOPE.some((s) => (s.endsWith("/") ? f.startsWith(s) : f === s))
+      !scope.some((s) => (s.endsWith("/") ? f.startsWith(s) : f === s))
   );
 
 const URLS: string[] = (
@@ -940,17 +950,19 @@ test("changes stay within PRV-9 scope", async ({ browser }, testInfo) => {
   const files = git(["diff", "--name-only", "--no-renames", base, head])
     .split("\n")
     .filter(Boolean);
-  // The ticket itself may differ only by dropping its id line and by the
-  // amendment appended to it (the manifest entries).
+  // The ticket's own Files scope, and its amendments, say what may change.
+  // The ticket file is checked like any other path: it is in scope only
+  // because the ticket lists it. Its text only grows (its id line may go).
   const ticketBefore = git(["show", `${base}:${TICKET}`]);
-  const other = files.filter((f) => f !== TICKET);
-  expect(outsideScope(other)).toEqual([]);
+  const ticketAfter = git(["show", `${head}:${TICKET}`]);
+  const scope = scopeOf(ticketAfter);
+  expect(outsideScope(files, scope)).toEqual([]);
   if (files.includes(TICKET)) {
     expect(ticketBefore.startsWith("PRV-9\n")).toBe(true);
-    const after = git(["show", `${head}:${TICKET}`]);
     const body = ticketBefore.slice("PRV-9\n".length);
-    expect(after.startsWith(body) || after.startsWith(ticketBefore)).toBe(true);
-    expect(after).toContain("Amendment 2026-11-30");
+    expect(
+      ticketAfter.startsWith(body) || ticketAfter.startsWith(ticketBefore)
+    ).toBe(true);
   }
   // The photo manifest only gains Holly's entries; every other entry is as
   // it was.
@@ -986,19 +998,24 @@ test("changes stay within PRV-9 scope", async ({ browser }, testInfo) => {
     expect(parts(head)).toEqual(parts(base));
   }
   // Control: another ticket's path, a Holly variant of another width and a
-  // file beside the scoped ones are all caught.
+  // file beside the scoped ones are all caught; the ticket file is allowed
+  // only when the ticket lists it.
   expect(
-    outsideScope([
-      "components/range/Range.tsx",
-      "components/holly/Holly.tsx",
-      "public/img/holly-collar-1200.webp",
-      "public/img/holly-collar-800.webp",
-      "scripts/photos/manifest.json",
-      "scripts/image-variants.ts",
-      "app/layout.tsx",
-      "docs/tickets/PRV-10.md",
-      "content/people.ts",
-    ])
+    outsideScope(
+      [
+        "components/range/Range.tsx",
+        "components/holly/Holly.tsx",
+        "public/img/holly-collar-1200.webp",
+        "public/img/holly-collar-800.webp",
+        "scripts/photos/manifest.json",
+        "scripts/image-variants.ts",
+        "app/layout.tsx",
+        "docs/tickets/PRV-10.md",
+        "content/people.ts",
+        "public/img/seth-400.webp",
+      ],
+      scope
+    )
   ).toEqual([
     "components/range/Range.tsx",
     "public/img/holly-collar-1200.webp",
@@ -1006,6 +1023,16 @@ test("changes stay within PRV-9 scope", async ({ browser }, testInfo) => {
     "app/layout.tsx",
     "docs/tickets/PRV-10.md",
     "content/people.ts",
+    "public/img/seth-400.webp",
+  ]);
+  const unamended = ticketAfter
+    .split("\n")
+    .filter((l) => !l.startsWith("**Amendment 3"))
+    .join("\n");
+  expect(outsideScope([TICKET], scopeOf(unamended))).toEqual([TICKET]);
+  expect(outsideScope([TICKET], scope)).toEqual([]);
+  expect(outsideScope(["lib/flags.ts"], scopeOf(`${ticketAfter}\n`))).toEqual([
+    "lib/flags.ts",
   ]);
 
   // Holly's variants are new files, never a change to an existing photo.
