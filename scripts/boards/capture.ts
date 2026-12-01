@@ -317,6 +317,7 @@ async function takeMotion(page: Page, rows: RowQuery[], sections: Sections) {
 
 type Fid = {
   __fidelity: {
+    drawOn(ms: number, frames: number): Promise<boolean>;
     motionStart(): void;
     holdArm(at: number): void;
     settle(): Promise<void>;
@@ -339,24 +340,39 @@ const fid = (page: Page) => ({
     page.evaluate((x) => (window as unknown as Fid).__fidelity.holdArm(x), at),
   hide: (e: { selector: string; mode?: string }[]) =>
     page.evaluate((x) => (window as unknown as Fid).__fidelity.hide(x), e),
+  drawOn: (ms: number, frames: number) =>
+    page.evaluate(
+      ([m, f]) => (window as unknown as Fid).__fidelity.drawOn(m, f),
+      [ms, frames] as const
+    ),
 });
 
 /**
- * A read of the viewport, then the page's first full-page shot, as one
- * driver step: both requests leave together, so no stall of the driver can
- * fall between them and let the page draw on before the full-page shot.
+ * How long, and for how many frames at least, the page draws on between
+ * the read of the viewport and the first full-page shot, when a finished
+ * animation still fills. In the probes the page had moved to its settled
+ * rendering in every shot taken 800 ms or more after the read (37 of 37),
+ * but not always at 250 ms or 500 ms (see PRV-33's root-cause record).
+ */
+const DRAW_ON_MS = 1500;
+const DRAW_ON_FRAMES = 30;
+
+/**
+ * A read of the viewport, then, if a finished animation still fills, the
+ * page draws on for a while, then the page's first full-page shot. Whatever
+ * the host, the page has moved to its settled rendering by the time that
+ * shot lands, so it fixes the same rendering.
  */
 async function fixRendering(page: Page) {
   const cdp = await page.context().newCDPSession(page);
   try {
-    await Promise.all([
-      cdp.send("Page.captureScreenshot", { format: "png" }),
-      cdp.send("Page.captureScreenshot", {
-        format: "png",
-        captureBeyondViewport: true,
-        clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 },
-      }),
-    ]);
+    await cdp.send("Page.captureScreenshot", { format: "png" });
+    await fid(page).drawOn(DRAW_ON_MS, DRAW_ON_FRAMES);
+    await cdp.send("Page.captureScreenshot", {
+      format: "png",
+      captureBeyondViewport: true,
+      clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 },
+    });
   } finally {
     await cdp.detach();
   }
@@ -524,10 +540,12 @@ export async function captureState(
   if (opts.allMotion)
     everything.push(...(await takeMotion(page, rows, sections)));
   // The first full-page shot of a settled page fixes how every later shot
-  // draws an element whose finished animation still fills, and which way
-  // it draws it depends on how soon the shot lands. Straight after a read
-  // of the viewport it is always drawn one way, the way reduced motion
-  // draws it, so the capture takes that first full-page shot itself.
+  // draws an element whose finished animation still fills (the opener's
+  // word on the "Sites" tab). Straight after a read of the viewport it is
+  // drawn one way, the way reduced motion draws it, and once the page has
+  // drawn on after that read it is drawn the other way. Which one a shot
+  // got used to depend on how soon it landed, so the capture takes that
+  // first full-page shot itself, once the page has drawn on.
   if (!def?.inFlight) await fixRendering(page);
   const capture: Capture = {
     tokens: measured.tokens,
