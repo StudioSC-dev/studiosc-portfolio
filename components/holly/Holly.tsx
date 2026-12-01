@@ -2,6 +2,7 @@
 
 import {
   useReducer,
+  useState,
   useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent,
@@ -87,6 +88,9 @@ function moved(pile: Pile, index: number): string {
   return "none";
 }
 
+const never = () => () => {};
+const NOT_YET = () => "";
+
 /**
  * Her age: the whole days from her birthday to the visitor's calendar date,
  * both as UTC midnights of a date, over 365.25, to two decimals. Worked out
@@ -101,9 +105,6 @@ function age(): string {
     86_400_000;
   return `${(days / 365.25).toFixed(2)} years old`;
 }
-
-const never = () => () => {};
-const NOT_YET = () => "";
 
 const ICON_BUTTON =
   "box-border inline-flex size-11 appearance-none items-center justify-center rounded-control border border-ink bg-transparent p-0 text-ink [font:revert]";
@@ -128,7 +129,13 @@ function Heading({ className, id }: { className: string; id?: string }) {
 
 export function Holly() {
   const [pile, dispatch] = useReducer(reduce, START);
-  const years = useSyncExternalStore(never, age, NOT_YET);
+  // Worked out once, after mount: a later render (a turn of the pile) never
+  // recomputes it, so it only changes on a reload.
+  const [once] = useState(() => {
+    let years: string | undefined;
+    return () => (years ??= age());
+  });
+  const years = useSyncExternalStore(never, once, NOT_YET);
 
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;

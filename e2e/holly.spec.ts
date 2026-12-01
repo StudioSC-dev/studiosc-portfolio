@@ -244,7 +244,7 @@ test("age from the calendar date", async ({ browser, baseURL }, testInfo) => {
   expect(await widthOf(true)).toBe(empty);
 
   // At 23:59 on 1 August 2026 where the visitor is, she is 3.00 years old
-  // (1097 days); a day later with no reload she still is, and a reload says
+  // (1097 days); a day later with no reload, even after a render, she still is, and a reload says
   // 3.01. Both ends of the date line.
   const nights = [
     ["Pacific/Kiritimati", "2026-08-01T23:59:00+14:00"],
@@ -267,6 +267,14 @@ test("age from the calendar date", async ({ browser, baseURL }, testInfo) => {
     // No timer: nothing moves while the page stays open.
     await page.waitForTimeout(500);
     await expect(slot, `${timezoneId} a day later`).toHaveText(
+      "3.00 years old"
+    );
+    // A render after the date has changed (a turn of the pile, a treat) keeps
+    // the age it had at mount.
+    await button(page, NEXT).click();
+    await button(page, HOLLY.treatLabel).click();
+    await expect(counter(page), timezoneId).toHaveText("3 / 6");
+    await expect(slot, `${timezoneId} after a render`).toHaveText(
       "3.00 years old"
     );
     await page.reload();
