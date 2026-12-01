@@ -5253,9 +5253,12 @@ test.describe("fidelity harness", () => {
       .split("\n")
       .filter(Boolean);
     expect(changed).toContain(PRV30_TICKET);
+    // The paths the scenario allows are the ticket's own AC4 list.
+    const ticket = git(["show", `${range!.head}:${PRV30_TICKET}`]);
+    expect(ac4Paths(ticket)).toEqual([...PRV30_SCOPE, PRV30_REF].sort());
     expect(
       changed.filter(
-        (f) => !PRV30_SCOPE.includes(f) && !f.startsWith("docs/boards/ref/")
+        (f) => !PRV30_SCOPE.includes(f) && !f.startsWith(PRV30_REF)
       )
     ).toEqual([]);
     // The manifest, the register, the sections, merged.json and the
@@ -6679,22 +6682,37 @@ function blobAt(sha: string, rel: string): Buffer {
 
 const PRV30_TICKET = "docs/tickets/PRV-30.md";
 const PRV30_ONLY = "PRV-30's checks run on the PR that adds its ticket";
+/** Where AC4 lets PRV-30's PR change files: any path under it. */
+const PRV30_REF = "docs/boards/ref/";
 /**
- * The paths PRV-30's PR may change, beside docs/boards/ref/: the harness
- * files AC4 names and the planner the ticket's Scope names
- * (`scripts/boards/plan.ts`, which AC4's list leaves out; see the ticket's
- * Known gaps).
+ * The paths PRV-30's PR may change, beside docs/boards/ref/: AC4's list as
+ * the 2026-12-01 amendment corrects it (`scripts/boards/plan.ts`, not
+ * `scripts/boards/regen.ts`).
  */
 const PRV30_SCOPE = [
   "scripts/boards/check.ts",
   "scripts/boards/capture.ts",
   "scripts/boards/inpage.js",
-  "scripts/boards/regen.ts",
   "scripts/boards/plan.ts",
   "docs/boards/spec.json",
   "e2e/fidelity-harness.spec.ts",
   PRV30_TICKET,
 ];
+
+/**
+ * The paths AC4 lists in a ticket's text, sorted, with each amendment that
+ * reads "the allowed paths are `<new>` ..., not `<old>`" applied.
+ */
+function ac4Paths(ticket: string): string[] {
+  const ac = ticket.split("\n").find((l) => /^\s*4\. /.test(l)) ?? "";
+  const list = /lists only (.*?)\. The /.exec(ac)?.[1] ?? "";
+  let paths = [...list.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+  for (const [, now, was] of ticket.matchAll(
+    /the allowed paths are `([^`]+)`[^`\n]*, not `([^`]+)`/g
+  ))
+    paths = paths.map((p) => (p === was ? now : p));
+  return [...new Set(paths)].sort();
+}
 
 /** Whether the run is PRV-30's PR: its head adds the ticket. */
 const onPrv30 = (range: PrRange | null) =>
