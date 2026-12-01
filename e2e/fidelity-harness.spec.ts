@@ -5022,142 +5022,23 @@ test.describe("fidelity harness", () => {
     const { sections, spec, deviations } = boards;
     const tickets = laterTickets(deviations, boards.merged);
     const byId = (id: string) => deviations.find((d) => d.id === id)!;
-    const problems: string[] = [];
-    /** Per deviation, the variants in which lifting it draws more. */
-    const reveals = new Map<string, number>();
-    let pairs = 0;
-    // Every variant the check reads, per board, theme, state and motion
-    // setting: its pending later rows and the expiring copy rows in force.
-    for (const [board, pin] of Object.entries(boards.manifest.boards))
-      for (const bt of boardThemes(sections, board, pin.width)) {
-        const states = new Set([
-          "default",
-          ...bt.rows.flatMap((r) => rowStates(sections, r, bt.width)),
-        ]);
-        const onBoard = (s: string) => bt.rows.some((r) => r.id === s);
-        for (const state of states)
-          for (const rm of [false, true]) {
-            const where = {
-              state: stateName(state, { rm }),
-              width: bt.width,
-              theme: bt.theme,
-            };
-            /** The expiring copy rows in force here at a stage. */
-            const copiesAt = (merged: string[]) =>
-              activeDeviations(deviations, merged)
-                .filter(
-                  (d) =>
-                    d.property === "copy" &&
-                    d.built === "" &&
-                    !!d.expires &&
-                    d.section.some(onBoard) &&
-                    d.state.includes(where.state) &&
-                    d.width.includes(where.width) &&
-                    d.theme.includes(where.theme)
-                )
-                .map((d) => d.id);
-            const variantAt = (merged: string[]) => {
-              const pending = pendingFor({ ...boards, merged }, bt.rows, where);
-              return {
-                pending,
-                copies: copiesAt(merged),
-                key: `${bt.theme}/${stateName(state, { rm, pending })}`,
-              };
-            };
-            const variants = mergeStages(deviations, boards.merged).map(
-              (stage) => ({ stage, ...variantAt(stage.merged) })
-            );
-            // Merging one more ticket: the key drops exactly the later rows
-            // that expire with it, the palette stays, and a copy row that
-            // expires with it is left out before and drawn after.
-            for (const v of variants)
-              for (const t of tickets.filter(
-                (x) => !v.stage.tickets.includes(x)
-              )) {
-                const a = v;
-                const b = variantAt([...v.stage.merged, t]);
-                const lifted = a.pending.filter((d) => !b.pending.includes(d));
-                const copies = a.copies.filter((d) => !b.copies.includes(d));
-                if (a.key === b.key && !copies.length) continue;
-                const at = `${board} [${v.stage.tickets.join(", ")}] ${a.key} +${t} ${b.key}`;
-                if (a.key === b.key) {
-                  problems.push(`${at}: one key for two references`);
-                  continue;
-                }
-                for (const d of b.pending)
-                  if (!a.pending.includes(d))
-                    problems.push(`${at}: ${d} pending only after ${t}`);
-                for (const d of [...lifted, ...copies])
-                  if (byId(d).expires !== t)
-                    problems.push(`${at}: ${d} lifted by ${t}`);
-                const ca = spec.boards[board]?.captures[a.key];
-                const cb = spec.boards[board]?.captures[b.key];
-                if (!ca || !cb) {
-                  problems.push(`${at}: a reference is missing`);
-                  continue;
-                }
-                for (const id of lifted)
-                  if (
-                    byId(id)
-                      .section.filter(onBoard)
-                      .some(
-                        (s) => measured(ca.rows[s]) !== measured(cb.rows[s])
-                      )
-                  )
-                    reveals.set(id, (reveals.get(id) ?? 0) + 1);
-                for (const id of copies) {
-                  const d = byId(id);
-                  const drawnIn = (c: Capture) =>
-                    d.section
-                      .filter(onBoard)
-                      .some((s) => !!c.rows[s]?.copy.includes(d.board));
-                  if (drawnIn(ca))
-                    problems.push(`${at}: ${id}'s text drawn before ${t}`);
-                  if (!drawnIn(cb))
-                    problems.push(`${at}: ${id}'s text not drawn after ${t}`);
-                  else reveals.set(id, (reveals.get(id) ?? 0) + 1);
-                }
-                if (JSON.stringify(ca.tokens) !== JSON.stringify(cb.tokens))
-                  problems.push(`${at}: the palette changes`);
-                pairs++;
-              }
-            // Each row draws only what its own deviations allow: two
-            // variants that agree on the deviations naming the row, its
-            // ancestors or its descendants draw it the same (its text and
-            // its keys), whatever else is pending.
-            const ids = [
-              ...new Set(variants.flatMap((v) => [...v.pending, ...v.copies])),
-            ];
-            for (const row of bt.rows) {
-              const own = ids.filter((id) =>
-                byId(id)
-                  .section.filter(onBoard)
-                  .some((s) => lineage(sections, s).has(row.id))
-              );
-              const seen = new Map<string, { key: string; drawn: string }>();
-              for (const v of variants) {
-                const cap = spec.boards[board]?.captures[v.key];
-                if (!cap) {
-                  problems.push(`${board} ${v.key}: missing`);
-                  continue;
-                }
-                const sig = [...v.pending, ...v.copies]
-                  .filter((id) => own.includes(id))
-                  .sort()
-                  .join("+");
-                const now = drawn(cap.rows[row.id]);
-                const had = seen.get(sig);
-                if (!had) seen.set(sig, { key: v.key, drawn: now });
-                else if (had.drawn !== now)
-                  problems.push(
-                    `${board} ${row.id}: ${had.key} and ${v.key} draw it differently with [${sig}] pending`
-                  );
-              }
-            }
-          }
-      }
-    expect([...new Set(problems)]).toEqual([]);
+    const { problems, reveals, pairs } = expiryVariantChecks(boards);
+    expect(problems).toEqual([]);
     expect(pairs).toBeGreaterThan(0);
+    // A planted wrong-stage shot (Sol's case): light/tab-finance+pre-D14
+    // given the home/range shot of light/tab-finance+pre-D11+D13+D14.
+    const wrong = structuredClone(boards);
+    const caps = wrong.spec.boards[RANGE_LIGHT].captures;
+    const early = caps["light/tab-finance+pre-D11+D13+D14"].rows["home/range"]!;
+    Object.assign(caps["light/tab-finance+pre-D14"].rows["home/range"]!, {
+      shot: early.shot,
+      shotSha: early.shotSha,
+    });
+    expect(expiryVariantChecks(wrong).problems).toContainEqual(
+      expect.stringContaining(
+        `${RANGE_LIGHT} tab-finance +PRV-6 [D11+D13+D7] home/range: its controls disagree`
+      )
+    );
     // Every expiring deviation, lifted, draws more somewhere.
     const expiring = deviations
       .filter(
@@ -6867,6 +6748,185 @@ function stageRequests(boards: BoardsDir): StageRequest[] {
         }
   }
   return [...out.values()];
+}
+
+/**
+ * AC2 over a boards directory: every variant the check reads, per board,
+ * theme, state and motion setting, judged against the register and against
+ * its controls. Returns the problems, the deviations each merge reveals and
+ * the merges judged.
+ */
+function expiryVariantChecks(boards: BoardsDir) {
+  const { sections, spec, deviations } = boards;
+  const tickets = laterTickets(deviations, boards.merged);
+  const byId = (id: string) => deviations.find((d) => d.id === id)!;
+  const problems: string[] = [];
+  /** Per deviation, the variants in which lifting it draws more. */
+  const reveals = new Map<string, number>();
+  /**
+   * Per board, state with its motion setting, merged ticket, lifted rows
+   * and target row: whether each merge that lifts them changes that row's
+   * shot.
+   */
+  const controls = new Map<string, { from: string; changes: boolean }[]>();
+  let pairs = 0;
+  // Every variant the check reads, per board, theme, state and motion
+  // setting: its pending later rows and the expiring copy rows in force.
+  for (const [board, pin] of Object.entries(boards.manifest.boards))
+    for (const bt of boardThemes(sections, board, pin.width)) {
+      const states = new Set([
+        "default",
+        ...bt.rows.flatMap((r) => rowStates(sections, r, bt.width)),
+      ]);
+      const onBoard = (s: string) => bt.rows.some((r) => r.id === s);
+      for (const state of states)
+        for (const rm of [false, true]) {
+          const where = {
+            state: stateName(state, { rm }),
+            width: bt.width,
+            theme: bt.theme,
+          };
+          /** The expiring copy rows in force here at a stage. */
+          const copiesAt = (merged: string[]) =>
+            activeDeviations(deviations, merged)
+              .filter(
+                (d) =>
+                  d.property === "copy" &&
+                  d.built === "" &&
+                  !!d.expires &&
+                  d.section.some(onBoard) &&
+                  d.state.includes(where.state) &&
+                  d.width.includes(where.width) &&
+                  d.theme.includes(where.theme)
+              )
+              .map((d) => d.id);
+          const variantAt = (merged: string[]) => {
+            const pending = pendingFor({ ...boards, merged }, bt.rows, where);
+            return {
+              pending,
+              copies: copiesAt(merged),
+              key: `${bt.theme}/${stateName(state, { rm, pending })}`,
+            };
+          };
+          const variants = mergeStages(deviations, boards.merged).map(
+            (stage) => ({ stage, ...variantAt(stage.merged) })
+          );
+          // Merging one more ticket: the key drops exactly the later rows
+          // that expire with it, the palette stays, and a copy row that
+          // expires with it is left out before and drawn after.
+          for (const v of variants)
+            for (const t of tickets.filter(
+              (x) => !v.stage.tickets.includes(x)
+            )) {
+              const a = v;
+              const b = variantAt([...v.stage.merged, t]);
+              const lifted = a.pending.filter((d) => !b.pending.includes(d));
+              const copies = a.copies.filter((d) => !b.copies.includes(d));
+              if (a.key === b.key && !copies.length) continue;
+              const at = `${board} [${v.stage.tickets.join(", ")}] ${a.key} +${t} ${b.key}`;
+              if (a.key === b.key) {
+                problems.push(`${at}: one key for two references`);
+                continue;
+              }
+              for (const d of b.pending)
+                if (!a.pending.includes(d))
+                  problems.push(`${at}: ${d} pending only after ${t}`);
+              for (const d of [...lifted, ...copies])
+                if (byId(d).expires !== t)
+                  problems.push(`${at}: ${d} lifted by ${t}`);
+              const ca = spec.boards[board]?.captures[a.key];
+              const cb = spec.boards[board]?.captures[b.key];
+              if (!ca || !cb) {
+                problems.push(`${at}: a reference is missing`);
+                continue;
+              }
+              // The control for this merge: the same merge at every other
+              // stage and in the other theme of this board and state. It
+              // changes each target row's shot at all of them or at none.
+              for (const r of new Set(
+                [...lifted, ...copies].flatMap((id) =>
+                  byId(id).section.filter(onBoard)
+                )
+              )) {
+                const g = `${board} ${where.state} +${t} [${[...lifted, ...copies].join("+")}] ${r}`;
+                const merges = controls.get(g) ?? [];
+                merges.push({
+                  from: `${a.key} -> ${b.key}`,
+                  changes:
+                    (ca.rows[r]?.shotSha ?? null) !==
+                    (cb.rows[r]?.shotSha ?? null),
+                });
+                controls.set(g, merges);
+              }
+              for (const id of lifted)
+                if (
+                  byId(id)
+                    .section.filter(onBoard)
+                    .some((s) => measured(ca.rows[s]) !== measured(cb.rows[s]))
+                )
+                  reveals.set(id, (reveals.get(id) ?? 0) + 1);
+              for (const id of copies) {
+                const d = byId(id);
+                const drawnIn = (c: Capture) =>
+                  d.section
+                    .filter(onBoard)
+                    .some((s) => !!c.rows[s]?.copy.includes(d.board));
+                if (drawnIn(ca))
+                  problems.push(`${at}: ${id}'s text drawn before ${t}`);
+                if (!drawnIn(cb))
+                  problems.push(`${at}: ${id}'s text not drawn after ${t}`);
+                else reveals.set(id, (reveals.get(id) ?? 0) + 1);
+              }
+              if (JSON.stringify(ca.tokens) !== JSON.stringify(cb.tokens))
+                problems.push(`${at}: the palette changes`);
+              pairs++;
+            }
+          // Each row draws only what its own deviations allow: two
+          // variants that agree on the deviations naming the row, its
+          // ancestors or its descendants draw it the same (its text and
+          // its keys), whatever else is pending.
+          const ids = [
+            ...new Set(variants.flatMap((v) => [...v.pending, ...v.copies])),
+          ];
+          for (const row of bt.rows) {
+            const own = ids.filter((id) =>
+              byId(id)
+                .section.filter(onBoard)
+                .some((s) => lineage(sections, s).has(row.id))
+            );
+            const seen = new Map<string, { key: string; drawn: string }>();
+            for (const v of variants) {
+              const cap = spec.boards[board]?.captures[v.key];
+              if (!cap) {
+                problems.push(`${board} ${v.key}: missing`);
+                continue;
+              }
+              const sig = [...v.pending, ...v.copies]
+                .filter((id) => own.includes(id))
+                .sort()
+                .join("+");
+              const now = drawn(cap.rows[row.id]);
+              const had = seen.get(sig);
+              if (!had) seen.set(sig, { key: v.key, drawn: now });
+              else if (had.drawn !== now)
+                problems.push(
+                  `${board} ${row.id}: ${had.key} and ${v.key} draw it differently with [${sig}] pending`
+                );
+            }
+          }
+        }
+    }
+  // A merge with no control, or one its controls contradict: a reference
+  // from the wrong stage, or a target drawn at one stage and not another.
+  for (const [g, merges] of controls) {
+    if (new Set(merges.map((m) => m.from)).size < 2)
+      problems.push(`${g}: no control merge`);
+    if (new Set(merges.map((m) => m.changes)).size > 1)
+      problems.push(
+        `${g}: its controls disagree (${[...new Set(merges.map((m) => `${m.from}: ${m.changes ? "changes" : "same"}`))].join("; ")})`
+      );
+  }
+  return { problems: [...new Set(problems)], reveals, pairs };
 }
 
 /**
