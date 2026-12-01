@@ -1451,6 +1451,8 @@ const SCOPE = [
   // The PRV-3 status-words spec: its case-page loop takes the plate wording
   // the board's case plate shows.
   "e2e/content-model.spec.ts",
+  // The ticket carries its merge notes and Known gaps.
+  "docs/tickets/PRV-12.md",
   BASELINE,
   SPEC_FILE,
   SECTIONS,
