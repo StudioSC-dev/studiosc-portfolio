@@ -1,4 +1,3 @@
-import Image from "next/image";
 import { THREE_OF_US } from "@/content/holly";
 
 /**
@@ -13,15 +12,20 @@ export function ThreeOfUs() {
       className="px-4 pt-12 md:mx-auto md:box-content md:max-w-page md:px-10 md:pt-20"
     >
       <figure className="m-0">
-        <Image
-          src={THREE_OF_US.src}
+        {/* A plain image, not next/image: its width candidates would round a
+            phone's 358 px up to the 800 variant, past what the page may fetch */}
+        {/* eslint-disable-next-line @next/next/no-img-element -- served from committed variants */}
+        <img
+          src={`${THREE_OF_US.src}-800.webp`}
+          srcSet={[400, 800, 1200]
+            .map((w) => `${THREE_OF_US.src}-${w}.webp ${w}w`)
+            .join(", ")}
+          sizes="(min-width: 1360px) 75rem, calc(100vw - 2rem)"
           alt={THREE_OF_US.alt}
           width={1200}
           height={800}
-          sizes="(min-width: 1360px) 75rem, 100vw"
-          // next/image hides alt text with a transparent colour; the board's
-          // photo frame takes the text colour.
-          style={{ color: "inherit" }}
+          loading="lazy"
+          decoding="async"
           className="box-border block aspect-[3/2] h-auto w-full rounded-photo border border-rule bg-peek object-cover object-[50%_50%] md:aspect-[2/1] md:object-[50%_10%]"
         />
         <figcaption className="mt-2 text-center text-[0.875rem] leading-5 text-muted md:text-left">
