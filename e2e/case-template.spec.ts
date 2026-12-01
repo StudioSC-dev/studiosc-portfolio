@@ -34,6 +34,7 @@ import { describe as describeFailure } from "../scripts/boards/compare";
 import type { Sections } from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
 import type { BlogPost, ProjectImage, ProjectShot } from "../types";
+import { servesSource } from "./fixtures/case-template/helpers";
 import {
   BAD_CATEGORIES,
   BAD_FIXTURES,
@@ -634,21 +635,6 @@ async function shown(locator: Locator) {
   return out;
 }
 
-/** Whether `rendered` is the case's `configured` source as the site serves it. */
-function servesSource(configured: string, rendered: string): boolean {
-  if (configured.startsWith("/"))
-    return new URL(rendered).pathname === configured;
-  const upload =
-    /^(https:\/\/res\.cloudinary\.com\/dg0t8ipwi\/.*?\/upload\/)(.+)$/.exec(
-      configured
-    );
-  return (
-    upload !== null &&
-    rendered.startsWith(`${upload[1]}f_auto,q_auto,w_`) &&
-    rendered.endsWith(`/${upload[2]}`)
-  );
-}
-
 /** The slots a case's frontmatter fills, as the page shows them. */
 async function expectSlots(
   page: Page,
@@ -693,6 +679,43 @@ async function expectSlots(
     ).toHaveCount(0);
 }
 
+test("slot sources match what the loader serves", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const at = (path: string) => `http://localhost:3000${path}`;
+  // A local photo is served as one of the variants its name registers.
+  for (const variant of ["seth-400", "seth-800", "seth-1200"])
+    expect(servesSource("/img/seth", at(`/img/${variant}.webp`)), variant).toBe(
+      true
+    );
+  // A variant the manifest does not register, another photo's variant, and
+  // the bare name all fail.
+  for (const wrong of [
+    "/img/seth-999.webp",
+    "/img/christine-400.webp",
+    "/img/seth",
+  ])
+    expect(servesSource("/img/seth", at(wrong)), wrong).toBe(false);
+  // A direct case file is served at exactly its path.
+  expect(
+    servesSource("/work/tallyandtrace/a.webp", at("/work/tallyandtrace/a.webp"))
+  ).toBe(true);
+  expect(
+    servesSource("/work/tallyandtrace/a.webp", at("/work/tallyandtrace/b.webp"))
+  ).toBe(false);
+  expect(
+    servesSource("/work/tallyandtrace/a.webp", at("/img/seth-400.webp"))
+  ).toBe(false);
+  // A Cloudinary upload goes through the loader's transform and keeps its asset.
+  const remote =
+    "https://res.cloudinary.com/dg0t8ipwi/image/upload/v1/zz-fixture-1.png";
+  const served =
+    "https://res.cloudinary.com/dg0t8ipwi/image/upload/f_auto,q_auto,w_640/v1/zz-fixture-1.png";
+  expect(servesSource(remote, served)).toBe(true);
+  expect(servesSource(remote, served.replace("zz-fixture-1", "zz-other"))).toBe(
+    false
+  );
+});
+
 test("screenshot slots", async ({ page }, testInfo) => {
   chromiumOnly(testInfo);
   test.setTimeout(900_000);
@@ -733,6 +756,12 @@ test("screenshot slots", async ({ page }, testInfo) => {
     ["two-shots", { lead: image(1), screenshots: [shot(2), shot(3)] }],
     ["lead-only", { lead: image(1) }],
     ["no-shots", {}],
+    [
+      "photo-source",
+      {
+        lead: { src: "/img/seth", width: 800, height: 1000, alt: "Photo lead" },
+      },
+    ],
     [
       "own-files",
       {
