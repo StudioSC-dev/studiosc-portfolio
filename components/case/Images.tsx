@@ -4,6 +4,12 @@ import type { ProjectImage, ProjectShot } from "@/types";
 const FRAME =
   "relative box-border block w-full overflow-hidden rounded-plate border border-rule bg-peek";
 
+/**
+ * A screenshot a case ships itself, under `public/work/<slug>/`: already a
+ * sized WebP, served as it is. Any other source goes through the site's loader.
+ */
+const OWN = /^\/work\/[a-z0-9-]+\/[a-z0-9._-]+\.webp$/;
+
 function Shot({
   image,
   sizes,
@@ -21,6 +27,7 @@ function Shot({
       height={image.height}
       sizes={sizes}
       priority={priority}
+      unoptimized={OWN.test(image.src)}
       // next/image hides alt text with a transparent colour; the frame takes
       // the text colour.
       style={{ color: "inherit" }}
