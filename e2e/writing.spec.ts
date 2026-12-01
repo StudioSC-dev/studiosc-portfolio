@@ -355,6 +355,23 @@ const atRulesOf = (css: string): string[] =>
     m[1].trim().replace(/\s+/g, " ")
   );
 
+/** A selector list's members, split at commas outside parentheses. */
+function topLevelParts(selector: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i < selector.length; i++) {
+    if (selector[i] === "(") depth++;
+    else if (selector[i] === ")") depth--;
+    else if (selector[i] === "," && depth === 0) {
+      parts.push(selector.slice(from, i).trim());
+      from = i + 1;
+    }
+  }
+  parts.push(selector.slice(from).trim());
+  return parts;
+}
+
 /**
  * What a head stylesheet adds to the base beyond prose-scoped rules: it must
  * keep the base byte for byte as a prefix, and every selector it adds (in
@@ -370,9 +387,7 @@ function proseScopeViolations(base: string, head: string): string[] {
     const left = seen.get(sel) ?? 0;
     if (left > 0) seen.set(sel, left - 1);
     else if (
-      !sel
-        .split(",")
-        .every((part) => part.trim().startsWith(".prose.prose-post"))
+      !topLevelParts(sel).every((part) => part.startsWith(".prose.prose-post"))
     )
       out.push(`added selector outside .prose.prose-post: ${sel}`);
   }
@@ -1574,10 +1589,20 @@ main();
     expect(after("next.config.ts")).toContain("redirects()");
     expect(before("next.config.ts")).not.toContain("redirects()");
 
-    // The Header: unchanged, or only its Writing link logic.
-    expect(
-      files.includes("components/layout/Header.tsx") ? "changed" : "unchanged"
-    ).toBe("unchanged");
+    // The Header: only its Writing link logic. Undoing that logic (the two
+    // imports, the NavItemLink helper, and its use) gives back the base.
+    const headerBase = before("components/layout/Header.tsx");
+    const headerUndone = after("components/layout/Header.tsx")
+      .replace('import type { ComponentProps } from "react";\n', "")
+      .replace('import WritingLink from "@/components/blog/WritingLink";\n', "")
+      .replace(
+        /\/\*\*\n \* A primary nav link\. Writing[\s\S]*?\n}\n\n(?=\/\*\*)/,
+        ""
+      )
+      .split("NavItemLink")
+      .join("Link");
+    expect(headerUndone).toBe(headerBase);
+    expect(after("components/layout/Header.tsx")).not.toBe(headerBase);
 
     // Legacy specs: exactly the substitutions AC 7 allows, nothing else.
     const legacyOk = (file: string, baseText: string, headText: string) =>
