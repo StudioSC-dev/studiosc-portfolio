@@ -1204,6 +1204,7 @@ test("changes stay within scope", async ({}, testInfo) => {
   // a shot the chip captures now share may only move its file path.
   const specBefore = unpackSpec(showText(base, SPEC));
   const specAfter = unpackSpec(showText(head, SPEC));
+  expect(specAfter.version).toBe(specBefore.version);
   const chipKeys = ["light", "dark"].flatMap((theme) =>
     CHIP_STATES.map((state) => `${theme}/${state}`)
   );
