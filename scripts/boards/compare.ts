@@ -426,6 +426,31 @@ export function compareControl(
 
 // --- frame rows (PRV-34) ----------------------------------------------------
 
+/**
+ * A control's two site snapshots, from and to, without the frames of the
+ * frame rows signed for the state it starts from (`ids`): its copy and its
+ * observations as measured without them, when both snapshots resolved each
+ * frame to one shown element; otherwise the snapshots as they are.
+ */
+export function controlSnapshots(
+  ids: string[],
+  from: RowMeasure | null | undefined,
+  to: RowMeasure | null | undefined
+): [RowMeasure | null | undefined, RowMeasure | null | undefined] {
+  const resolved = (m: RowMeasure | null | undefined) =>
+    !!m &&
+    m.frameCopy !== undefined &&
+    m.frameShows !== undefined &&
+    ids.every((id) => m.frames?.[id]?.count === 1 && !m.frames[id].hidden);
+  if (!ids.length || !resolved(from) || !resolved(to)) return [from, to];
+  const strip = (m: RowMeasure): RowMeasure => ({
+    ...m,
+    copy: m.frameCopy!,
+    shows: m.frameShows!,
+  });
+  return [strip(from!), strip(to!)];
+}
+
 type Box = [number, number, number, number];
 
 /**
@@ -816,6 +841,7 @@ export function withoutFrames(
   const out: RowMeasure = { ...m, box: [x, y, w, height], copy, keys };
   delete out.frames;
   delete out.frameCopy;
+  delete out.frameShows;
   return out;
 }
 

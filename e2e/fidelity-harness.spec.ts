@@ -33,10 +33,12 @@ import {
 import {
   TOLERANCE,
   applyToReference,
+  compareControl,
   compareFrames,
   compareLayout,
   compareMotion,
   compareRow,
+  controlSnapshots,
   describe as describeFailure,
   foldCapture,
   frameOverlap,
@@ -1092,6 +1094,46 @@ test.describe("fidelity harness", () => {
       expect(kept).toEqual(["animate:early"]);
       // Neither record carries the page ids on once filtered.
       expect(framedMotion(motion, new Map(), held)[0]).not.toHaveProperty("in");
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("a frame's copy and observations are left out, root or not", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    // PRV-34 fix #10: a row whose own element is the frame reads no copy
+    // without it, and a frame's photos and pressed controls are left out
+    // of the observations a control is checked by.
+    const page = await framePage(
+      browser,
+      '<figure id="r" style="height:120px"><p>Inside the root</p></figure>' +
+        '<section id="s"><h2>Title</h2><figure style="height:120px"><img alt="one" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40"><button aria-pressed="true">Zoom</button></figure><p>After</p></section>'
+    );
+    try {
+      const root = await measureFrames(page, {
+        id: "r",
+        selector: "#r",
+        frames: [{ id: "F", selector: "figure" }],
+      });
+      expect(root.copy).toBe("Inside the root");
+      expect(root.frames!.F.count).toBe(1);
+      expect(root.frameCopy).toBe("");
+      const inner = await measureFrames(page, {
+        id: "s",
+        selector: "#s",
+        frames: [{ id: "F", selector: "figure" }],
+      });
+      expect(inner.frameCopy).toBe("Title After");
+      expect(inner.shows.pressed).toEqual(["Zoom"]);
+      expect(inner.shows.photos.length).toBe(1);
+      expect(inner.frameShows).toEqual({
+        photos: [],
+        slides: [],
+        scroll: [],
+        pressed: [],
+      });
     } finally {
       await page.close();
     }
@@ -6332,6 +6374,47 @@ test.describe("fidelity harness", () => {
     ]);
     expect(lines(null, m)).toEqual([
       "s [default, 1440, light] frame F1 board: expected one element matching figure, got no element",
+    ]);
+  });
+
+  test("a control is not credited with a change inside a frame", () => {
+    chromiumOnly();
+    // PRV-34 fix #10: on the board the control changes the caption outside
+    // the frame; on the site only the frame's own text changes. Raw, the
+    // site's copy differs and the dead control passes; without the frame,
+    // it is reported.
+    const where = { state: "next", width: "1440", theme: "light" };
+    const at = (copy: string, frameCopy: string): RowMeasure => ({
+      ...synthRow([0, 0, 100, 400], [], copy),
+      frames: { F1: { count: 1, el: 3, path: [1], box: [0, 0, 100, 200] } },
+      frameCopy,
+      frameShows: { photos: [], slides: [], scroll: [], pressed: [] },
+    });
+    const board: [RowMeasure, RowMeasure] = [
+      synthRow([0, 0, 100, 400], [], "Diagram One"),
+      synthRow([0, 0, 100, 400], [], "Diagram Two"),
+    ];
+    const site: [RowMeasure, RowMeasure] = [
+      at("Loading One", "One"),
+      at("Drawn One", "One"),
+    ];
+    const run = (ids: string[]) =>
+      compareControl(
+        "s",
+        where,
+        '"Next"',
+        board,
+        controlSnapshots(ids, ...site)
+      ).map(describeFailure);
+    expect(run([])).toEqual([]);
+    expect(run(["F1"])).toEqual([
+      's [next, 1440, light] control copy: expected "Next" changes the text, got the text stays "One"',
+    ]);
+    // A side that did not resolve the frame is compared as it is.
+    const unresolved = { ...site[1], frames: { F1: { count: 2 } } };
+    expect(controlSnapshots(["F1"], site[0], unresolved)).toEqual([
+      site[0],
+      unresolved,
     ]);
   });
 

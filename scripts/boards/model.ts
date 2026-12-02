@@ -217,10 +217,12 @@ export interface RowMeasure {
   shotSha?: string;
   /**
    * Check only, never in spec.json: the frame rows asked for, by id, and
-   * the row's copy without every frame that matched once.
+   * the row's copy and control observations without every frame that
+   * matched once.
    */
   frames?: Record<string, FrameMeasure>;
   frameCopy?: string;
+  frameShows?: RowShows;
 }
 
 export interface Motion {

@@ -31,6 +31,7 @@ import {
   compareMotion,
   compareReducedMotion,
   compareRow,
+  controlSnapshots,
   foldCapture,
   frameOverlaps,
   frameRowsFor,
@@ -796,6 +797,19 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           const f = frameRowsFor(active, r.id, where);
           if (f.length) framing.set(r.id, f);
         }
+        // The site also measures, without them, the frames signed for the
+        // state a control here starts from, for the control check below
+        // (PRV-34 fix #10).
+        const queried = new Map(framing);
+        if (!rm && state !== "default" && !def?.inFlight)
+          for (const r of g.rows) {
+            const at = { ...where, state: def?.from ?? "default" };
+            const f = frameRowsFor(active, r.id, at);
+            const ids = new Set((queried.get(r.id) ?? []).map((d) => d.id));
+            const more = f.filter((d) => !ids.has(d.id));
+            if (more.length)
+              queried.set(r.id, [...(queried.get(r.id) ?? []), ...more]);
+          }
         const capture = await siteCapture(
           opts,
           boards,
@@ -804,7 +818,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           state,
           rm,
           Object.keys(ref.tokens),
-          framing,
+          queried,
           async (page, cap, fonts) => {
             // In every state, motion on and reduced: a font a step or the
             // reduced-motion styles swap in is still the site's font. Each
@@ -1061,16 +1075,28 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
       const control = describeSteps(steps.slice(-1));
       for (const row of g.rows.filter((r) =>
         rowStates(sections, r, g.width).includes(state)
-      ))
+      )) {
+        // What changes inside a frame signed for the starting state is not
+        // the control's doing (PRV-34 fix #10).
+        const ids = frameRowsFor(active, row.id, {
+          state: from,
+          width: g.width,
+          theme: g.theme,
+        }).map((d) => d.id);
         failures.push(
           ...compareControl(
             row.id,
             { state, width: g.width, theme: g.theme },
             control,
             [refBy[from].rows[row.id], refBy[state].rows[row.id]],
-            [siteBy[from].rows[row.id], siteBy[state].rows[row.id]]
+            controlSnapshots(
+              ids,
+              siteBy[from].rows[row.id],
+              siteBy[state].rows[row.id]
+            )
           )
         );
+      }
     }
     // The theme toggle switches the theme.
     const tokensKey = `${g.width}|${g.route}`;

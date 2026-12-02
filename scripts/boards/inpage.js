@@ -550,10 +550,13 @@
   };
 
   /** A row's visible text, whitespace normalised, child rows left out. */
-  const copyOf = (els, excluded) => {
+  const copyOf = (els, excluded, held = []) => {
     let text = "";
     let lastBlock = null;
     for (const root of els) {
+      // A root that is a held frame, or inside one, reads as nothing: the
+      // walker never offers its root to acceptNode (PRV-34 fix #10).
+      if (held.some((x) => x === root || x.contains(root))) continue;
       const walker = document.createTreeWalker(
         root,
         NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
@@ -567,6 +570,7 @@
                 tag === "STYLE" ||
                 tag === "TEMPLATE" ||
                 excluded.some((x) => x === node) ||
+                held.some((x) => x === node) ||
                 !visible(node)
               )
                 return NodeFilter.FILTER_REJECT;
@@ -619,8 +623,9 @@
    * matches and, when it is exactly one, whether it is shown (a hidden one
    * is flagged and goes no further), that element's id and its ancestors'
    * (idOf, pathOf), its box (relative to the row, as keys are), the key it
-   * is (null when it is none) and the keys inside it. `frameCopy` is the row's copy without every frame that
-   * matched once.
+   * is (null when it is none) and the keys inside it. `frameCopy` and
+   * `frameShows` are the row's copy and control observations without every
+   * frame that matched once.
    */
   const framesOf = (row, els, excluded, keys, origin) => {
     const frames = {};
@@ -655,7 +660,11 @@
       };
       held.push(el);
     }
-    return { frames, frameCopy: copyOf(els, [...excluded, ...held]) };
+    return {
+      frames,
+      frameCopy: copyOf(els, excluded, held),
+      frameShows: showsOf(els, excluded, held),
+    };
   };
 
   /** The listed colour tokens an element defines (or inherits). */
@@ -710,14 +719,16 @@
       .slice(0, 80);
 
   /** What a control can change in a row: pictures, slides, scroll, pressed. */
-  const showsOf = (els, excluded) => {
+  const showsOf = (els, excluded, held = []) => {
+    // Inside a held frame (PRV-34 fix #10): left out of every aspect.
+    const framed = (el) => held.some((x) => x === el || x.contains(el));
     const inRow = (selector, skipChildRows) => {
       const found = [];
       for (const root of els) {
         const list = root.matches(selector) ? [root] : [];
         list.push(...root.querySelectorAll(selector));
         for (const el of list) {
-          if (found.includes(el) || !visible(el)) continue;
+          if (found.includes(el) || !visible(el) || framed(el)) continue;
           if (skipChildRows && excluded.some((x) => x === el || x.contains(el)))
             continue;
           found.push(el);
@@ -728,7 +739,7 @@
     const scrolling = [];
     for (const root of els)
       for (const el of [root, ...root.querySelectorAll("*")]) {
-        if (el.scrollWidth <= el.clientWidth + 1) continue;
+        if (el.scrollWidth <= el.clientWidth + 1 || framed(el)) continue;
         const o = getComputedStyle(el).overflowX;
         if (o === "auto" || o === "scroll") scrolling.push(el);
       }
