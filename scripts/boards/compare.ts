@@ -510,43 +510,78 @@ const elements = (n: number) =>
 
 /**
  * How one frame row's element stands to another's on the same page: the
- * same element, inside it, or holding it. Null when they are apart, so each
- * height difference is folded once.
+ * same element, inside it, holding it, or with boxes that overlap at all
+ * (PRV-34 final round, rule 3), each box moved by its row's place (`at`,
+ * x and y) when the two are in different rows. Null when they are apart,
+ * so each height difference is folded once.
  */
-export function frameOverlap(a: FrameMeasure, b: FrameMeasure): string | null {
-  if (a.el === undefined || b.el === undefined) return null;
-  if (a.el === b.el) return "the same element as";
-  if (a.path?.includes(b.el)) return "inside the element of";
-  if (b.path?.includes(a.el)) return "holding the element of";
-  return null;
+export function frameOverlap(
+  a: FrameMeasure,
+  b: FrameMeasure,
+  aAt: [number, number] = [0, 0],
+  bAt: [number, number] = [0, 0]
+): string | null {
+  if (a.el !== undefined && b.el !== undefined) {
+    if (a.el === b.el) return "the same element as";
+    if (a.path?.includes(b.el)) return "inside the element of";
+    if (b.path?.includes(a.el)) return "holding the element of";
+  }
+  if (!a.box || !b.box) return null;
+  const ax = aAt[0] + a.box[0];
+  const ay = aAt[1] + a.box[1];
+  const bx = bAt[0] + b.box[0];
+  const by = bAt[1] + b.box[1];
+  const w = Math.min(ax + a.box[2], bx + b.box[2]) - Math.max(ax, bx);
+  const h = Math.min(ay + a.box[3], by + b.box[3]) - Math.max(ay, by);
+  return w > 0 && h > 0 ? "a box overlapping the box of" : null;
 }
 
 /**
- * The frame rows whose built elements overlap another section's on the
- * site page (frameOverlap): each pair is named on both rows, and the
- * sections those rows are in are compared without their frames.
+ * The frame rows whose elements overlap another section's on either page
+ * (frameOverlap, page coordinates from each row's box): each pair is named
+ * on the first row, by side, and the sections those rows are in are
+ * compared without their frames.
  */
 export function frameOverlaps(
   where: Where,
-  entries: { section: string; id: string; site: FrameMeasure }[]
+  entries: {
+    section: string;
+    id: string;
+    site: FrameMeasure;
+    siteAt: Box;
+    board?: FrameMeasure;
+    boardAt?: Box;
+  }[]
 ): { failures: Failure[]; sections: Set<string> } {
   const failures: Failure[] = [];
   const sections = new Set<string>();
+  const at = (b: Box): [number, number] => [b[0], b[1]];
   for (let i = 0; i < entries.length; i++)
     for (let j = i + 1; j < entries.length; j++) {
       const a = entries[i];
       const b = entries[j];
       if (a.section === b.section) continue;
-      const how = frameOverlap(a.site, b.site);
-      if (!how) continue;
-      sections.add(a.section).add(b.section);
-      failures.push({
-        section: a.section,
-        ...where,
-        property: `frame ${a.id} built`,
-        expected: "an element no other frame row's element holds or is in",
-        actual: `${how} frame ${b.id} (${b.section})`,
-      });
+      const sides: [string, string | null][] = [
+        [
+          "board",
+          a.board && b.board && a.boardAt && b.boardAt
+            ? frameOverlap(a.board, b.board, at(a.boardAt), at(b.boardAt))
+            : null,
+        ],
+        ["built", frameOverlap(a.site, b.site, at(a.siteAt), at(b.siteAt))],
+      ];
+      for (const [side, how] of sides) {
+        if (!how) continue;
+        sections.add(a.section).add(b.section);
+        failures.push({
+          section: a.section,
+          ...where,
+          property: `frame ${a.id} ${side}`,
+          expected:
+            "an element no other frame row's element holds, is in or overlaps",
+          actual: `${how} frame ${b.id} (${b.section})`,
+        });
+      }
     }
   return { failures, sections };
 }
@@ -656,8 +691,9 @@ export function resolveFrames(
       ok = false;
     }
     if (!ok) continue;
-    // Each element is one frame row's: two rows on one element, or one
-    // inside another, would take its height difference out twice.
+    // Each element is one frame row's: two rows on one element, one inside
+    // another, or with boxes that overlap would take a height difference
+    // out twice.
     for (const other of rows) {
       if (other === d) break;
       const ob = still?.frames?.[other.id];
@@ -668,7 +704,7 @@ export function resolveFrames(
         push(
           d,
           "board",
-          "an element no other frame row's element holds or is in",
+          "an element no other frame row's element holds, is in or overlaps",
           `${onBoard} frame ${other.id}`
         );
         ok = false;
@@ -677,7 +713,7 @@ export function resolveFrames(
         push(
           d,
           "built",
-          "an element no other frame row's element holds or is in",
+          "an element no other frame row's element holds, is in or overlaps",
           `${onSite} frame ${other.id}`
         );
         ok = false;

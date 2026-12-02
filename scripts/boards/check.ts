@@ -981,6 +981,9 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
               section,
               id: x.id,
               site: capture.rows[section]!.frames![x.id],
+              siteAt: capture.rows[section]!.box,
+              board: { count: 1, box: x.board },
+              boardAt: ref.rows[section]?.box,
             }))
           )
         );

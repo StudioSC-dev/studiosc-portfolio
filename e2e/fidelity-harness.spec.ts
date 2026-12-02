@@ -6269,8 +6269,8 @@ test.describe("fidelity harness", () => {
       { ...FRAME_ROW, id: "F2", section: ["s"] },
     ];
     expect(framedLines(rows, board, still, site)).toEqual([
-      "s [default, 1440, light] frame F2 board: expected an element no other frame row's element holds or is in, got the same element as frame F1",
-      "s [default, 1440, light] frame F2 built: expected an element no other frame row's element holds or is in, got the same element as frame F1",
+      "s [default, 1440, light] frame F2 board: expected an element no other frame row's element holds, is in or overlaps, got the same element as frame F1",
+      "s [default, 1440, light] frame F2 built: expected an element no other frame row's element holds, is in or overlaps, got the same element as frame F1",
     ]);
     // One row alone reports the drift.
     expect(framedLines(rows[0], board, still, site)).toContain(
@@ -6278,13 +6278,106 @@ test.describe("fidelity harness", () => {
     );
     // Across sections, on the site page: a frame inside another section's.
     const where = { state: "default", width: "1440", theme: "light" };
+    const at: Box4 = [0, 0, 1440, 100];
     const across = frameOverlaps(where, [
-      { section: "a", id: "F1", site: { count: 1, el: 4, path: [2, 1] } },
-      { section: "b", id: "F2", site: { count: 1, el: 9, path: [4, 2, 1] } },
-      { section: "c", id: "F3", site: { count: 1, el: 12, path: [2, 1] } },
+      {
+        section: "a",
+        id: "F1",
+        site: { count: 1, el: 4, path: [2, 1] },
+        siteAt: at,
+      },
+      {
+        section: "b",
+        id: "F2",
+        site: { count: 1, el: 9, path: [4, 2, 1] },
+        siteAt: at,
+      },
+      {
+        section: "c",
+        id: "F3",
+        site: { count: 1, el: 12, path: [2, 1] },
+        siteAt: at,
+      },
     ]);
     expect(across.failures.map(describeFailure)).toEqual([
-      "a [default, 1440, light] frame F1 built: expected an element no other frame row's element holds or is in, got holding the element of frame F2 (b)",
+      "a [default, 1440, light] frame F1 built: expected an element no other frame row's element holds, is in or overlaps, got holding the element of frame F2 (b)",
+    ]);
+    expect([...across.sections].sort()).toEqual(["a", "b"]);
+  });
+
+  test("frame rows whose boxes overlap are refused", () => {
+    chromiumOnly();
+    // PRV-34 final round, rule 3 (Sol's probe): two sibling frames, neither
+    // holding the other, whose boxes overlap. Both grow 40px and end level,
+    // so the page moves 40px, and the key after them is 80px lower than
+    // that. Before, each was folded: 80px came out and 40px was hidden.
+    const board = synthRow(
+      [0, 0, 200, 400],
+      [
+        synthKey("frame:0", [0, 100, 120, 200], true),
+        synthKey("frame:1", [80, 150, 120, 150], true),
+        synthKey("text:0", [0, 320, 100, 20]),
+      ]
+    );
+    const two = (a: Box4, b: Box4) => ({
+      F1: ["frame:0", a] as [string, Box4],
+      F2: ["frame:1", b] as [string, Box4],
+    });
+    const still = synthStill(
+      board,
+      two([0, 100, 120, 200], [80, 150, 120, 150])
+    );
+    const site = synthStill(
+      synthRow(
+        [0, 0, 200, 520],
+        [
+          synthKey("frame:0", [0, 100, 120, 240], true),
+          synthKey("frame:1", [80, 150, 120, 190], true),
+          synthKey("text:0", [0, 440, 100, 20]),
+        ]
+      ),
+      two([0, 100, 120, 240], [80, 150, 120, 190])
+    );
+    const rows = [
+      { ...FRAME_ROW, section: ["s"] },
+      {
+        ...FRAME_ROW,
+        id: "F2",
+        section: ["s"],
+        board: "aside",
+        built: "aside",
+      },
+    ];
+    // In one section the other frame is also a key across F1's height.
+    expect(framedLines(rows, board, still, site)).toEqual([
+      "s [default, 1440, light] frame F1 board: expected no key across the frame's height but its ancestors, got frame:1 spans 150 to 300, the frame 100 to 300",
+      "s [default, 1440, light] frame F1 built: expected no key across the frame's height but its ancestors, got frame:1 spans 150 to 340, the frame 100 to 340",
+      "s [default, 1440, light] frame F2 board: expected an element no other frame row's element holds, is in or overlaps, got a box overlapping the box of frame F1",
+      "s [default, 1440, light] frame F2 built: expected an element no other frame row's element holds, is in or overlaps, got a box overlapping the box of frame F1",
+    ]);
+    // Across sections, by page coordinates: a's frame reaches into b's
+    // frame on the site only, two rows down the page.
+    const where = { state: "default", width: "1440", theme: "light" };
+    const across = frameOverlaps(where, [
+      {
+        section: "a",
+        id: "F1",
+        site: { count: 1, el: 4, path: [2, 1], box: [0, 50, 100, 300] },
+        siteAt: [0, 0, 1440, 400],
+        board: { count: 1, box: [0, 50, 100, 200] },
+        boardAt: [0, 0, 1440, 300],
+      },
+      {
+        section: "b",
+        id: "F2",
+        site: { count: 1, el: 9, path: [8, 1], box: [0, 20, 100, 100] },
+        siteAt: [0, 320, 1440, 200],
+        board: { count: 1, box: [0, 20, 100, 100] },
+        boardAt: [0, 300, 1440, 200],
+      },
+    ]);
+    expect(across.failures.map(describeFailure)).toEqual([
+      "a [default, 1440, light] frame F1 built: expected an element no other frame row's element holds, is in or overlaps, got a box overlapping the box of frame F2 (b)",
     ]);
     expect([...across.sections].sort()).toEqual(["a", "b"]);
   });
