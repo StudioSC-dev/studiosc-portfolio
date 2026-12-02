@@ -24,15 +24,32 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
-import { checkSite, pairName, type Only } from "../scripts/boards/check";
+import {
+  checkSite,
+  pairName,
+  stillRow,
+  type Only,
+} from "../scripts/boards/check";
 import {
   TOLERANCE,
   applyToReference,
+  compareFrames,
+  compareLayout,
   compareMotion,
   compareRow,
   describe as describeFailure,
+  foldCapture,
+  frameOverlap,
+  frameOverlaps,
+  themeDiffers,
+  boundMotion,
+  framedRows,
+  keyRowsFor,
+  resolveFrames,
   rowMotion,
+  stillDiffers,
   type Failure,
+  type Where,
 } from "../scripts/boards/compare";
 import {
   THEMES,
@@ -904,6 +921,217 @@ test.describe("fidelity harness", () => {
     }
   });
 
+  /** A page of the given body with the measurement script (PRV-34). */
+  async function framePage(browser: Browser, body: string) {
+    const page = await browser.newPage();
+    await page.addInitScript({ path: INPAGE });
+    await page.goto(
+      `data:text/html,${encodeURIComponent(
+        `<style>body{margin:0;font:16px/24px sans-serif}</style>${body}`
+      )}`
+    );
+    return page;
+  }
+  const FRAME_KEYS = {
+    heading: "h1, h2",
+    control: "a[href], button",
+    frame: "article, figure",
+    image: "img",
+    text: "p, figcaption",
+  };
+  type FrameQueryRow = {
+    id: string;
+    selector: string;
+    exclude?: string[];
+    named?: [string, string][];
+    frames: { id: string; selector: string }[];
+  };
+  /** The page's measure of one row with its frame rows. */
+  const measureFrames = (page: Page, row: FrameQueryRow) =>
+    page.evaluate(
+      ({ row, keys }) =>
+        (
+          window as unknown as {
+            __fidelity: { measure(s: unknown): Capture };
+          }
+        ).__fidelity.measure({
+          rows: [{ exclude: [], named: [], ...row }],
+          keys,
+        }).rows[row.id]!,
+      { row, keys: FRAME_KEYS }
+    );
+
+  test("a frame row's one match must be shown", async ({ browser }) => {
+    chromiumOnly();
+    // PRV-34 fix #1: a hidden element keeps its box, but is no frame.
+    const page = await framePage(
+      browser,
+      '<section id="r"><h2>Title</h2><figure id="f" style="height:200px"><p>Inside</p></figure><p>After</p></section>'
+    );
+    try {
+      const row = {
+        id: "r",
+        selector: "#r",
+        frames: [{ id: "F", selector: "figure" }],
+      };
+      const shown = await measureFrames(page, row);
+      expect(shown.frames!.F).toMatchObject({ count: 1, key: "frame:0" });
+      expect(shown.frames!.F.hidden).toBeUndefined();
+      // Planted: the same figure, hidden.
+      await page.evaluate(() => {
+        document.getElementById("f")!.style.visibility = "hidden";
+      });
+      const hidden = await measureFrames(page, row);
+      expect(hidden.frames!.F).toEqual({ count: 1, hidden: true });
+      // The check names the row, on the side the hidden one is on.
+      const where = { state: "default", width: "1440", theme: "light" };
+      const d = { ...FRAME_ROW, id: "F", section: ["r"] };
+      const ok = resolveFrames("r", where, [d], shown, shown, shown);
+      expect(ok.failures).toEqual([]);
+      expect(ok.frames.map((f) => f.id)).toEqual(["F"]);
+      const bad = resolveFrames("r", where, [d], shown, shown, hidden);
+      expect(bad.frames).toEqual([]);
+      expect(bad.failures.map(describeFailure)).toEqual([
+        "r [default, 1440, light] frame F built: expected one shown element matching figure, got a hidden element",
+      ]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("frame rows on one element, or one inside another, are named", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    // PRV-34 fix #4: each element is one frame row's, so its height
+    // difference is folded once.
+    const page = await framePage(
+      browser,
+      '<section id="r"><article id="a"><figure id="f" style="height:200px"><p>Inside</p></figure></article><figure id="g" style="height:50px"></figure></section>'
+    );
+    try {
+      const m = await measureFrames(page, {
+        id: "r",
+        selector: "#r",
+        frames: [
+          { id: "A", selector: "#f" },
+          { id: "B", selector: "#r > article > figure" },
+          { id: "C", selector: "article" },
+          { id: "D", selector: "#g" },
+        ],
+      });
+      const f = m.frames!;
+      expect(f.A.el).toBe(f.B.el);
+      expect(f.A.path).toContain(f.C.el);
+      expect(f.D.el).not.toBe(f.A.el);
+      expect(frameOverlap(f.B, f.A)).toBe("the same element as");
+      expect(frameOverlap(f.A, f.C)).toBe("inside the element of");
+      expect(frameOverlap(f.C, f.A)).toBe("holding the element of");
+      expect(frameOverlap(f.D, f.A)).toBeNull();
+      expect(frameOverlap(f.D, f.C)).toBeNull();
+      // The same ids on a second measure of the page.
+      const again = await measureFrames(page, {
+        id: "r",
+        selector: "#r",
+        frames: [{ id: "A", selector: "#f" }],
+      });
+      expect(again.frames!.A.el).toBe(f.A.el);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("motion is left out only inside the frame finally measured", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    // PRV-34 fix #6: the selector matches one figure while the note in it
+    // plays, then another by the time the row is measured. The note's
+    // motion is outside the frame compared, so it stays in.
+    const page = await framePage(
+      browser,
+      '<section id="r"><figure id="a" class="on" style="height:80px"><p id="n">Note</p></figure><figure id="b" style="height:80px"><p id="m">Other</p></figure></section>'
+    );
+    try {
+      const row = {
+        id: "r",
+        selector: "#r",
+        exclude: [],
+        named: [],
+        frames: [{ id: "F", selector: "figure.on" }],
+      };
+      const motion = await page.evaluate(
+        async ({ row, keys }) => {
+          const f = (
+            window as unknown as {
+              __fidelity: {
+                motionStart(): void;
+                motionTake(s: unknown): Motion[];
+              };
+            }
+          ).__fidelity;
+          f.motionStart();
+          const fade = (id: string, name: string) =>
+            document
+              .getElementById(id)!
+              .animate([{ opacity: 0 }, { opacity: 1 }], {
+                duration: 1,
+                id: name,
+              });
+          fade("n", "early");
+          await new Promise((r) => setTimeout(r, 100));
+          const early = f.motionTake({ rows: [row], keys });
+          document.getElementById("a")!.classList.remove("on");
+          document.getElementById("b")!.classList.add("on");
+          fade("m", "late");
+          await new Promise((r) => setTimeout(r, 100));
+          return [...early, ...f.motionTake({ rows: [row], keys })];
+        },
+        { row, keys: FRAME_KEYS }
+      );
+      const m = await measureFrames(page, row);
+      const held = [m.frames!.F.el!];
+      const where = { state: "default", width: "1440", theme: "light" };
+      const bound = boundMotion("r", where, motion, new Map(), held, m.keyEls!);
+      expect(bound.failures).toEqual([]);
+      expect(bound.motion.map((x) => x.name)).toEqual(["animate:early"]);
+      // The record kept carries no page ids once bound.
+      expect(bound.motion[0]).not.toHaveProperty("in");
+      expect(bound.motion[0]).not.toHaveProperty("at");
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("a frame's copy is left out, root or not", async ({ browser }) => {
+    chromiumOnly();
+    // PRV-34 fix #10: a row whose own element is the frame reads no copy
+    // without it.
+    const page = await framePage(
+      browser,
+      '<figure id="r" style="height:120px"><p>Inside the root</p></figure>' +
+        '<section id="s"><h2>Title</h2><figure style="height:120px"><img alt="one" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40"><button aria-pressed="true">Zoom</button></figure><p>After</p></section>'
+    );
+    try {
+      const root = await measureFrames(page, {
+        id: "r",
+        selector: "#r",
+        frames: [{ id: "F", selector: "figure" }],
+      });
+      expect(root.copy).toBe("Inside the root");
+      expect(root.frames!.F.count).toBe(1);
+      expect(root.frameCopy).toBe("");
+      const inner = await measureFrames(page, {
+        id: "s",
+        selector: "#s",
+        frames: [{ id: "F", selector: "figure" }],
+      });
+      expect(inner.frameCopy).toBe("Title After");
+    } finally {
+      await page.close();
+    }
+  });
+
   test("hides what a later ticket adds, mounted before or after", async ({
     browser,
   }) => {
@@ -1180,11 +1408,11 @@ test.describe("fidelity harness", () => {
 
     async function check(
       browser: Browser,
-      drift: string | null,
+      drift: string | Drift | null,
       only: Only,
       boards?: CheckOptionsBoards
     ) {
-      server.setDrift(drift ? DRIFTS[drift] : null);
+      server.setDrift(typeof drift === "string" ? DRIFTS[drift] : drift);
       try {
         return await checkSite({
           dir: CANVAS,
@@ -1902,6 +2130,257 @@ test.describe("fidelity harness", () => {
         }
       }
 
+      // PRV-34: with a signed frame row on the gallery's figure, the row
+      // still reports each selector that picks no element or two, on each
+      // side on its own (the other side and the site unchanged), and each
+      // change to the frame's left edge, top edge or width beyond a key's
+      // tolerance, and a copy or box change outside the frame.
+      const frameRow: Deviation = {
+        id: "F1",
+        section: ["fx/gallery"],
+        state: ["default"],
+        width: ["1440", "390"],
+        theme: ["light", "dark"],
+        property: "frame",
+        board: "figure",
+        built: "figure",
+        from: "harness",
+        accepted: "owner, 2026-12-01",
+        expires: null,
+      };
+      const framed = (d: Deviation) => ({ deviations: [d], merged: [] });
+      const figure = (c: Combo) => key(c, "fx/gallery", "frame:0").box;
+      const counted = (
+        side: "board" | "built",
+        selector: string,
+        actual: string
+      ): [string, Drift | null, Deviation, Expect] => [
+        `${side} selector ${selector}`,
+        null,
+        { ...frameRow, [side]: selector },
+        () => ({
+          section: "fx/gallery",
+          state: "default",
+          property: `frame F1 ${side}`,
+          expected: `one element matching ${selector}`,
+          actual,
+        }),
+      ];
+      const frameCases: [string, Drift | null, Deviation, Expect][] = [
+        counted("board", "figure.none", "no element"),
+        counted("board", "figure, h2", "2 elements"),
+        counted("built", "figure.none", "no element"),
+        counted("built", "figure, h2", "2 elements"),
+        [
+          "frame hidden on the site",
+          { css: "#gallery figure { visibility: hidden; }" },
+          frameRow,
+          () => ({
+            property: "frame F1 built",
+            expected: "one shown element matching figure",
+            actual: "a hidden element",
+          }),
+        ],
+        [
+          "frame left edge",
+          { css: "#gallery figure { position: relative; left: 3px; }" },
+          frameRow,
+          (c) => ({
+            property: "frame F1 x",
+            expected: figure(c)[0],
+            actual: figure(c)[0] + 3,
+          }),
+        ],
+        [
+          "frame top edge",
+          { css: "#gallery figure { position: relative; top: 3px; }" },
+          frameRow,
+          (c) => ({
+            property: "frame F1 y",
+            expected: figure(c)[1],
+            actual: figure(c)[1] + 3,
+          }),
+        ],
+        [
+          "frame width",
+          {
+            css: "#gallery figure { width: 477px; max-width: calc(100% - 3px); }",
+          },
+          frameRow,
+          (c) => ({
+            property: "frame F1 width",
+            expected: figure(c)[2],
+            actual: figure(c)[2] - 3,
+          }),
+        ],
+        [
+          "copy outside the frame",
+          {
+            js: 'document.getElementById("gallery-title")?.replaceChildren("Pictures");',
+          },
+          frameRow,
+          () => ({
+            property: "copy",
+            expected: JSON.stringify("Photos 1 of 3"),
+            actual: JSON.stringify("Pictures 1 of 3"),
+          }),
+        ],
+        [
+          "box outside the frame",
+          { css: "#gallery h2 { position: relative; left: 3px; }" },
+          frameRow,
+          (c) => ({
+            property: "key heading:0 x",
+            expected: key(c, "fx/gallery", "heading:0").box[0],
+            actual: key(c, "fx/gallery", "heading:0").box[0] + 3,
+          }),
+        ],
+      ];
+      for (const [label, drift, row, want] of frameCases) {
+        const result = await check(
+          browser,
+          drift,
+          rowsIn(["fx/gallery"], ["default"]),
+          framed(row)
+        );
+        for (const c of COMBOS) {
+          const here = result.failures.filter(
+            (f) => f.width === c.width && f.theme === c.theme
+          );
+          const w = { ...(want(c) as Want), ...c };
+          expectFailure(here, w, `${label} at ${c.width} ${c.theme}`);
+          // A selector case changes nothing else: its failure is the only one.
+          if (/selector/.test(label))
+            expect(here.map(describeFailure), label).toEqual([
+              describeFailure(w as Failure),
+            ]);
+        }
+      }
+      // PRV-34 fix #5: the committed markup stands for the board only in a
+      // state that runs no step on it; a frame row in another is refused.
+      const stepped = await check(
+        browser,
+        null,
+        rowsIn(["fx/gallery"], ["gallery-2"]),
+        framed({ ...frameRow, state: ["gallery-2"] })
+      );
+      for (const c of COMBOS)
+        expect(
+          stepped.failures
+            .filter(
+              (f) =>
+                f.width === c.width &&
+                f.theme === c.theme &&
+                f.property.startsWith("frame ")
+            )
+            .map(describeFailure),
+          `stepped state at ${c.width} ${c.theme}`
+        ).toEqual(
+          // The markup also differs from gallery-2's reference (its photo),
+          // which the static guard names too.
+          expect.arrayContaining([
+            `fx/gallery [gallery-2, ${c.width}, ${c.theme}] frame F1 board: expected a state the committed markup shows, got the board runs "Next photo" for gallery-2`,
+          ])
+        );
+      // PRV-34 final round, rule 1: a state a control is checked from or
+      // into takes no frame row, so nothing a frame leaves out feeds a
+      // control. Signed for default, the row is refused once gallery-2's
+      // control is checked from it.
+      const controlled = await check(
+        browser,
+        null,
+        rowsIn(["fx/gallery"], ["default", "gallery-2"]),
+        framed(frameRow)
+      );
+      for (const c of COMBOS)
+        expect(
+          controlled.failures
+            .filter(
+              (f) =>
+                f.width === c.width &&
+                f.theme === c.theme &&
+                f.property.startsWith("frame ")
+            )
+            .map(describeFailure),
+          `control states at ${c.width} ${c.theme}`
+        ).toEqual([
+          `fx/gallery [default, ${c.width}, ${c.theme}] frame F1: expected a section and state no control is checked in, got the control check into gallery-2 starts here`,
+        ]);
+      // PRV-34 fix #8: a row signed for a state held in flight is checked
+      // there too.
+      const inFlight = await check(
+        browser,
+        null,
+        rowsIn(["fx/header"], ["theme-reveal"]),
+        framed({
+          ...frameRow,
+          section: ["fx/header"],
+          state: ["theme-reveal"],
+          board: "figure.none",
+          built: "figure.none",
+        })
+      );
+      for (const c of COMBOS) {
+        const lines = inFlight.failures
+          .filter(
+            (f) =>
+              f.width === c.width &&
+              f.theme === c.theme &&
+              f.property.startsWith("frame ")
+          )
+          .map(describeFailure);
+        const at = `fx/header [theme-reveal, ${c.width}, ${c.theme}]`;
+        const toggle =
+          c.theme === "light"
+            ? "Switch to the dark theme"
+            : "Switch to the light theme";
+        expect(lines, `in flight at ${c.width} ${c.theme}`).toEqual(
+          expect.arrayContaining([
+            `${at} frame F1 board: expected a state the committed markup shows, got the board runs "${toggle}" for theme-reveal`,
+            `${at} frame F1 built: expected one element matching figure.none, got no element`,
+          ])
+        );
+      }
+      // PRV-34 fix #9: with reduced motion, an animation inside the frame
+      // (a non-key element in the figure) is left out where a frame row is
+      // signed for the state, and reported where none is.
+      const rmFrame: Drift = {
+        css: "@media (prefers-reduced-motion: reduce) { #gallery .frame { animation: rise 560ms ease-out both !important; } }",
+      };
+      const reduced = (r: { failures: Failure[] }, c: Combo) =>
+        r.failures
+          .filter(
+            (f) =>
+              f.width === c.width &&
+              f.theme === c.theme &&
+              (f.property === "reduced motion" ||
+                f.property.startsWith("frame "))
+          )
+          .map(describeFailure);
+      const rmUnsigned = await check(
+        browser,
+        rmFrame,
+        rowsIn(["fx/gallery"], ["default"], true),
+        { deviations: [], merged: [] }
+      );
+      const rmSigned = await check(
+        browser,
+        rmFrame,
+        rowsIn(["fx/gallery"], ["default"], true),
+        framed({ ...frameRow, state: ["default-rm"] })
+      );
+      for (const c of COMBOS) {
+        expect(
+          reduced(rmUnsigned, c),
+          `rm unsigned ${c.width} ${c.theme}`
+        ).toEqual([
+          `fx/gallery [default-rm, ${c.width}, ${c.theme}] reduced motion: expected no animation, got rise on frame:0`,
+        ]);
+        expect(reduced(rmSigned, c), `rm signed ${c.width} ${c.theme}`).toEqual(
+          []
+        );
+      }
+
       // PRV-29: a holly-style deck whose transition really changes direction
       // still regenerates to a different spec.json. Each photo slides in on
       // a CSS transition from its resting offset; the second click of the
@@ -2205,6 +2684,391 @@ test.describe("fidelity harness", () => {
         { selector: ':is(header) :is(a[href^="/cv/"])', mode: "remove" },
       ]);
       expect(fx.merged).toEqual([]);
+    });
+
+    test("a frame row compares a differing element as one frame", async ({
+      browser,
+    }) => {
+      chromiumOnly();
+      test.setTimeout(30 * 60_000);
+      const head =
+        "| id | section | state | width | theme | property | board | built | from | accepted | expires |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
+      const register = (rows: Deviation[]) =>
+        parseDeviations(
+          head +
+            rows
+              .map(
+                (d) =>
+                  `| ${d.id} | ${d.section.join(", ")} | ${d.state.join(", ")} | ${d.width.join(", ")} | ${d.theme.join(", ")} | \`${d.property}\` | \`${d.board}\` | \`${d.built}\` | ${d.from} | ${d.accepted} | ${d.expires ?? "-"} |`
+              )
+              .join("\n")
+        );
+      // The gallery's figure as a frame row, at both widths and themes.
+      const F1: Deviation = {
+        id: "F1",
+        section: ["fx/gallery"],
+        state: ["default"],
+        width: ["1440", "390"],
+        theme: ["light", "dark"],
+        property: "frame",
+        board: "figure",
+        built: "figure",
+        from: "harness",
+        accepted: "owner, 2026-12-01",
+        expires: null,
+      };
+      expect(register([F1])).toEqual([F1]);
+      const COMBOS = (["1440", "390"] as const).flatMap((width) =>
+        (["light", "dark"] as const).map((theme) => ({ width, theme }))
+      );
+      const only: Only = {
+        rows: ["fx/gallery", "fx/list", "fx/holly"],
+        states: ["default"],
+        rm: false,
+      };
+      const run = (
+        drift: Drift | null,
+        deviations: Deviation[],
+        merged: string[] = [],
+        o: Only = only
+      ) => check(browser, drift, o, { deviations, merged });
+      const lines = (failures: Failure[]) => failures.map(describeFailure);
+
+      // The site's frame grows by exactly GROW px, and everything inside it
+      // differs: the picture's place, the caption's words, colour and
+      // motion, and the picture's fade, which the board plays.
+      const GROW = 40;
+      const grown: Drift = {
+        css: [
+          `#gallery figure { padding-bottom: ${GROW}px; }`,
+          "#gallery figure .frame { position: relative; left: 12px; }",
+          "#gallery figcaption { color: #123456; animation: fade-in 420ms ease-out both; }",
+          "#gallery .frame img.on { animation: none; }",
+        ].join("\n"),
+        js: 'document.querySelector("#gallery figcaption")?.replaceChildren("Three pictures, drawn otherwise.");',
+      };
+      const gallery = (c: (typeof COMBOS)[number]) =>
+        refRow(c.width, c.theme, "default", "fx/gallery");
+      const baseline = await run(grown, []);
+      for (const c of COMBOS) {
+        const here = baseline.failures.filter(
+          (f) => f.width === c.width && f.theme === c.theme
+        );
+        const label = `no frame row at ${c.width} ${c.theme}`;
+        for (const want of [
+          {
+            property: "box height",
+            expected: gallery(c).box[3],
+            actual: gallery(c).box[3] + GROW,
+          },
+          { property: "copy" },
+          { property: /^key image:0 x$/ },
+          { property: /^key text:0 color$/ },
+          { property: /^key control:0 y$/ },
+          { property: "motion image:0 photo-fade" },
+          { property: /^motion text:0 / },
+        ] as Want[])
+          expectFailure(here, { section: "fx/gallery", ...want, ...c }, label);
+      }
+      // With the frame row, the figure is compared as one frame: nothing
+      // inside it, the keys after it, the section's height and the gap after
+      // the next section all pass once the 40px is removed.
+      const signed = await run(grown, register([F1]));
+      expect(lines(signed.failures)).toEqual([]);
+      for (const c of COMBOS)
+        for (const row of only.rows!)
+          expect(signed.checked).toContain(
+            `${row} default ${c.width} ${c.theme}`
+          );
+      // Planted: an independent extra 8px after the frame is still reported,
+      // in the section's height and on each key after the frame.
+      const planted = await run(
+        {
+          ...grown,
+          css: `${grown.css}\n#gallery .pager { margin-top: 24px; }`,
+        },
+        register([F1])
+      );
+      for (const c of COMBOS) {
+        const here = planted.failures.filter(
+          (f) => f.width === c.width && f.theme === c.theme
+        );
+        const label = `8px beyond the frame at ${c.width} ${c.theme}`;
+        expectFailure(
+          here,
+          {
+            section: "fx/gallery",
+            property: "box height",
+            expected: gallery(c).box[3],
+            actual: gallery(c).box[3] + 8,
+            ...c,
+          },
+          label
+        );
+        const pager = gallery(c).keys.find((k) => k.key === "control:0")!;
+        expectFailure(
+          here,
+          {
+            section: "fx/gallery",
+            property: "key control:0 y",
+            expected: pager.box[1],
+            actual: pager.box[1] + 8,
+            ...c,
+          },
+          label
+        );
+      }
+
+      // Two downstream gaps on a page laid out like the work post at 1440:
+      // the article holds the frame, the rail beside it starts above the
+      // frame's end, and two sections follow. The rail's gap after the
+      // article has one endpoint after the frame (the article's end), and so
+      // has the next section's gap after the rail (its start); the last gap
+      // has both. Δ = 451 (464px on the board, 915px built).
+      const where = { state: "default", width: "1440", theme: "light" };
+      const shows = { photos: [], slides: [], scroll: [], pressed: [] };
+      const k = (key: string, box: Box4, ratio?: boolean): KeyMeasure => ({
+        key,
+        label: key,
+        box,
+        color: "rgba(0, 0, 0, 1)",
+        background: "rgba(0, 0, 0, 0)",
+        border: "none",
+        radius: "0px",
+        ...(ratio
+          ? { ratio: Math.round((box[2] / box[3]) * 10000) / 10000 }
+          : {}),
+      });
+      const m = (
+        box: Box4,
+        keys: KeyMeasure[],
+        copy: string,
+        order: number
+      ): RowMeasure => ({ box, copy, keys, order, shows });
+      const D: Deviation = {
+        ...F1,
+        id: "D",
+        section: ["article"],
+        width: ["1440"],
+        theme: ["light"],
+      };
+      const boardArticle = m(
+        [120, 478, 736, 2514],
+        [
+          k("frame:0", [0, 0, 736, 2514], true),
+          k("frame:1", [0, 628, 736, 464], true),
+          k("text:0", [0, 20, 736, 150]),
+          k("text:1", [25, 701, 640, 26]),
+          k("text:2", [0, 1172, 736, 180]),
+        ],
+        "Before. A static flowchart. After.",
+        1
+      );
+      const still: RowMeasure = {
+        ...boardArticle,
+        frames: {
+          D: {
+            count: 1,
+            box: [0, 628, 736, 464],
+            key: "frame:1",
+            inner: ["text:1"],
+            outer: ["frame:0"],
+          },
+        },
+        frameCopy: "Before. After.",
+      };
+      // The site's article: the frame is 915px tall, two keys inside it
+      // differ from the board's one, and the key after it is 451px lower.
+      const site = (extra = 0): Capture => ({
+        tokens: {},
+        motion: [],
+        rows: {
+          article: {
+            ...m(
+              [120, 478, 736, 2965],
+              [
+                k("frame:0", [0, 0, 736, 2965], true),
+                k("frame:1", [0, 628, 736, 915], true),
+                k("text:0", [0, 20, 736, 150]),
+                k("text:1", [139, 981, 28, 30]),
+                k("text:2", [300, 1300, 40, 30]),
+                k("text:3", [0, 1623 + extra, 736, 180]),
+              ],
+              "Before. Yes No A generated diagram. After.",
+              1
+            ),
+            frames: {
+              D: {
+                count: 1,
+                box: [0, 628, 736, 915],
+                key: "frame:1",
+                inner: ["text:1", "text:2"],
+                outer: ["frame:0"],
+              },
+            },
+            frameCopy: "Before. After.",
+          },
+          rail: m([936, 502, 384, 252], [], "Rail", 2),
+          more: m([80, 3443 + extra, 1280, 266], [], "More", 3),
+          foot: m([0, 3749 + extra, 1440, 80], [], "Foot", 4),
+        },
+      });
+      const board: Capture = {
+        tokens: {},
+        motion: [],
+        rows: {
+          article: boardArticle,
+          rail: m([936, 502, 384, 252], [], "Rail", 2),
+          more: m([80, 2992, 1280, 266], [], "More", 3),
+          foot: m([0, 3298, 1440, 80], [], "Foot", 4),
+        },
+      };
+      const order = ["article", "rail", "more", "foot"];
+      const built = new Set(order);
+      const compared = (capture: Capture) => {
+        const s = capture.rows.article!;
+        const { frames, failures } = resolveFrames(
+          "article",
+          where,
+          [D],
+          boardArticle,
+          still,
+          s
+        );
+        expect(failures).toEqual([]);
+        const rows = framedRows(frames, boardArticle, still, s);
+        return {
+          frames,
+          row: compareRow("article", where, rows.board, rows.site),
+          frame: compareFrames("article", where, frames),
+          layout: compareLayout(
+            where,
+            order,
+            built,
+            board,
+            foldCapture(capture, [{ row: "article", frames }])
+          ),
+        };
+      };
+      const exact = compared(site());
+      expect(exact.frames.map((f) => f.site[3] - f.board[3])).toEqual([451]);
+      expect(lines([...exact.row, ...exact.frame, ...exact.layout])).toEqual(
+        []
+      );
+      // Without the fold, the two single-endpoint gaps are off by Δ and the
+      // gap with both endpoints after the frame is not.
+      expect(lines(compareLayout(where, order, built, board, site()))).toEqual(
+        lines([
+          {
+            section: "rail",
+            ...where,
+            property: "gap after article",
+            expected: -2490,
+            actual: -2941,
+          },
+          {
+            section: "more",
+            ...where,
+            property: "gap after rail",
+            expected: 2238,
+            actual: 2689,
+          },
+        ])
+      );
+      // Planted: 8px more after the frame, beyond Δ, is reported on the key
+      // that follows the frame and in the gap that has one endpoint moved.
+      const shifted = compared(site(8));
+      expect(
+        lines([...shifted.row, ...shifted.frame, ...shifted.layout])
+      ).toEqual(
+        lines([
+          {
+            section: "article",
+            ...where,
+            property: "key text:1 y",
+            expected: 1172,
+            actual: 1180,
+          },
+          {
+            section: "article",
+            ...where,
+            property: "gap frame D to text:1",
+            expected: 80,
+            actual: 88,
+          },
+          {
+            section: "more",
+            ...where,
+            property: "gap after rail",
+            expected: 2238,
+            actual: 2246,
+          },
+        ])
+      );
+
+      // Signing and expiry, at one width and theme: each field changed on its
+      // own leaves exactly the failures the run has without the row.
+      const one: Only = { ...only, widths: ["1440"], themes: ["light"] };
+      const without = lines((await run(grown, [], [], one)).failures);
+      expect(without.length).toBeGreaterThan(0);
+      expect(
+        lines((await run(grown, register([F1]), [], one)).failures)
+      ).toEqual([]);
+      const changed: [string, Partial<Deviation>, string[]?][] = [
+        ["no acceptance", { accepted: "" }],
+        ["acceptance without a date", { accepted: "owner" }],
+        ["an impossible date", { accepted: "owner, 2026-13-01" }],
+        ["acceptance by someone else", { accepted: "Owner, 2026-12-01" }],
+        ["another section", { section: ["fx/contact"] }],
+        ["another state", { state: ["default-rm"] }],
+        ["another width", { width: ["390"] }],
+        ["another theme", { theme: ["dark"] }],
+        ["an expired row", { expires: "PRV-50" }, ["PRV-50"]],
+      ];
+      for (const [label, change, merged] of changed) {
+        const rows = register([{ ...F1, ...change }]);
+        expect(
+          lines((await run(grown, rows, merged ?? [], one)).failures),
+          label
+        ).toEqual(without);
+      }
+      // Moved to a section the run checks that has no figure, the row no
+      // longer applies to the gallery and reports its own selectors there
+      // (sorted: a section's frame failures come before its row's).
+      expect(
+        lines(
+          (
+            await run(
+              grown,
+              register([{ ...F1, section: ["fx/list"] }]),
+              [],
+              one
+            )
+          ).failures
+        ).sort()
+      ).toEqual(
+        [
+          ...without,
+          ...lines(
+            (["board", "built"] as const).map((side) => ({
+              section: "fx/list",
+              state: "default",
+              width: "1440",
+              theme: "light",
+              property: `frame F1 ${side}`,
+              expected: "one element matching figure",
+              actual: "no element",
+            }))
+          ),
+        ].sort()
+      );
+      // Before its ticket merges, the expiring row applies.
+      expect(
+        lines(
+          (await run(grown, register([{ ...F1, expires: "PRV-50" }]), [], one))
+            .failures
+        )
+      ).toEqual([]);
     });
 
     test("sections mapped, dark from the boards", () => {
@@ -5261,6 +6125,718 @@ test.describe("fidelity harness", () => {
     }
   });
 
+  test("a frame keeps the gap lines to its neighbours", () => {
+    chromiumOnly();
+    // PRV-34 fix #2: the key before the frame moves up 2px and the frame
+    // down 2px, each within a key's tolerance; the gap between them grows
+    // by 4px and is reported. The frame is 40px taller on the site.
+    const board = synthRow(
+      [0, 0, 100, 400],
+      [
+        synthKey("text:0", [0, 100, 100, 20]),
+        synthKey("frame:0", [0, 122, 100, 200], true),
+        synthKey("text:1", [0, 330, 100, 20]),
+      ]
+    );
+    const still = synthStill(board, { F1: ["frame:0", [0, 122, 100, 200]] });
+    const site = (before: number, frame: number) =>
+      synthStill(
+        synthRow(
+          [0, 0, 100, 440],
+          [
+            synthKey("text:0", [0, before, 100, 20]),
+            synthKey("frame:0", [0, frame, 100, 240], true),
+            synthKey("text:1", [0, 370, 100, 20]),
+          ]
+        ),
+        { F1: ["frame:0", [0, frame, 100, 240]] }
+      );
+    const row = { ...FRAME_ROW, section: ["s"] };
+    expect(framedLines(row, board, still, site(100, 122))).toEqual([]);
+    expect(framedLines(row, board, still, site(98, 124))).toEqual([
+      "s [default, 1440, light] gap text:0 to frame F1: expected 2, got 6",
+    ]);
+  });
+
+  test("a frame row is refused beside a key across its height", () => {
+    chromiumOnly();
+    // PRV-34 final round, rule 2: only the frame's ancestors may span its
+    // height. A key beside it, or around it without holding it, refuses the
+    // frame row on the side it is on, grown or not.
+    const row = { ...FRAME_ROW, section: ["s"] };
+    const beside = synthRow(
+      [0, 0, 300, 400],
+      [
+        synthKey("frame:0", [0, 100, 150, 200], true),
+        synthKey("text:0", [160, 150, 140, 200]),
+        synthKey("text:1", [0, 320, 100, 20]),
+      ]
+    );
+    const besideSite = (grow: number) =>
+      synthStill(
+        synthRow(
+          [0, 0, 300, 440],
+          [
+            synthKey("frame:0", [0, 100, 150, 240], true),
+            synthKey("text:0", [160, 150, 140, 200 + grow]),
+            synthKey("text:1", [0, 360, 100, 20]),
+          ]
+        ),
+        { F1: ["frame:0", [0, 100, 150, 240]] }
+      );
+    const besideStill = synthStill(beside, {
+      F1: ["frame:0", [0, 100, 150, 200]],
+    });
+    expect(framedLines(row, beside, besideStill, besideSite(40))).toEqual([
+      "s [default, 1440, light] frame F1 board: expected no key across the frame's height but its ancestors, got text:0 spans 150 to 350, the frame 100 to 300",
+      "s [default, 1440, light] frame F1 built: expected no key across the frame's height but its ancestors, got text:0 spans 150 to 390, the frame 100 to 340",
+    ]);
+    // Sol's probe: a backdrop key around the figure that does not hold it,
+    // grown 40px with it. Before, the fold took the 40px out of it.
+    const around = synthRow(
+      [0, 0, 100, 400],
+      [
+        synthKey("frame:0", [0, 100, 100, 200], true),
+        synthKey("text:0", [0, 90, 100, 220]),
+        synthKey("text:1", [0, 330, 100, 20]),
+      ]
+    );
+    const aroundSite = synthStill(
+      synthRow(
+        [0, 0, 100, 440],
+        [
+          synthKey("frame:0", [0, 100, 100, 240], true),
+          synthKey("text:0", [0, 90, 100, 300]),
+          synthKey("text:1", [0, 370, 100, 20]),
+        ]
+      ),
+      { F1: ["frame:0", [0, 100, 100, 240]] }
+    );
+    expect(
+      framedLines(
+        row,
+        around,
+        synthStill(around, { F1: ["frame:0", [0, 100, 100, 200]] }),
+        aroundSite
+      )
+    ).toEqual([
+      "s [default, 1440, light] frame F1 board: expected no key across the frame's height but its ancestors, got text:0 spans 90 to 310, the frame 100 to 300",
+      "s [default, 1440, light] frame F1 built: expected no key across the frame's height but its ancestors, got text:0 spans 90 to 390, the frame 100 to 340",
+    ]);
+    // The same backdrop as the frame's ancestor is shortened by the frame's
+    // 40px only, so its own 40px is still reported.
+    const outer = (m: RowMeasure): RowMeasure => ({
+      ...m,
+      frames: { F1: { ...m.frames!.F1, outer: ["text:0"] } },
+    });
+    expect(
+      framedLines(
+        row,
+        around,
+        outer(synthStill(around, { F1: ["frame:0", [0, 100, 100, 200]] })),
+        outer(aroundSite)
+      )
+    ).toEqual([
+      "s [default, 1440, light] key text:0 height: expected 220, got 260",
+      "s [default, 1440, light] gap text:0 to frame F1: expected -210, got -250",
+    ]);
+    // Between sections only the frame's section and the rows holding it are
+    // shorter: a row around the frame that does not hold it keeps its 40px.
+    const where = { state: "default", width: "1440", theme: "light" };
+    const page = (grow: number, holders?: string[]) => {
+      const ref: Capture = {
+        tokens: {},
+        motion: [],
+        rows: {
+          a: synthRow([0, 0, 100, 400], []),
+          b: { ...synthRow([200, 50, 100, 300], []), order: 1 },
+          w: { ...synthRow([300, 50, 100, 380], []), order: 2 },
+          c: { ...synthRow([0, 440, 100, 50], []), order: 3 },
+        },
+      };
+      const cap: Capture = {
+        tokens: {},
+        motion: [],
+        rows: {
+          a: synthRow([0, 0, 100, 440], []),
+          b: { ...synthRow([200, 50, 100, 300 + grow], []), order: 1 },
+          w: { ...synthRow([300, 50, 100, 420], []), order: 2 },
+          c: { ...synthRow([0, 480, 100, 50], []), order: 3 },
+        },
+      };
+      const frames = [
+        {
+          id: "F1",
+          boardKey: "frame:0",
+          board: [0, 100, 100, 200] as Box4,
+          boardInner: [],
+          siteKey: "frame:0",
+          site: [0, 100, 100, 240] as Box4,
+          siteInner: [],
+        },
+      ];
+      return compareLayout(
+        where,
+        ["a", "b", "w", "c"],
+        new Set(["a", "b", "w", "c"]),
+        ref,
+        foldCapture(cap, [{ row: "a", frames, holders }])
+      ).map(describeFailure);
+    };
+    expect(page(0, ["a", "w"])).toEqual([]);
+    expect(page(40, ["a", "w"])).toEqual([
+      "w [default, 1440, light] gap after b: expected -300, got -340",
+    ]);
+    expect(page(0)).toEqual([
+      "c [default, 1440, light] gap after w: expected 10, got -30",
+    ]);
+  });
+
+  test("a frame's height difference is taken out once", () => {
+    chromiumOnly();
+    // PRV-34 fix #4, Sol's probe: two rows match one figure that is 40px
+    // taller, and the key after it drifts 40px more; taking the difference
+    // out twice would hide the drift. Both rows are named and the section
+    // is compared without them.
+    const board = synthRow(
+      [0, 0, 100, 400],
+      [
+        synthKey("frame:0", [0, 100, 100, 200], true),
+        synthKey("text:0", [0, 320, 100, 20]),
+      ]
+    );
+    const on = (m: RowMeasure, el: number) => {
+      for (const f of Object.values(m.frames!))
+        Object.assign(f, { el, path: [3, 1] });
+      return m;
+    };
+    const both = (box: Box4) => ({
+      F1: ["frame:0", box] as [string, Box4],
+      F2: ["frame:0", box] as [string, Box4],
+    });
+    const still = on(synthStill(board, both([0, 100, 100, 200])), 7);
+    const site = on(
+      synthStill(
+        synthRow(
+          [0, 0, 100, 480],
+          [
+            synthKey("frame:0", [0, 100, 100, 240], true),
+            synthKey("text:0", [0, 400, 100, 20]),
+          ]
+        ),
+        both([0, 100, 100, 240])
+      ),
+      7
+    );
+    const rows = [
+      { ...FRAME_ROW, section: ["s"] },
+      { ...FRAME_ROW, id: "F2", section: ["s"] },
+    ];
+    expect(framedLines(rows, board, still, site)).toEqual([
+      "s [default, 1440, light] frame F2 board: expected an element no other frame row's element holds, is in or overlaps, got the same element as frame F1",
+      "s [default, 1440, light] frame F2 built: expected an element no other frame row's element holds, is in or overlaps, got the same element as frame F1",
+    ]);
+    // One row alone reports the drift.
+    expect(framedLines(rows[0], board, still, site)).toContain(
+      "s [default, 1440, light] key text:0 y: expected 320, got 360"
+    );
+    // Across sections, on the site page: a frame inside another section's.
+    const where = { state: "default", width: "1440", theme: "light" };
+    const at: Box4 = [0, 0, 1440, 100];
+    const across = frameOverlaps(where, [
+      {
+        section: "a",
+        id: "F1",
+        site: { count: 1, el: 4, path: [2, 1] },
+        siteAt: at,
+      },
+      {
+        section: "b",
+        id: "F2",
+        site: { count: 1, el: 9, path: [4, 2, 1] },
+        siteAt: at,
+      },
+      {
+        section: "c",
+        id: "F3",
+        site: { count: 1, el: 12, path: [2, 1] },
+        siteAt: at,
+      },
+    ]);
+    expect(across.failures.map(describeFailure)).toEqual([
+      "a [default, 1440, light] frame F1 built: expected an element no other frame row's element holds, is in or overlaps, got holding the element of frame F2 (b)",
+    ]);
+    expect([...across.sections].sort()).toEqual(["a", "b"]);
+  });
+
+  test("frame rows whose boxes overlap are refused", () => {
+    chromiumOnly();
+    // PRV-34 final round, rule 3 (Sol's probe): two sibling frames, neither
+    // holding the other, whose boxes overlap. Both grow 40px and end level,
+    // so the page moves 40px, and the key after them is 80px lower than
+    // that. Before, each was folded: 80px came out and 40px was hidden.
+    const board = synthRow(
+      [0, 0, 200, 400],
+      [
+        synthKey("frame:0", [0, 100, 120, 200], true),
+        synthKey("frame:1", [80, 150, 120, 150], true),
+        synthKey("text:0", [0, 320, 100, 20]),
+      ]
+    );
+    const two = (a: Box4, b: Box4) => ({
+      F1: ["frame:0", a] as [string, Box4],
+      F2: ["frame:1", b] as [string, Box4],
+    });
+    const still = synthStill(
+      board,
+      two([0, 100, 120, 200], [80, 150, 120, 150])
+    );
+    const site = synthStill(
+      synthRow(
+        [0, 0, 200, 520],
+        [
+          synthKey("frame:0", [0, 100, 120, 240], true),
+          synthKey("frame:1", [80, 150, 120, 190], true),
+          synthKey("text:0", [0, 440, 100, 20]),
+        ]
+      ),
+      two([0, 100, 120, 240], [80, 150, 120, 190])
+    );
+    const rows = [
+      { ...FRAME_ROW, section: ["s"] },
+      {
+        ...FRAME_ROW,
+        id: "F2",
+        section: ["s"],
+        board: "aside",
+        built: "aside",
+      },
+    ];
+    // In one section the other frame is also a key across F1's height.
+    expect(framedLines(rows, board, still, site)).toEqual([
+      "s [default, 1440, light] frame F1 board: expected no key across the frame's height but its ancestors, got frame:1 spans 150 to 300, the frame 100 to 300",
+      "s [default, 1440, light] frame F1 built: expected no key across the frame's height but its ancestors, got frame:1 spans 150 to 340, the frame 100 to 340",
+      "s [default, 1440, light] frame F2 board: expected an element no other frame row's element holds, is in or overlaps, got a box overlapping the box of frame F1",
+      "s [default, 1440, light] frame F2 built: expected an element no other frame row's element holds, is in or overlaps, got a box overlapping the box of frame F1",
+    ]);
+    // Across sections, by page coordinates: a's frame reaches into b's
+    // frame on the site only, two rows down the page.
+    const where = { state: "default", width: "1440", theme: "light" };
+    const across = frameOverlaps(where, [
+      {
+        section: "a",
+        id: "F1",
+        site: { count: 1, el: 4, path: [2, 1], box: [0, 50, 100, 300] },
+        siteAt: [0, 0, 1440, 400],
+        board: { count: 1, box: [0, 50, 100, 200] },
+        boardAt: [0, 0, 1440, 300],
+      },
+      {
+        section: "b",
+        id: "F2",
+        site: { count: 1, el: 9, path: [8, 1], box: [0, 20, 100, 100] },
+        siteAt: [0, 320, 1440, 200],
+        board: { count: 1, box: [0, 20, 100, 100] },
+        boardAt: [0, 300, 1440, 200],
+      },
+    ]);
+    expect(across.failures.map(describeFailure)).toEqual([
+      "a [default, 1440, light] frame F1 built: expected an element no other frame row's element holds, is in or overlaps, got a box overlapping the box of frame F2 (b)",
+    ]);
+    expect([...across.sections].sort()).toEqual(["a", "b"]);
+  });
+
+  test("a dark capture holds a frame row only where colours alone change", () => {
+    chromiumOnly();
+    // PRV-34 final round, rule 4: the committed markup is the light page,
+    // so a dark capture takes a frame row only where its reference is the
+    // light one recoloured: the same keys, labels, boxes and copy order.
+    const light = synthRow(
+      [0, 0, 100, 400],
+      [
+        synthKey("frame:0", [0, 100, 100, 200], true),
+        synthKey("text:0", [0, 320, 100, 20]),
+      ],
+      "Before. After."
+    );
+    const lower: RowMeasure = {
+      ...light,
+      keys: [light.keys[0], { ...light.keys[1], box: [0, 324, 100, 20] }],
+    };
+    const relabelled: RowMeasure = {
+      ...light,
+      keys: [light.keys[0], { ...light.keys[1], label: "Dark" }],
+    };
+    const key = "fx.dc.html light/default";
+    expect(themeDiffers(light, light, key)).toBeNull();
+    expect(themeDiffers(lower, light, key)).toBe(
+      'key 1: text:0 "text:0" at 0,324,100,20 dark, text:0 "text:0" at 0,320,100,20 light'
+    );
+    expect(themeDiffers(relabelled, light, key)).toBe(
+      'key 1: text:0 "Dark" at 0,320,100,20 dark, text:0 "text:0" at 0,320,100,20 light'
+    );
+    expect(themeDiffers({ ...light, copy: "After. Before." }, light, key)).toBe(
+      "the copy differs from the light one's"
+    );
+    expect(themeDiffers(light, null, key)).toBe(
+      "no light reference fx.dc.html light/default"
+    );
+    // D17: post-work/article's dark references are its light ones
+    // recoloured, at both widths, default and default-rm.
+    const real = loadBoards(BOARDS);
+    const article = real.sections.rows.find(
+      (r) => r.id === "post-work/article"
+    )!;
+    for (const width of ["1440", "390"] as const)
+      for (const state of ["default", "default-rm"]) {
+        const src = article.sources[width]!;
+        const rowOf = (board: string, at: string) =>
+          real.spec.boards[board].captures[at].rows["post-work/article"]!;
+        const dark = rowOf(src.dark.board, `dark/${state}`);
+        const lit = rowOf(src.light.board, `light/${state}`);
+        expect(dark.keys.length, `${width} ${state}`).toBe(24);
+        expect(
+          themeDiffers(dark, lit, `${src.light.board} light/${state}`),
+          `${width} ${state}`
+        ).toBeNull();
+      }
+  });
+
+  test("site motion is bound to a key by element", () => {
+    chromiumOnly();
+    // PRV-34 final round, rule 5 (Sol's probe): the frame takes out the
+    // site's text:0, so text:1 is renumbered text:0. An earlier animation
+    // named text:0, on an element no key is now (or one the frame took
+    // out), must not stand for the renumbered text:1's motion.
+    const where = { state: "default", width: "1440", theme: "light" };
+    const renames = new Map<string, string | null>([
+      ["frame:0", "frame F1"],
+      ["text:0", null],
+      ["text:1", "text:0"],
+    ]);
+    const keyEls = { "frame:0": 5, "text:0": 6, "text:1": 7 };
+    const board: Motion[] = [
+      { row: "s", key: "text:0", name: "rise", duration: 300, direction: "in" },
+    ];
+    const early = (at: number): Motion => ({
+      row: "s",
+      key: "text:0",
+      name: "animate:early",
+      duration: 300,
+      direction: "in",
+      in: [at, 1],
+      at,
+    });
+    const lines = (site: Motion[]) => {
+      const bound = boundMotion("s", where, site, renames, [5], keyEls);
+      return [
+        ...bound.failures,
+        ...compareMotion("s", where, board, bound.motion),
+      ].map(describeFailure);
+    };
+    expect(lines([early(99)])).toEqual([
+      "s [default, 1440, light] motion text:0 animate:early unbound: expected a key the frame rows leave, by element, got in on an element no key is now",
+      "s [default, 1440, light] motion text:0 rise: expected in 300ms, got does not run",
+    ]);
+    // An element the frame took out, though its animation played outside it.
+    expect(lines([{ ...early(6), in: [3, 1] }])).toEqual([
+      "s [default, 1440, light] motion text:0 animate:early unbound: expected a key the frame rows leave, by element, got in on text:0, taken out with a frame",
+      "s [default, 1440, light] motion text:0 rise: expected in 300ms, got does not run",
+    ]);
+    // The renumbered key's own animation is bound to it and compared.
+    expect(lines([{ ...early(7), key: "text:1", in: [7, 1] }])).toEqual([]);
+  });
+
+  test("a frame row holds only where the markup is the board", () => {
+    chromiumOnly();
+    // PRV-34 fix #5: in the markup a note is inside the figure, but the
+    // board's state moved it below, keeping its key, label and copy order.
+    // The site keeps it inside, so leaving it out on both sides would pass;
+    // the row is refused instead.
+    const ref = synthRow(
+      [0, 0, 100, 400],
+      [
+        synthKey("frame:0", [0, 100, 100, 200], true),
+        synthKey("text:0", [0, 310, 100, 20]),
+      ]
+    );
+    const markup = synthRow(ref.box, [
+      synthKey("frame:0", [0, 100, 100, 200], true),
+      synthKey("text:0", [0, 250, 100, 20]),
+    ]);
+    const still = synthStill(markup, { F1: ["frame:0", [0, 100, 100, 200]] });
+    expect(still.frames!.F1.inner).toEqual(["text:0"]);
+    const site = synthStill(
+      synthRow(ref.box, [
+        synthKey("frame:0", [0, 100, 100, 200], true),
+        synthKey("text:0", [0, 250, 100, 20]),
+      ]),
+      { F1: ["frame:0", [0, 100, 100, 200]] }
+    );
+    const row = { ...FRAME_ROW, section: ["s"] };
+    expect(framedLines(row, ref, still, site)).toEqual([
+      "s [default, 1440, light] frame F1 board: expected the keys inside figure inside it in spec.json, got text:0 is outside it",
+    ]);
+    // A state the board runs steps for is refused by name.
+    const where = { state: "open", width: "1440", theme: "light" };
+    const inside = synthStill(ref, { F1: ["frame:0", [0, 100, 100, 200]] });
+    expect(
+      resolveFrames("s", where, [row], ref, inside, inside, null).failures
+    ).toEqual([]);
+    expect(
+      resolveFrames(
+        "s",
+        where,
+        [row],
+        ref,
+        inside,
+        inside,
+        'the board runs "Open" for open'
+      ).failures.map(describeFailure)
+    ).toEqual([
+      's [open, 1440, light] frame F1 board: expected a state the committed markup shows, got the board runs "Open" for open',
+    ]);
+  });
+
+  test("a frame row is refused beside a key deviation", () => {
+    chromiumOnly();
+    // PRV-34 fix #7, Sol's probe: a signed row drops the board's text:1
+    // ("Same", y 300). The site keeps that one and loses the next "Same"
+    // (y 360), unsigned. Renumbered past the frame, the signed row would
+    // drop the wrong one and hide the loss; the frame row is refused, and
+    // the section is compared as signed.
+    const same = (key: string, y: number): KeyMeasure => ({
+      ...synthKey(key, [0, y, 100, 20]),
+      label: "Same",
+    });
+    const other = (key: string): KeyMeasure => ({
+      ...synthKey(key, [0, 420, 100, 20]),
+      label: "Other",
+    });
+    const inside = { ...synthKey("text:0", [0, 60, 100, 20]), label: "X" };
+    const frame = synthKey("frame:0", [0, 50, 100, 200], true);
+    const board = synthRow(
+      [0, 0, 100, 500],
+      [frame, inside, same("text:1", 300), same("text:2", 360), other("text:3")]
+    );
+    const at: Record<string, [string, Box4]> = {
+      F1: ["frame:0", [0, 50, 100, 200]],
+    };
+    const still = synthStill(board, at);
+    const site = synthStill(
+      synthRow(
+        [0, 0, 100, 500],
+        [frame, inside, same("text:1", 300), other("text:2")]
+      ),
+      at
+    );
+    const where = { state: "default", width: "1440", theme: "light" };
+    const row = { ...FRAME_ROW, section: ["s"] };
+    const signed: Deviation = {
+      ...FRAME_ROW,
+      id: "D9",
+      section: ["s"],
+      property: "key text:1",
+      board: "Same",
+      built: "absent",
+    };
+    const active = [row, signed];
+    expect(keyRowsFor(active, "s", where)).toEqual([signed]);
+    // A gap after a section names no key; a key row elsewhere is not here.
+    expect(
+      keyRowsFor(
+        [
+          { ...signed, property: "gap after s/top" },
+          { ...signed, section: ["t"] },
+          { ...signed, property: "gap text:0 to text:1" },
+          { ...signed, property: "motion text:0 fade-in" },
+        ],
+        "s",
+        where
+      ).map((d) => d.property)
+    ).toEqual(["gap text:0 to text:1", "motion text:0 fade-in"]);
+    const resolved = resolveFrames(
+      "s",
+      where,
+      [row],
+      board,
+      still,
+      site,
+      null,
+      keyRowsFor(active, "s", where)
+    );
+    expect(resolved.frames).toEqual([]);
+    const lines = [
+      ...resolved.failures,
+      ...compareRow(
+        "s",
+        where,
+        applyToReference(board, "s", where, active),
+        site
+      ),
+    ].map(describeFailure);
+    expect(lines).toEqual([
+      "s [default, 1440, light] frame F1: expected no deviation naming a key by its number here, got D9 (key text:1)",
+      "s [default, 1440, light] key text:1 y: expected 360, got 300",
+      "s [default, 1440, light] gap text:0 to text:1: expected 280, got 220",
+      "s [default, 1440, light] gap text:1 to text:2: expected 40, got 100",
+    ]);
+  });
+
+  test("a frame row is checked where its section is missing", () => {
+    chromiumOnly();
+    // PRV-34 fix #8: a side without the section has no element for the row.
+    const m = synthStill(
+      synthRow([0, 0, 100, 400], [synthKey("frame:0", [0, 100, 100, 200])]),
+      { F1: ["frame:0", [0, 100, 100, 200]] }
+    );
+    const where = { state: "default", width: "1440", theme: "light" };
+    const row = { ...FRAME_ROW, section: ["s"] };
+    const lines = (ref: RowMeasure | null, site: RowMeasure | null) =>
+      resolveFrames("s", where, [row], ref, m, site).failures.map(
+        describeFailure
+      );
+    expect(lines(m, m)).toEqual([]);
+    expect(lines(m, null)).toEqual([
+      "s [default, 1440, light] frame F1 built: expected one element matching figure, got no element",
+    ]);
+    expect(lines(null, m)).toEqual([
+      "s [default, 1440, light] frame F1 board: expected one element matching figure, got no element",
+    ]);
+  });
+
+  test("D17 is the owner's signed frame row", async ({ browser }) => {
+    chromiumOnly();
+    test.setTimeout(10 * 60_000);
+    const boards = loadBoards(BOARDS);
+    const d17 = boards.deviations.find((d) => d.id === "D17");
+    expect(d17, "D17 in the committed register").toBeDefined();
+    // Every cell as AC4 writes it, in the register's text and as parsed.
+    expect(d17Problems(d17!)).toEqual([]);
+    expect(isAccepted(d17!)).toBe(true);
+    const text = readFileSync(path.join(BOARDS, "deviations.md"), "utf8");
+    expect(text.split("\n").filter((l) => /^\|\s*D17\s*\|/.test(l))).toEqual([
+      D17_LINE,
+    ]);
+    // Planted: a change to any one cell is caught.
+    for (const [field, value] of [
+      ["section", ["post-work/toc"]],
+      ["state", ["default"]],
+      ["width", ["1440"]],
+      ["theme", ["light"]],
+      ["property", "copy"],
+      ["board", "figure, figcaption"],
+      ["built", "figure"],
+      ["from", "the post's diagram"],
+      ["accepted", "owner, 2026-12-02"],
+      ["expires", "PRV-14"],
+    ] as const)
+      expect(d17Problems({ ...d17!, [field]: value }), field).toEqual([field]);
+    // The register's header list describes the kind.
+    const prose = text
+      .split("\n")
+      .filter((l) => !l.trim().startsWith("|"))
+      .join("\n");
+    expect(prose).toMatch(/^- `frame` rows compare one element as a frame\./m);
+    // Each work-post board holds one figure, the diagram's frame.
+    const row = boards.sections.rows.find((r) => r.id === "post-work/article")!;
+    for (const width of WIDTHS)
+      for (const theme of THEMES) {
+        const board = row.sources[width]![theme].board;
+        const html = readFileSync(path.join(BOARDS, board), "utf8");
+        expect(html.match(/<figure[\s>]/g), board).toHaveLength(1);
+        // Its selector picks that figure in the article, the reference's
+        // frame:1, from the markup the reference measured.
+        const ref =
+          boards.spec.boards[board].captures[`${theme}/default`].rows[row.id]!;
+        const still = await stillRow(browser, boards, board, width, row, [
+          { id: "D17", selector: d17!.board },
+          { id: "two", selector: "figure, figcaption" },
+          { id: "built", selector: d17!.built },
+        ]);
+        expect(still, `${board} ${width} ${theme}`).not.toBeNull();
+        expect(stillDiffers(ref, still!)).toBeNull();
+        expect(still!.frames!.D17).toMatchObject({ count: 1, key: "frame:1" });
+        expect(ref.keys.find((k) => k.key === "frame:1")!.label).toMatch(
+          /^Bill due \(with due date\)/
+        );
+        // Planted: a selector that picks two elements, or none, is counted
+        // as such (the board marks nothing aria-busy, so the built selector
+        // also picks its one figure).
+        expect(still!.frames!.two.count).toBe(2);
+        expect(still!.frames!.built.count).toBe(1);
+        const none = await stillRow(browser, boards, board, width, row, [
+          { id: "D17", selector: "figure[aria-busy]" },
+        ]);
+        expect(none!.frames!.D17.count).toBe(0);
+      }
+  });
+
+  test("PRV-34 changes only scoped paths", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv34(range), PRV34_ONLY);
+    const fork = forkOf(range!);
+    const changed = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${range!.base}...${range!.head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    expect(changed).toContain(PRV34_TICKET);
+    const show = (sha: string, p: string) => git(["show", `${sha}:${p}`]);
+    const was = show(fork, REGISTER);
+    const now = show(range!.head, REGISTER);
+    expect(prv34Problems(changed, was, now)).toEqual([]);
+    // The references, the manifest and the sections as at the base.
+    const object = (sha: string, p: string) =>
+      git(["rev-parse", `${sha}:${p}`]).trim();
+    for (const p of [
+      "docs/boards/spec.json",
+      "docs/boards/ref",
+      "docs/boards/manifest.json",
+      "docs/boards/sections.json",
+    ])
+      expect(object(range!.head, p), p).toBe(object(fork, p));
+    // The tolerances as at the base.
+    const compareTs = "scripts/boards/compare.ts";
+    expect(tolerances(show(range!.head, compareTs))).toBe(
+      tolerances(show(fork, compareTs))
+    );
+    // Planted: a path outside the scope, a changed row besides D17, an edit
+    // to the prose besides the kind, and a changed tolerance are reported.
+    expect(
+      prv34Problems([...changed, "components/blog/Mermaid.tsx"], was, now)
+    ).toEqual(["components/blog/Mermaid.tsx: outside PRV-34's scope"]);
+    expect(
+      prv34Problems([...changed, "docs/boards/spec.json"], was, now)
+    ).toEqual(["docs/boards/spec.json: outside PRV-34's scope"]);
+    const d1 = now.split("\n").find((l) => /^\|\s*D1\s*\|/.test(l))!;
+    expect(
+      prv34Problems(
+        changed,
+        was,
+        now.replace(d1, d1.replace("| - |", "| PRV-6 |"))
+      )
+    ).toEqual([`${REGISTER}: changes beyond the frame kind and D17`]);
+    expect(
+      prv34Problems(
+        changed,
+        was,
+        now.replace(
+          "PRV-22 seeds the rows below.",
+          "PRV-22 seeded the rows below."
+        )
+      )
+    ).toEqual([`${REGISTER}: changes beyond the frame kind and D17`]);
+    const head = show(range!.head, compareTs);
+    expect(tolerances(head.replace("key: 2,", "key: 3,"))).not.toBe(
+      tolerances(head)
+    );
+  });
+
   test("PRV-30 changes only scoped paths", () => {
     chromiumOnly();
     const range = prRange();
@@ -5984,6 +7560,7 @@ const NO_VIEW_TRANSITION =
   'Object.defineProperty(document, "startViewTransition", { value: undefined });';
 
 type Want = Partial<Omit<Failure, "property">> & { property: string | RegExp };
+type Box4 = [number, number, number, number];
 type CheckOptionsBoards = Parameters<typeof checkSite>[0]["boards"];
 
 /** PRV-31's ticket. */
@@ -6756,6 +8333,180 @@ function blobAt(sha: string, rel: string): Buffer {
   expect(out.status, rel).toBe(0);
   return out.stdout;
 }
+
+const PRV34_TICKET = "docs/tickets/PRV-34.md";
+const PRV34_ONLY = "PRV-34's checks run on the PR that adds its ticket";
+const REGISTER = "docs/boards/deviations.md";
+
+/** Whether the run is PRV-34's PR: its head adds the ticket. */
+const onPrv34 = (range: PrRange | null) =>
+  !!range &&
+  !existsAt(range.base, PRV34_TICKET) &&
+  existsAt(range.head, PRV34_TICKET);
+
+/**
+ * PRV-34's scope: scripts/boards/ and the fidelity spec it feeds, the
+ * register, the harness and the ticket.
+ */
+const inPrv34Scope = (f: string) =>
+  f.startsWith("scripts/boards/") ||
+  [
+    "e2e/fidelity.spec.ts",
+    REGISTER,
+    "e2e/fidelity-harness.spec.ts",
+    PRV34_TICKET,
+  ].includes(f);
+
+/**
+ * What PRV-34's PR changes beyond its scope: each path outside it, and a
+ * register that is not the base's text with the frame kind's description
+ * added right before the catch-all property line and D17 added as the last
+ * row.
+ */
+function prv34Problems(changed: string[], was: string, now: string): string[] {
+  const out = changed
+    .filter((f) => !inPrv34Scope(f))
+    .map((f) => `${f}: outside PRV-34's scope`);
+  const lines = now.split("\n");
+  const start = lines.findIndex((l) => l.startsWith("- `frame` rows"));
+  const end = lines.findIndex((l, i) => i > start && !l.startsWith("  "));
+  const row = lines.findIndex((l) => /^\|\s*D17\s*\|/.test(l));
+  const last = lines.map((l) => l.startsWith("|")).lastIndexOf(true);
+  if (
+    start < 0 ||
+    !lines[end]?.startsWith("- Any other property") ||
+    row !== last ||
+    lines[row] !== D17_LINE ||
+    lines.filter((_, i) => (i < start || i >= end) && i !== row).join("\n") !==
+      was
+  )
+    out.push(`${REGISTER}: changes beyond the frame kind and D17`);
+  return out;
+}
+
+/** The TOLERANCE block of a compare.ts. */
+const tolerances = (source: string) =>
+  /export const TOLERANCE = \{[^}]*\} as const;/.exec(source)?.[0] ?? "none";
+
+/** A synthetic key for the pure frame-row tests. */
+const synthKey = (key: string, box: Box4, ratio = false): KeyMeasure => ({
+  key,
+  label: key,
+  box,
+  color: "rgba(0, 0, 0, 1)",
+  background: "rgba(0, 0, 0, 0)",
+  border: "none",
+  radius: "0px",
+  ...(ratio ? { ratio: Math.round((box[2] / box[3]) * 10000) / 10000 } : {}),
+});
+/** A synthetic row measure. */
+const synthRow = (
+  box: Box4,
+  keys: KeyMeasure[],
+  copy = "Copy"
+): RowMeasure => ({
+  box,
+  copy,
+  keys,
+  order: 0,
+  shows: { photos: [], slides: [], scroll: [], pressed: [] },
+});
+/**
+ * A row measure with its frame rows resolved: for each id, the key it is and
+ * its box; the keys inside a frame are those whose box lies within it.
+ */
+const synthStill = (
+  m: RowMeasure,
+  frames: Record<string, [string | null, Box4]>,
+  frameCopy = m.copy
+): RowMeasure => ({
+  ...m,
+  frames: Object.fromEntries(
+    Object.entries(frames).map(([id, [key, box]]) => [
+      id,
+      {
+        count: 1,
+        box,
+        key,
+        inner: m.keys
+          .filter(
+            (k) =>
+              k.key !== key &&
+              k.box[0] >= box[0] &&
+              k.box[1] >= box[1] &&
+              k.box[0] + k.box[2] <= box[0] + box[2] &&
+              k.box[1] + k.box[3] <= box[1] + box[3]
+          )
+          .map((k) => k.key),
+      },
+    ])
+  ),
+  frameCopy,
+});
+/** One section compared as the check compares a row with frame rows. */
+function framedLines(
+  rows: Deviation | Deviation[],
+  ref: RowMeasure,
+  still: RowMeasure,
+  site: RowMeasure,
+  where: Where = { state: "default", width: "1440", theme: "light" }
+): string[] {
+  const list = Array.isArray(rows) ? rows : [rows];
+  const section = list[0].section[0];
+  const { frames, failures } = resolveFrames(
+    section,
+    where,
+    list,
+    ref,
+    still,
+    site
+  );
+  if (!frames.length) return failures.map(describeFailure);
+  const framed = framedRows(frames, ref, still, site);
+  return [
+    ...failures,
+    ...compareRow(section, where, framed.board, framed.site),
+    ...compareFrames(section, where, frames),
+  ].map(describeFailure);
+}
+
+/** A frame row for the page-level tests: the figure on each side. */
+const FRAME_ROW: Deviation = {
+  id: "F1",
+  section: ["fx/gallery"],
+  state: ["default"],
+  width: ["1440"],
+  theme: ["light"],
+  property: "frame",
+  board: "figure",
+  built: "figure",
+  from: "harness",
+  accepted: "owner, 2026-12-01",
+  expires: null,
+};
+
+/** D17 as AC4 writes it, with the owner's default-rm of 2026-12-02. */
+const D17: Deviation = {
+  id: "D17",
+  section: ["post-work/article"],
+  state: ["default", "default-rm"],
+  width: ["1440", "390"],
+  theme: ["light", "dark"],
+  property: "frame",
+  board: "figure",
+  built: "figure:not([aria-busy])",
+  from: "the post's diagram is Mermaid generated from its own MDX; the board draws a static flowchart (owner, 2026-12-01) (default-rm added by the owner, 2026-12-02)",
+  accepted: "owner, 2026-12-01",
+  expires: null,
+};
+const D17_LINE =
+  "| D17 | post-work/article | default, default-rm | 1440, 390 | light, dark | `frame` | `figure` | `figure:not([aria-busy])` | the post's diagram is Mermaid generated from its own MDX; the board draws a static flowchart (owner, 2026-12-01) (default-rm added by the owner, 2026-12-02) | owner, 2026-12-01 | - |";
+
+/** The fields in which a register row differs from D17 as AC4 writes it. */
+const d17Problems = (d: Deviation) =>
+  (Object.keys(D17) as (keyof Deviation)[]).filter(
+    (k) => !isDeepStrictEqual(d[k], D17[k])
+  );
 
 const PRV30_TICKET = "docs/tickets/PRV-30.md";
 const PRV30_ONLY = "PRV-30's checks run on the PR that adds its ticket";

@@ -19,6 +19,23 @@
   /** Every animation already noted, so a sweep never notes one twice. */
   const seen = new WeakSet();
   let recording = true;
+  /**
+   * A number for each element, the same for the page's life, so a frame
+   * row's element can be told apart from another's, and a motion's frame
+   * from the one finally measured (PRV-34).
+   */
+  const ids = new WeakMap();
+  let nextId = 0;
+  const idOf = (el) => {
+    if (!ids.has(el)) ids.set(el, ++nextId);
+    return ids.get(el);
+  };
+  /** The ids of an element's ancestors, nearest first. */
+  const pathOf = (el) => {
+    const out = [];
+    for (let p = el.parentElement; p; p = p.parentElement) out.push(idOf(p));
+    return out;
+  };
 
   const round = (n, d = 2) => {
     const f = 10 ** d;
@@ -533,10 +550,13 @@
   };
 
   /** A row's visible text, whitespace normalised, child rows left out. */
-  const copyOf = (els, excluded) => {
+  const copyOf = (els, excluded, held = []) => {
     let text = "";
     let lastBlock = null;
     for (const root of els) {
+      // A root that is a held frame, or inside one, reads as nothing: the
+      // walker never offers its root to acceptNode (PRV-34 fix #10).
+      if (held.some((x) => x === root || x.contains(root))) continue;
       const walker = document.createTreeWalker(
         root,
         NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
@@ -550,6 +570,7 @@
                 tag === "STYLE" ||
                 tag === "TEMPLATE" ||
                 excluded.some((x) => x === node) ||
+                held.some((x) => x === node) ||
                 !visible(node)
               )
                 return NodeFilter.FILTER_REJECT;
@@ -576,6 +597,78 @@
       lastBlock = null;
     }
     return text.replace(/\s+/g, " ").trim();
+  };
+
+  /**
+   * The elements a frame row's selector matches in a row: the row's own
+   * elements and their descendants, child rows left out. Every match counts,
+   * shown or not, so a selector that picks two is caught.
+   */
+  const frameMatches = (els, excluded, selector) => {
+    const found = [];
+    for (const root of els) {
+      const list = root.matches(selector) ? [root] : [];
+      list.push(...root.querySelectorAll(selector));
+      for (const el of list) {
+        if (found.includes(el)) continue;
+        if (excluded.some((x) => x === el || x.contains(el))) continue;
+        found.push(el);
+      }
+    }
+    return found;
+  };
+
+  /**
+   * A row's frame rows (PRV-34): for each, how many elements its selector
+   * matches and, when it is exactly one, whether it is shown (a hidden one
+   * is flagged and goes no further), that element's id and its ancestors'
+   * (idOf, pathOf), its box (relative to the row, as keys are), the key it
+   * is (null when it is none), the keys inside it and the keys it is
+   * inside (its ancestors). `frameCopy` is the
+   * row's copy without every frame that matched once, and `keyEls` each
+   * key's element id, which motion is bound to.
+   */
+  const framesOf = (row, els, excluded, keys, origin) => {
+    const frames = {};
+    const held = [];
+    for (const f of row.frames) {
+      const found = frameMatches(els, excluded, f.selector);
+      if (found.length !== 1) {
+        frames[f.id] = { count: found.length };
+        continue;
+      }
+      const el = found[0];
+      if (!visible(el)) {
+        frames[f.id] = { count: 1, hidden: true };
+        continue;
+      }
+      const r = el.getBoundingClientRect();
+      const hit = keys.find((k) => k.el === el);
+      frames[f.id] = {
+        count: 1,
+        el: idOf(el),
+        path: pathOf(el),
+        box: [
+          round(r.left + scrollX - origin.x),
+          round(r.top + scrollY - origin.y),
+          round(r.width),
+          round(r.height),
+        ],
+        key: hit ? hit.key : null,
+        inner: keys
+          .filter((k) => k.el !== el && el.contains(k.el))
+          .map((k) => k.key),
+        outer: keys
+          .filter((k) => k.el !== el && k.el.contains(el))
+          .map((k) => k.key),
+      };
+      held.push(el);
+    }
+    return {
+      frames,
+      frameCopy: copyOf(els, excluded, held),
+      keyEls: Object.fromEntries(keys.map((k) => [k.key, idOf(k.el)])),
+    };
   };
 
   /** The listed colour tokens an element defines (or inherits). */
@@ -789,6 +882,7 @@
           best = r;
         }
         let key = "row";
+        let keyEl = null;
         if (best) {
           const keys = keysOf(
             best.els,
@@ -803,9 +897,18 @@
             (h) => !holders.some((o) => o !== h && h.el.contains(o.el))
           );
           key = hit ? hit.key : inner ? inner.key : "row";
+          keyEl = hit ? hit.el : inner ? inner.el : null;
         } else if (rec.pseudo) {
           key = "page";
         }
+        // In a row with frame rows (PRV-34), the ids of the element's
+        // ancestors: the check leaves its motion out only when the frame it
+        // finally measures is one of them. And the id of its key element,
+        // which the check binds the record to by element.
+        const within =
+          best && best.row.frames && best.row.frames.length
+            ? pathOf(target)
+            : null;
         const now = asPlayed(rec);
         return {
           row: best ? best.row.id : spec.owner || null,
@@ -813,6 +916,8 @@
           name: rec.name,
           duration: now.duration,
           direction: now.direction,
+          ...(within ? { in: within } : {}),
+          ...(within && keyEl ? { at: idOf(keyEl) } : {}),
         };
       });
       out.sort((a, b) =>
@@ -1033,15 +1138,19 @@
         const right = Math.max(...rects.map((r) => r.right)) + scrollX;
         const bottom = Math.max(...rects.map((r) => r.bottom)) + scrollY;
         const origin = { x, y };
+        const keys = keysOf(els, excluded, categories, row.named || []);
         out.rows[row.id] = {
           box: [round(x), round(y), round(right - x), round(bottom - y)],
           copy: copyOf(els, excluded),
-          keys: keysOf(els, excluded, categories, row.named || []).map((k) =>
-            keyData(k, origin)
-          ),
+          keys: keys.map((k) => keyData(k, origin)),
           order: 0,
           shows: showsOf(els, excluded),
         };
+        if (row.frames && row.frames.length)
+          Object.assign(
+            out.rows[row.id],
+            framesOf(row, els, excluded, keys, origin)
+          );
         all.push({ id: row.id, x, y });
       }
       // Rendered order: top to bottom, and left to right on one line (tops

@@ -34,6 +34,11 @@ export interface RowQuery {
   selector: string;
   exclude: string[];
   named: [string, string][];
+  /**
+   * The frame rows to resolve in this row (PRV-34): each deviation's id and
+   * its selector on this side. The check alone asks for them.
+   */
+  frames?: { id: string; selector: string }[];
 }
 
 export function rowQueries(
