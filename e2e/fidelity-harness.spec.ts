@@ -2247,6 +2247,41 @@ test.describe("fidelity harness", () => {
             `fx/gallery [gallery-2, ${c.width}, ${c.theme}] frame F1 board: expected a state the committed markup shows, got the board runs "Next photo" for gallery-2`,
           ])
         );
+      // PRV-34 fix #8: a row signed for a state held in flight is checked
+      // there too.
+      const inFlight = await check(
+        browser,
+        null,
+        rowsIn(["fx/header"], ["theme-reveal"]),
+        framed({
+          ...frameRow,
+          section: ["fx/header"],
+          state: ["theme-reveal"],
+          board: "figure.none",
+          built: "figure.none",
+        })
+      );
+      for (const c of COMBOS) {
+        const lines = inFlight.failures
+          .filter(
+            (f) =>
+              f.width === c.width &&
+              f.theme === c.theme &&
+              f.property.startsWith("frame ")
+          )
+          .map(describeFailure);
+        const at = `fx/header [theme-reveal, ${c.width}, ${c.theme}]`;
+        const toggle =
+          c.theme === "light"
+            ? "Switch to the dark theme"
+            : "Switch to the light theme";
+        expect(lines, `in flight at ${c.width} ${c.theme}`).toEqual(
+          expect.arrayContaining([
+            `${at} frame F1 board: expected a state the committed markup shows, got the board runs "${toggle}" for theme-reveal`,
+            `${at} frame F1 built: expected one element matching figure.none, got no element`,
+          ])
+        );
+      }
 
       // PRV-29: a holly-style deck whose transition really changes direction
       // still regenerates to a different spec.json. Each photo slides in on
@@ -6236,6 +6271,28 @@ test.describe("fidelity harness", () => {
       "s [default, 1440, light] key text:1 y: expected 360, got 300",
       "s [default, 1440, light] gap text:0 to text:1: expected 280, got 220",
       "s [default, 1440, light] gap text:1 to text:2: expected 40, got 100",
+    ]);
+  });
+
+  test("a frame row is checked where its section is missing", () => {
+    chromiumOnly();
+    // PRV-34 fix #8: a side without the section has no element for the row.
+    const m = synthStill(
+      synthRow([0, 0, 100, 400], [synthKey("frame:0", [0, 100, 100, 200])]),
+      { F1: ["frame:0", [0, 100, 100, 200]] }
+    );
+    const where = { state: "default", width: "1440", theme: "light" };
+    const row = { ...FRAME_ROW, section: ["s"] };
+    const lines = (ref: RowMeasure | null, site: RowMeasure | null) =>
+      resolveFrames("s", where, [row], ref, m, site).failures.map(
+        describeFailure
+      );
+    expect(lines(m, m)).toEqual([]);
+    expect(lines(m, null)).toEqual([
+      "s [default, 1440, light] frame F1 built: expected one element matching figure, got no element",
+    ]);
+    expect(lines(null, m)).toEqual([
+      "s [default, 1440, light] frame F1 board: expected one element matching figure, got no element",
     ]);
   });
 

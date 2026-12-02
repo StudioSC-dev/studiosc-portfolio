@@ -557,9 +557,9 @@ export function resolveFrames(
   section: string,
   where: Where,
   rows: Deviation[],
-  ref: RowMeasure,
+  ref: RowMeasure | null,
   still: RowMeasure | null,
-  site: RowMeasure,
+  site: RowMeasure | null,
   unproven: string | null = null,
   keyed: Deviation[] = []
 ): { frames: Frame[]; failures: Failure[] } {
@@ -573,12 +573,15 @@ export function resolveFrames(
       expected,
       actual,
     });
-  const differs = still
-    ? stillDiffers(ref, still)
-    : "the board does not draw the section";
+  // A side without the section has no element for any frame row.
+  const differs = !ref
+    ? null
+    : still
+      ? stillDiffers(ref, still)
+      : "the board does not draw the section";
   for (const d of rows) {
-    const b = still?.frames?.[d.id];
-    const s = site.frames?.[d.id];
+    const b = ref ? still?.frames?.[d.id] : undefined;
+    const s = site?.frames?.[d.id];
     const bCount = b?.count ?? 0;
     const sCount = s?.count ?? 0;
     let ok = true;
@@ -637,7 +640,7 @@ export function resolveFrames(
     for (const other of rows) {
       if (other === d) break;
       const ob = still?.frames?.[other.id];
-      const os = site.frames?.[other.id];
+      const os = site!.frames?.[other.id];
       const onBoard = ob && frameOverlap(b!, ob);
       const onSite = os && frameOverlap(s!, os);
       if (onBoard) {
@@ -660,7 +663,7 @@ export function resolveFrames(
       }
     }
     if (!ok) continue;
-    const boardKey = b!.key ? ref.keys.find((k) => k.key === b!.key) : null;
+    const boardKey = b!.key ? ref!.keys.find((k) => k.key === b!.key) : null;
     if (!boardKey) {
       push(
         d,
@@ -673,7 +676,7 @@ export function resolveFrames(
     // What the markup holds inside the frame, the reference measured
     // inside it too.
     const outside = (b!.inner ?? []).find((k) => {
-      const key = ref.keys.find((x) => x.key === k);
+      const key = ref!.keys.find((x) => x.key === k);
       return !key || !encloses(boardKey.box, key.box);
     });
     if (outside) {

@@ -788,12 +788,13 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
         const failures: Failure[] = [];
         // The frame rows in force here (PRV-34), by row: each compares one
         // element on each side as a frame and leaves out what is inside it.
+        // Every named state, in flight too: a row signed for one is
+        // checked there (PRV-34 fix #8).
         const framing = new Map<string, Deviation[]>();
-        if (!def?.inFlight)
-          for (const r of g.rows) {
-            const f = frameRowsFor(active, r.id, where);
-            if (f.length) framing.set(r.id, f);
-          }
+        for (const r of g.rows) {
+          const f = frameRowsFor(active, r.id, where);
+          if (f.length) framing.set(r.id, f);
+        }
         const capture = await siteCapture(
           opts,
           boards,
@@ -893,9 +894,9 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           }
         >();
         for (const [id, rows] of framing) {
-          const b = ref.rows[id];
-          const s = capture.rows[id];
-          if (!b || !s) continue;
+          // A side without the section reports no element for each row.
+          const b = ref.rows[id] ?? null;
+          const s = capture.rows[id] ?? null;
           const row = g.rows.find((r) => r.id === id)!;
           const queries = rows.map((d) => ({ id: d.id, selector: d.board }));
           const at = `${g.board}|${g.width}|${id}|${JSON.stringify(queries)}`;
@@ -928,7 +929,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           );
           failures.push(...resolved.failures);
           const { frames } = resolved;
-          if (!frames.length) continue;
+          if (!frames.length || !b || !s) continue;
           framed.set(id, { frames, ...framedRows(frames, b, still!, s) });
         }
         // One page, one fold per element: a section whose frame overlaps
