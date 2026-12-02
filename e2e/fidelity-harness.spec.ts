@@ -74,6 +74,7 @@ import {
   boardContext,
   captureState,
   contentType,
+  hostBusy,
   load,
   pickShot,
   rowQueries,
@@ -5405,6 +5406,7 @@ test.describe("real-board regeneration across host speeds", () => {
     // AC2: the same two conditions, at the base and at the head.
     const runtime = pinnedRuntime();
     test.skip(!runtime, NO_RUNTIME);
+    skipWhenBusy();
     const manifest = readJson<Manifest>(path.join(BOARDS, "manifest.json"));
     const sections = readJson<Sections>(path.join(BOARDS, "sections.json"));
     const register = {
@@ -5608,6 +5610,7 @@ test.describe("real-board regeneration across host speeds", () => {
     chromiumOnly();
     const runtime = pinnedRuntime();
     test.skip(!runtime, NO_RUNTIME);
+    skipWhenBusy();
     const manifest = readJson<Manifest>(path.join(BOARDS, "manifest.json"));
     const boards = Object.keys(manifest.boards).sort();
     // One board per run, twice each: one regen can take minutes.
@@ -7784,6 +7787,7 @@ test.describe("motion and opener captures", () => {
     // AC2: the same two conditions, at the base and at the head.
     const runtime = pinnedRuntime33();
     test.skip(!runtime, NO_RUNTIME_33);
+    skipWhenBusy();
     const manifest = readJson<Manifest>(path.join(BOARDS, "manifest.json"));
     const sections = readJson<Sections>(path.join(BOARDS, "sections.json"));
     const register = {
@@ -8131,6 +8135,16 @@ function pinnedRuntime33(): Buffer | null {
   return sha256(bytes) === pin ? bytes : null;
 }
 const NO_RUNTIME_33 = "the pinned canvas runtime is not in .cache/boards/";
+
+/**
+ * Skips a real board's capture on a busy host: the capture of a finished
+ * animation that still fills refuses to run there (`hostBusy`), as CI skips
+ * these for want of the pinned runtime.
+ */
+function skipWhenBusy() {
+  const busy = hostBusy();
+  test.skip(busy !== null, busy ?? "");
+}
 
 /**
  * A loaded host, for a new page: the page draws frames all the time, and
