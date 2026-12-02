@@ -97,6 +97,17 @@ export const pairName = (
   theme: string
 ) => `${row.replace(/\//g, ".")}-${state}-${width}-${theme}`;
 
+/** A row and the rows it is in, by `parent`, nearest first. */
+export function holdersOf(rows: Row[], id: string): string[] {
+  const out: string[] = [];
+  let at: string | undefined = id;
+  while (at && !out.includes(at)) {
+    out.push(at);
+    at = rows.find((r) => r.id === at)?.parent;
+  }
+  return out;
+}
+
 interface Group {
   width: Width;
   theme: Theme;
@@ -1068,7 +1079,11 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           // the edges that follow it.
           const folded = foldCapture(
             capture,
-            [...framed].map(([row, f]) => ({ row, frames: f.frames }))
+            [...framed].map(([row, f]) => ({
+              row,
+              frames: f.frames,
+              holders: holdersOf(sections.rows, row),
+            }))
           );
           for (const list of siblingLists(ref, allOnBoard))
             failures.push(...compareLayout(where, list, builtIds, ref, folded));

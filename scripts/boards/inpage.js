@@ -623,7 +623,8 @@
    * matches and, when it is exactly one, whether it is shown (a hidden one
    * is flagged and goes no further), that element's id and its ancestors'
    * (idOf, pathOf), its box (relative to the row, as keys are), the key it
-   * is (null when it is none) and the keys inside it. `frameCopy` is the
+   * is (null when it is none), the keys inside it and the keys it is
+   * inside (its ancestors). `frameCopy` is the
    * row's copy without every frame that matched once.
    */
   const framesOf = (row, els, excluded, keys, origin) => {
@@ -655,6 +656,9 @@
         key: hit ? hit.key : null,
         inner: keys
           .filter((k) => k.el !== el && el.contains(k.el))
+          .map((k) => k.key),
+        outer: keys
+          .filter((k) => k.el !== el && k.el.contains(el))
           .map((k) => k.key),
       };
       held.push(el);

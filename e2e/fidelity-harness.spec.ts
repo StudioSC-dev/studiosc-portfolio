@@ -2808,6 +2808,7 @@ test.describe("fidelity harness", () => {
             box: [0, 628, 736, 464],
             key: "frame:1",
             inner: ["text:1"],
+            outer: ["frame:0"],
           },
         },
         frameCopy: "Before. After.",
@@ -2838,6 +2839,7 @@ test.describe("fidelity harness", () => {
                 box: [0, 628, 736, 915],
                 key: "frame:1",
                 inner: ["text:1", "text:2"],
+                outer: ["frame:0"],
               },
             },
             frameCopy: "Before. After.",
@@ -6092,12 +6094,13 @@ test.describe("fidelity harness", () => {
     ]);
   });
 
-  test("a frame folds only what encloses it or follows it", () => {
+  test("a frame row is refused beside a key across its height", () => {
     chromiumOnly();
-    // PRV-34 fix #3: a sibling beside the frame and past its end keeps its
-    // own height; growing 40px with the frame is reported, in the row and
-    // between sections.
-    const board = synthRow(
+    // PRV-34 final round, rule 2: only the frame's ancestors may span its
+    // height. A key beside it, or around it without holding it, refuses the
+    // frame row on the side it is on, grown or not.
+    const row = { ...FRAME_ROW, section: ["s"] };
+    const beside = synthRow(
       [0, 0, 300, 400],
       [
         synthKey("frame:0", [0, 100, 150, 200], true),
@@ -6105,8 +6108,7 @@ test.describe("fidelity harness", () => {
         synthKey("text:1", [0, 320, 100, 20]),
       ]
     );
-    const still = synthStill(board, { F1: ["frame:0", [0, 100, 150, 200]] });
-    const site = (grow: number) =>
+    const besideSite = (grow: number) =>
       synthStill(
         synthRow(
           [0, 0, 300, 440],
@@ -6118,21 +6120,74 @@ test.describe("fidelity harness", () => {
         ),
         { F1: ["frame:0", [0, 100, 150, 240]] }
       );
-    const row = { ...FRAME_ROW, section: ["s"] };
-    expect(framedLines(row, board, still, site(0))).toEqual([]);
-    expect(framedLines(row, board, still, site(40))).toEqual([
-      "s [default, 1440, light] key text:0 height: expected 200, got 240",
-      "s [default, 1440, light] gap text:0 to text:1: expected -30, got -70",
+    const besideStill = synthStill(beside, {
+      F1: ["frame:0", [0, 100, 150, 200]],
+    });
+    expect(framedLines(row, beside, besideStill, besideSite(40))).toEqual([
+      "s [default, 1440, light] frame F1 board: expected no key across the frame's height but its ancestors, got text:0 spans 150 to 350, the frame 100 to 300",
+      "s [default, 1440, light] frame F1 built: expected no key across the frame's height but its ancestors, got text:0 spans 150 to 390, the frame 100 to 340",
     ]);
+    // Sol's probe: a backdrop key around the figure that does not hold it,
+    // grown 40px with it. Before, the fold took the 40px out of it.
+    const around = synthRow(
+      [0, 0, 100, 400],
+      [
+        synthKey("frame:0", [0, 100, 100, 200], true),
+        synthKey("text:0", [0, 90, 100, 220]),
+        synthKey("text:1", [0, 330, 100, 20]),
+      ]
+    );
+    const aroundSite = synthStill(
+      synthRow(
+        [0, 0, 100, 440],
+        [
+          synthKey("frame:0", [0, 100, 100, 240], true),
+          synthKey("text:0", [0, 90, 100, 300]),
+          synthKey("text:1", [0, 370, 100, 20]),
+        ]
+      ),
+      { F1: ["frame:0", [0, 100, 100, 240]] }
+    );
+    expect(
+      framedLines(
+        row,
+        around,
+        synthStill(around, { F1: ["frame:0", [0, 100, 100, 200]] }),
+        aroundSite
+      )
+    ).toEqual([
+      "s [default, 1440, light] frame F1 board: expected no key across the frame's height but its ancestors, got text:0 spans 90 to 310, the frame 100 to 300",
+      "s [default, 1440, light] frame F1 built: expected no key across the frame's height but its ancestors, got text:0 spans 90 to 390, the frame 100 to 340",
+    ]);
+    // The same backdrop as the frame's ancestor is shortened by the frame's
+    // 40px only, so its own 40px is still reported.
+    const outer = (m: RowMeasure): RowMeasure => ({
+      ...m,
+      frames: { F1: { ...m.frames!.F1, outer: ["text:0"] } },
+    });
+    expect(
+      framedLines(
+        row,
+        around,
+        outer(synthStill(around, { F1: ["frame:0", [0, 100, 100, 200]] })),
+        outer(aroundSite)
+      )
+    ).toEqual([
+      "s [default, 1440, light] key text:0 height: expected 220, got 260",
+      "s [default, 1440, light] gap text:0 to frame F1: expected -210, got -250",
+    ]);
+    // Between sections only the frame's section and the rows holding it are
+    // shorter: a row around the frame that does not hold it keeps its 40px.
     const where = { state: "default", width: "1440", theme: "light" };
-    const page = (grow: number) => {
+    const page = (grow: number, holders?: string[]) => {
       const ref: Capture = {
         tokens: {},
         motion: [],
         rows: {
           a: synthRow([0, 0, 100, 400], []),
           b: { ...synthRow([200, 50, 100, 300], []), order: 1 },
-          c: { ...synthRow([0, 420, 100, 50], []), order: 2 },
+          w: { ...synthRow([300, 50, 100, 380], []), order: 2 },
+          c: { ...synthRow([0, 440, 100, 50], []), order: 3 },
         },
       };
       const cap: Capture = {
@@ -6141,7 +6196,8 @@ test.describe("fidelity harness", () => {
         rows: {
           a: synthRow([0, 0, 100, 440], []),
           b: { ...synthRow([200, 50, 100, 300 + grow], []), order: 1 },
-          c: { ...synthRow([0, 460, 100, 50], []), order: 2 },
+          w: { ...synthRow([300, 50, 100, 420], []), order: 2 },
+          c: { ...synthRow([0, 480, 100, 50], []), order: 3 },
         },
       };
       const frames = [
@@ -6157,15 +6213,18 @@ test.describe("fidelity harness", () => {
       ];
       return compareLayout(
         where,
-        ["a", "b", "c"],
-        new Set(["a", "b", "c"]),
+        ["a", "b", "w", "c"],
+        new Set(["a", "b", "w", "c"]),
         ref,
-        foldCapture(cap, [{ row: "a", frames }])
+        foldCapture(cap, [{ row: "a", frames, holders }])
       ).map(describeFailure);
     };
-    expect(page(0)).toEqual([]);
-    expect(page(40)).toEqual([
-      "c [default, 1440, light] gap after b: expected 70, got 30",
+    expect(page(0, ["a", "w"])).toEqual([]);
+    expect(page(40, ["a", "w"])).toEqual([
+      "w [default, 1440, light] gap after b: expected -300, got -340",
+    ]);
+    expect(page(0)).toEqual([
+      "c [default, 1440, light] gap after w: expected 10, got -30",
     ]);
   });
 

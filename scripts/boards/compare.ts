@@ -709,6 +709,39 @@ export function resolveFrames(
       );
       continue;
     }
+    // Only the frame's ancestors may span its height: a key beside it, or
+    // around it without holding it, would have its own height change taken
+    // for the frame's (PRV-34 final round, rule 2).
+    const besideOn = (
+      side: string,
+      keys: KeyMeasure[],
+      frame: Box,
+      m: FrameMeasure
+    ) => {
+      const end = frame[1] + frame[3];
+      const k = keys.find(
+        (k) =>
+          k.key !== m.key &&
+          !(m.inner ?? []).includes(k.key) &&
+          !(m.outer ?? []).includes(k.key) &&
+          k.box[1] < end - CONTAIN &&
+          k.box[1] + k.box[3] > frame[1] + CONTAIN
+      );
+      if (!k) return false;
+      push(
+        d,
+        side,
+        "no key across the frame's height but its ancestors",
+        `${k.key} spans ${round(k.box[1])} to ${round(k.box[1] + k.box[3])}, the frame ${round(frame[1])} to ${round(end)}`
+      );
+      return true;
+    };
+    const besideBoard = besideOn("board", ref!.keys, boardKey.box, {
+      ...b!,
+      key: boardKey.key,
+    });
+    const besideSite = besideOn("built", site!.keys, s!.box!, s!);
+    if (besideBoard || besideSite) continue;
     frames.push({
       id: d.id,
       boardKey: boardKey.key,
@@ -943,34 +976,43 @@ export function compareFrames(
 
 /**
  * The site capture with the frames' height differences removed from every
- * row's box (foldBox, page coordinates), for the gap lines between
- * sections: a row after a frame moves up, a row that encloses one is
- * shorter, and a gap keeps an endpoint above a frame's end as it is.
+ * row's box (page coordinates), for the gap lines between sections: a row
+ * after a frame moves up, the frame's section and the rows that hold it
+ * (`holders`, by default the section alone) are shorter, and a gap keeps an
+ * endpoint above a frame's end as it is.
  */
 export function foldCapture(
   capture: Capture,
-  framed: { row: string; frames: Frame[] }[]
+  framed: { row: string; frames: Frame[]; holders?: string[] }[]
 ): Capture {
-  const folds: Fold[] = framed.flatMap(({ row, frames }) => {
+  const folds = framed.flatMap(({ row, frames, holders }) => {
     const at = capture.rows[row];
     if (!at) return [];
     return rowFolds(frames).map((f) => ({
-      ...f,
-      frame: [
-        at.box[0] + f.frame[0],
-        at.box[1] + f.frame[1],
-        f.frame[2],
-        f.frame[3],
-      ] as Box,
+      end: at.box[1] + f.frame[1] + f.frame[3],
+      delta: f.delta,
+      holders: holders ?? [row],
     }));
   });
   if (!folds.length) return capture;
+  // Only the frame's own section and the rows that hold it are shorter
+  // (PRV-34 final round, rule 2); a row that starts at or below its end
+  // moves up; any other row is left as it is.
+  const fold = (id: string, box: Box): Box => {
+    const [x, , w] = box;
+    let [, y, , h] = box;
+    for (const f of folds) {
+      if (f.holders.includes(id)) h -= f.delta;
+      else if (box[1] >= f.end - CONTAIN) y -= f.delta;
+    }
+    return [x, round(y), w, round(h)];
+  };
   return {
     ...capture,
     rows: Object.fromEntries(
       Object.entries(capture.rows).map(([id, r]) => [
         id,
-        r ? { ...r, box: foldBox(r.box, folds) } : r,
+        r ? { ...r, box: fold(id, r.box) } : r,
       ])
     ),
   };

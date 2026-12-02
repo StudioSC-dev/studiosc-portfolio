@@ -203,6 +203,8 @@ export interface FrameMeasure {
   box?: [number, number, number, number];
   key?: string | null;
   inner?: string[];
+  /** The keys whose elements hold the frame's element: its ancestors. */
+  outer?: string[];
 }
 
 export interface RowMeasure {
