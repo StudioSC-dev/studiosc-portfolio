@@ -213,12 +213,36 @@ export interface ListRowMeasure {
   el: number;
   /** Its marker in RowMeasure.listCopy. */
   mark: number;
-  /** The post it links to: its first heading's first link, or null. */
+  /** Its first heading's first link's href, as written, or null. */
   href: string | null;
+  /** The post that link names: its path on the page's site, or null. */
+  post: string | null;
+  /** Why the link names no post (a fragment, this page...), or null. */
+  why: string | null;
+  /** How many headings in it (itself included) hold a link. */
+  titles: number;
+  /** Whether a board repeats it: its parent is an sc-for. */
+  repeated: boolean;
+  /** Its own box, relative to the row. */
   box: [number, number, number, number];
   /** The keys inside it, by their names in the row. */
   keys: string[];
+  /** Each of those keys' rendered text box, where it has text. */
+  text: Record<string, [number, number, number, number]>;
   copy: string;
+}
+
+/** A list's count line outside its rows (PRV-35). */
+export interface ListCountMeasure {
+  /** Its marker in RowMeasure.listCopy. */
+  mark: number;
+  /** The key it is, or null. */
+  key: string | null;
+  /** Its visible text, never its label. */
+  text: string;
+  box: [number, number, number, number];
+  /** Its rendered text's box, or null. */
+  textBox: [number, number, number, number] | null;
 }
 
 export interface RowMeasure {
@@ -241,10 +265,11 @@ export interface RowMeasure {
   keyEls?: Record<string, number>;
   /**
    * Check only, never in spec.json: the rows each `rows` deviation's
-   * selector matches (PRV-35), by deviation id, and the row's copy with
-   * each of them read as a marker.
+   * selector matches (PRV-35), by deviation id, the row's count lines, and
+   * the row's copy with each of them read as a marker.
    */
   lists?: Record<string, ListRowMeasure[]>;
+  listCounts?: ListCountMeasure[];
   listCopy?: string;
 }
 

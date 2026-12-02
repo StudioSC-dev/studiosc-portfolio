@@ -648,7 +648,8 @@ export async function stillRow(
   board: string,
   width: Width,
   row: Row,
-  frames: FrameQuery[]
+  frames: FrameQuery[],
+  lists: FrameQuery[] = []
 ): Promise<RowMeasure | null> {
   const ctx = await boardContext(
     browser,
@@ -664,6 +665,7 @@ export async function stillRow(
     const query = {
       ...rowQueries([row], boards.sections.rows, "board")[0],
       frames,
+      lists,
     };
     const measured = (await page.evaluate(
       async (spec) => {
@@ -1078,11 +1080,11 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           const d = rows[0];
           const row = g.rows.find((r) => r.id === id)!;
           const queries = [{ id: d.id, selector: d.board }];
-          const at = `${g.board}|${g.width}|${id}|${JSON.stringify(queries)}`;
+          const at = `${g.board}|${g.width}|${id}|lists|${JSON.stringify(queries)}`;
           if (!stills.has(at))
             stills.set(
               at,
-              stillRow(opts.browser, boards, g.board, g.width, row, queries)
+              stillRow(opts.browser, boards, g.board, g.width, row, [], queries)
             );
           const still = await stills.get(at)!;
           if (!titles.has(g.board))
@@ -1096,7 +1098,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
             d,
             ref.rows[id] ?? null,
             titles.get(g.board)!,
-            still?.frames?.[d.id]?.count ?? 0,
+            still,
             capture.rows[id] ?? null,
             totals.get(
               `${g.board}|${g.width}|${g.theme}|${rm}|${id}|${d.id}`

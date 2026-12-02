@@ -6970,16 +6970,21 @@ test.describe("fidelity harness", () => {
       lines(extras((p) => (p.href === "/blog/y" ? { ...p, ...style } : p)));
     expect(await at({ li: "grid-template-columns:100px 480px 140px" })).toEqual(
       [
-        "s [default, 1440, light] rows R1 extra /blog/y width: expected 780, got 760",
+        "s [default, 1440, light] rows R1 extra /blog/y text 3 right edge: expected 800, got 780",
       ]
     );
     expect(await at({ li: "margin-left:12px" })).toEqual([
       "s [default, 1440, light] rows R1 extra /blog/y x: expected 20, got 32",
+      "s [default, 1440, light] rows R1 extra /blog/y width: expected 800, got 788",
       "s [default, 1440, light] rows R1 extra /blog/y heading 1 x: expected 140, got 152",
+      "s [default, 1440, light] rows R1 extra /blog/y heading 1 right edge: expected 620, got 632",
       "s [default, 1440, light] rows R1 extra /blog/y control 1 x: expected 140, got 152",
       "s [default, 1440, light] rows R1 extra /blog/y text 1 x: expected 20, got 32",
+      "s [default, 1440, light] rows R1 extra /blog/y text 1 right edge: expected 120, got 132",
       "s [default, 1440, light] rows R1 extra /blog/y text 2 x: expected 140, got 152",
+      "s [default, 1440, light] rows R1 extra /blog/y text 2 right edge: expected 620, got 632",
       "s [default, 1440, light] rows R1 extra /blog/y text 3 x: expected 640, got 652",
+      "s [default, 1440, light] rows R1 extra /blog/y text 3 right edge: expected 800, got 812",
     ]);
     expect(await at({ x: "margin-left:12px" })).toEqual([
       "s [default, 1440, light] rows R1 extra /blog/y text 2 x: expected 140, got 152",
@@ -7000,8 +7005,8 @@ test.describe("fidelity harness", () => {
       "s [default, 1440, light] rows R1 extra /blog/y heading 1 color: expected rgba(0, 0, 0, 1), got rgba(200, 0, 0, 1)",
     ]);
     expect(await at({ date: null })).toEqual([
-      "s [default, 1440, light] rows R1 extra /blog/y width: expected 780, got 600",
       "s [default, 1440, light] rows R1 extra /blog/y heading 1 x: expected 140, got 20",
+      "s [default, 1440, light] rows R1 extra /blog/y heading 1 right edge: expected 620, got 120",
       "s [default, 1440, light] rows R1 extra /blog/y control 1 x: expected 140, got 20",
       "s [default, 1440, light] rows R1 extra /blog/y text 1 spacing: expected below the row's top, got below heading 1",
       "s [default, 1440, light] rows R1 extra /blog/y text 2 spacing: expected below heading 1, got below the row's top",
@@ -7030,6 +7035,22 @@ test.describe("fidelity harness", () => {
       "s [default, 1440, light] key text:15 y: expected 585, got 601",
       "s [default, 1440, light] gap text:5 to text:7: expected 49, got 65",
     ]);
+    // sol#3, planted: the row itself 100px narrower, its children where
+    // they were. Its own box is compared, not its children's.
+    expect(await at({ li: "width:700px" })).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y width: expected 800, got 700",
+    ]);
+    // sol#5, planted: a visible role no board row has, inside the row's
+    // bounds and moving nothing, is reported before the row is taken out.
+    expect(
+      await at({
+        li: "position:relative",
+        extra:
+          '<img alt="" style="position:absolute;left:0;top:60px;width:16px;height:16px" src="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2716%27 height=%2716%27/%3E">',
+      })
+    ).toEqual([
+      's [default, 1440, light] rows R1 extra /blog/y image 1: expected only roles a board row here has, got a image 1 ""',
+    ]);
     // A right-aligned role (the project link) is held at the right edge the
     // board's rows keep, whatever its length; planted, 12px off it fails.
     const named = (n: string, project: string, more: Partial<ListPost> = {}) =>
@@ -7042,7 +7063,7 @@ test.describe("fidelity harness", () => {
       ],
       count: "3 posts",
     };
-    const withExtra = (more: Partial<ListPost> = {}) =>
+    const withExtra = (more: Partial<ListPost> = {}, css = "") =>
       listLines(browser, projects, {
         posts: [
           ...projects.posts.slice(0, 2),
@@ -7050,12 +7071,19 @@ test.describe("fidelity harness", () => {
           projects.posts[2],
         ],
         count: "4 posts",
+        css,
       });
     expect(await withExtra()).toEqual([]);
     expect(await withExtra({ p: "padding-right:12px" })).toEqual([
-      expect.stringMatching(
-        /^s \[default, 1440, light\] rows R1 extra \/blog\/y control 2 right edge: expected 80\d(\.\d+)?, got 78\d(\.\d+)?$/
-      ),
+      "s [default, 1440, light] rows R1 extra /blog/y control 2 right edge: expected 800, got 788",
+      "s [default, 1440, light] rows R1 extra /blog/y control 2 text right edge: expected 800, got 788",
+    ]);
+    // sol#4, planted: 12px of right padding on the link itself keeps its
+    // box's right edge and moves its text; the text's edge is compared.
+    expect(
+      await withExtra({}, "li:nth-child(3) .p a{padding-right:12px}")
+    ).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y control 2 text right edge: expected 800, got 788",
     ]);
     // The count line (amendment, decision 2): the rows shown and, filtered,
     // the list's total.
@@ -7093,6 +7121,36 @@ test.describe("fidelity harness", () => {
     ).toEqual([
       "s [default, 1440, light] rows R1 count right edge: expected 820.01, got 812.01",
     ]);
+    // sol#2, planted: the count line is read by its visible text, never its
+    // label: "3 posts" shown, "4 posts" in its label, fails.
+    const three = { posts: B.slice(0, 3), count: "3 posts" };
+    const withY = [B[0], listPost("y"), B[1], B[2]];
+    expect(
+      await listLines(browser, three, {
+        posts: withY,
+        count: "3 posts",
+        countLabel: "4 posts",
+      })
+    ).toEqual([
+      "s [default, 1440, light] rows R1 count: expected 4 posts, got 3 posts",
+    ]);
+    // A post titled like a count is a post, not the count line: on the
+    // board and on the site, it neither passes nor fails as one.
+    const titled = (n: string) => listPost(n, { title: "4 posts" });
+    const counted = {
+      posts: [B[0], titled("b"), B[2]],
+      count: "3 posts",
+    };
+    const site = (count: string) =>
+      listLines(browser, counted, {
+        posts: [B[0], listPost("y"), titled("b"), B[2]],
+        count,
+      });
+    expect(await site("4 posts")).toEqual([]);
+    expect(await site("5 posts")).toEqual([
+      "s [default, 1440, light] rows R1 count: expected 4 posts, got 5 posts",
+      's [default, 1440, light] copy: expected "Writing 3 posts a Sep Post A and more About a. Project b Sep 4 posts About b. Project c Sep Post C About c. Project", got "Writing 5 posts a Sep Post A and more About a. Project b Sep 4 posts About b. Project c Sep Post C About c. Project"',
+    ]);
   });
 
   test("a rows row suppresses only where it is signed", async ({ browser }) => {
@@ -7122,11 +7180,18 @@ test.describe("fidelity harness", () => {
         await lines({ ...LIST_ROW, [field]: value }),
         `${field} ${JSON.stringify(value)}`
       ).toEqual(unsigned);
+    // sol#6, planted: a board selector that matches something other than
+    // the board's post-row template does not activate the row.
+    for (const board of ["h1", "ol"])
+      expect(await lines({ ...LIST_ROW, board }), board).toEqual([
+        `s [default, 1440, light] rows R1 board: expected post rows matching ${board}, each one the board repeats, got match 1 is not repeated`,
+        ...unsigned,
+      ]);
     // A selector that matches no row on either side fails closed.
     expect(
       (await lines({ ...LIST_ROW, board: "ol > li.none" })).slice(0, 2)
     ).toEqual([
-      "s [default, 1440, light] rows R1 board: expected a row matching ol > li.none in the committed board, got none",
+      "s [default, 1440, light] rows R1 board: expected post rows matching ol > li.none in the committed board, got none",
       "s [default, 1440, light] box height: expected 487, got 600",
     ]);
     expect(
@@ -7170,7 +7235,8 @@ test.describe("fidelity harness", () => {
     // A board row missing.
     expect(await lines([B[0], y, B[2], B[3]])).toEqual([
       "s [default, 1440, light] rows R1: expected /blog/b, as on the board, got no built row",
-      's [default, 1440, light] copy: expected "Writing 4 posts a Sep Post A About a. Project b Sep Post B About b. Project c Sep Post C About c. Project d Sep Post D About d. Project", got "Writing 4 posts a Sep Post A About a. Project y Sep Post Y About y. Project c Sep Post C About c. Project d Sep Post D About d. Project"',
+      's [default, 1440, light] copy: expected "Writing 4 posts a Sep Post A and more About a. Project b Sep Post B and more and more About b. Project c Sep Post C About c. Project d Sep Post D and more About d. Project", got "Writing 4 posts a Sep Post A and more About a. Project y Sep Post Y and more About y. Project c Sep Post C About c. Project d Sep Post D and more About d. Project"',
+      "s [default, 1440, light] key control:1 width: expected 273.13, got 169.11",
     ]);
     // Two rows swapped.
     expect((await lines([B[0], y, B[2], B[1], B[3]])).slice(0, 2)).toEqual([
@@ -7181,8 +7247,8 @@ test.describe("fidelity harness", () => {
     expect(
       await lines([B[0], y, { ...B[1], title: "Post B, renamed" }, B[2], B[3]])
     ).toEqual([
-      's [default, 1440, light] copy: expected "Writing 4 posts a Sep Post A About a. Project b Sep Post B About b. Project c Sep Post C About c. Project d Sep Post D About d. Project", got "Writing 4 posts a Sep Post A About a. Project b Sep Post B, renamed About b. Project c Sep Post C About c. Project d Sep Post D About d. Project"',
-      "s [default, 1440, light] key control:1 width: expected 66, got 168.22",
+      's [default, 1440, light] copy: expected "Writing 4 posts a Sep Post A and more About a. Project b Sep Post B and more and more About b. Project c Sep Post C About c. Project d Sep Post D and more About d. Project", got "Writing 4 posts a Sep Post A and more About a. Project b Sep Post B, renamed About b. Project c Sep Post C About c. Project d Sep Post D and more About d. Project"',
+      "s [default, 1440, light] key control:1 width: expected 273.13, got 168.22",
     ]);
     // A box change outside the rows.
     expect(
@@ -7211,7 +7277,7 @@ test.describe("fidelity harness", () => {
     expect(
       (await lines([B[0], { ...y, href: null }, B[1], B[2], B[3]])).slice(0, 2)
     ).toEqual([
-      "s [default, 1440, light] rows R1 built: expected a title link on every row, got row 2 links nothing",
+      "s [default, 1440, light] rows R1 built: expected one title link on every row, got row 2 links nothing",
       "s [default, 1440, light] box height: expected 600, got 713",
     ]);
     expect(
@@ -7220,8 +7286,30 @@ test.describe("fidelity harness", () => {
         2
       )
     ).toEqual([
-      "s [default, 1440, light] rows R1 board: expected a title the board's data links to one post, got \"Post A\" is not in the board's data",
+      "s [default, 1440, light] rows R1 board: expected a title the board's data links to one post, got \"Post A and more\" is not in the board's data",
       "s [default, 1440, light] box height: expected 600, got 713",
+    ]);
+    // sol#1, planted: a title link that names no post is not a new post,
+    // and the section is compared as it is.
+    const unsigned = (posts: ListPost[]) =>
+      listLines(
+        browser,
+        board,
+        { posts, count: `${posts.length} posts` },
+        { rows: [] }
+      );
+    const hashed = [B[0], { ...y, href: "#" }, B[1], B[2], B[3]];
+    expect(await lines(hashed)).toEqual([
+      's [default, 1440, light] rows R1 built: expected a title link to a post on every row, got row 2 links "#", a fragment',
+      ...(await unsigned(hashed)),
+    ]);
+    // A drawn post shown where the board does not draw it: in the board's
+    // data (under another filter), so not a new post.
+    const e = listPost("e");
+    const shownElsewhere = [B[0], e, B[1], B[2], B[3]];
+    expect(await lines(shownElsewhere, { titles: [...B, e] })).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/e: expected a post the board's data does not hold, got a post the board draws in another state",
+      ...(await unsigned(shownElsewhere)),
     ]);
     // A motion change on a matched row: the board's fade is 300ms, the
     // site's 600ms; the extra row's own fade is left out.
@@ -9105,15 +9193,25 @@ interface ListPost {
   /** The project, as a link (plain "Project" text when unset), and its style. */
   project?: string;
   p?: string;
+  /** Markup added at the end of the row. */
+  extra?: string;
 }
+/** Titles of varied length, as a board's are: "Post A and more"... */
 const listPost = (n: string, more: Partial<ListPost> = {}): ListPost => ({
   href: `/blog/${n}`,
-  title: `Post ${n.toUpperCase()}`,
+  title: `Post ${n.toUpperCase()}${" and more".repeat(n.charCodeAt(0) % 3)}`,
   date: `${n} Sep`,
   desc: `About ${n}.`,
   ...more,
 });
-const LIST_KEYS = { heading: "h1, h2", control: "a[href]", text: "p" };
+const LIST_KEYS = {
+  heading: "h1, h2",
+  control: "a[href]",
+  text: "p",
+  image: "img",
+};
+/** The synthetic pages' site, served by the browser, never a server. */
+const LIST_ORIGIN = "http://list.invalid";
 const LIST_WHERE: Where = { state: "default", width: "1440", theme: "light" };
 /** A signed rows row for the synthetic list: its rows on both sides. */
 const LIST_ROW: Deviation = {
@@ -9123,7 +9221,7 @@ const LIST_ROW: Deviation = {
   width: ["1440"],
   theme: ["light"],
   property: "rows",
-  board: "ol > li",
+  board: "ol > sc-for > li",
   built: "ol > li",
   from: "harness",
   accepted: "owner, 2026-12-02",
@@ -9132,9 +9230,17 @@ const LIST_ROW: Deviation = {
 /**
  * A synthetic blog list page: section `s` (a heading, a right-aligned count
  * line, the posts as grid rows of date, title and summary, and project) and
- * section `n` after it. `css` is added to the page's styles.
+ * section `n` after it. `css` is added to the page's styles; `countLabel`
+ * gives the count line an accessible label; `repeat` puts the rows in an
+ * sc-for, as a board repeats them.
  */
-function listHtml(posts: ListPost[], count: string, css = ""): string {
+function listHtml(
+  posts: ListPost[],
+  count: string,
+  css = "",
+  countLabel?: string,
+  repeat = false
+): string {
   const rows = posts
     .map(
       (p) =>
@@ -9145,7 +9251,7 @@ function listHtml(posts: ListPost[], count: string, css = ""): string {
         `</h2><p class="x" style="${p.x ?? ""}">${p.desc}</p></div>` +
         `<p class="p" style="${p.p ?? ""}">` +
         (p.project ? `<a href="/p">${p.project}</a>` : "Project") +
-        `</p></li>`
+        `</p>${p.extra ?? ""}</li>`
     )
     .join("");
   return (
@@ -9156,8 +9262,8 @@ function listHtml(posts: ListPost[], count: string, css = ""): string {
     "li{display:grid;grid-template-columns:100px 480px 160px;column-gap:20px;padding:24px 0;border-top:1px solid #ccc}" +
     "h2{margin:0;font:600 24px/32px serif}h2 a{color:#123}li p{margin:0}" +
     `.x{margin-top:8px}.p{text-align:right}#n{padding:20px}#n h2{font-size:20px}${css}</style>` +
-    `<section id="s"><h1>Writing</h1><div class="c"><p aria-live="polite">${count}</p></div>` +
-    `<ol>${rows}</ol></section><section id="n"><h2>Next</h2></section>`
+    `<section id="s"><h1>Writing</h1><div class="c"><p aria-live="polite"${countLabel ? ` aria-label="${countLabel}"` : ""}>${count}</p></div>` +
+    `<ol>${repeat ? `<sc-for>${rows}</sc-for>` : rows}</ol></section><section id="n"><h2>Next</h2></section>`
   );
 }
 /** Each post the synthetic board's data links to, as a board's script. */
@@ -9179,7 +9285,11 @@ async function listCapture(
   const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
   try {
     await page.addInitScript({ path: INPAGE });
-    await page.goto(`data:text/html,${encodeURIComponent(html)}`);
+    // On a site of its own, so its links resolve as a built page's do.
+    await page.route(`${LIST_ORIGIN}/**`, (route) =>
+      route.fulfill({ contentType: "text/html", body: html })
+    );
+    await page.goto(`${LIST_ORIGIN}/blog/work`);
     return await page.evaluate(
       async ({ lists, keys, animate }) => {
         const f = (
@@ -9238,6 +9348,8 @@ async function listLines(
     count: string;
     css?: string;
     animate?: [string, number][];
+    /** The count line's accessible label, beside its visible text. */
+    countLabel?: string;
   },
   opts: {
     rows?: Deviation[];
@@ -9255,13 +9367,13 @@ async function listLines(
   );
   const ref = await listCapture(
     browser,
-    listHtml(board.posts, board.count, board.css),
+    listHtml(board.posts, board.count, board.css, undefined, true),
     active.map((d) => ({ id: d.id, selector: d.board })),
     board.animate
   );
   const cap = await listCapture(
     browser,
-    listHtml(site.posts, site.count, site.css),
+    listHtml(site.posts, site.count, site.css, site.countLabel),
     active.map((d) => ({ id: d.id, selector: d.built })),
     site.animate
   );
@@ -9274,7 +9386,7 @@ async function listLines(
       d,
       ref.rows.s!,
       listTitles(opts.titles ?? board.posts),
-      ref.rows.s!.lists?.[d.id]?.length ?? 0,
+      ref.rows.s!,
       cap.rows.s!,
       opts.total === undefined ? site.posts.length : opts.total
     );
@@ -9283,6 +9395,7 @@ async function listLines(
   }
   const bareRef = { ...ref.rows.s! };
   delete bareRef.lists;
+  delete bareRef.listCounts;
   delete bareRef.listCopy;
   delete bareRef.keyEls;
   failures.push(
