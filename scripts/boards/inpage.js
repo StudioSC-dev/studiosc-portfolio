@@ -676,6 +676,39 @@
     return out.join(",");
   };
 
+  /**
+   * Whether an element with `display: contents`, which has no box of its
+   * own, shows its text: its nearest ancestor with a box shows, it is not
+   * hidden, and a text node of its own renders.
+   */
+  const contentsShown = (el, cs) => {
+    let box = el.parentElement;
+    while (box && getComputedStyle(box).display === "contents")
+      box = box.parentElement;
+    if (!box || !visible(box) || cs.visibility !== "visible") return false;
+    return [...el.childNodes].some((n) => {
+      if (n.nodeType !== Node.TEXT_NODE || !n.textContent.trim()) return false;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      return [...range.getClientRects()].some(
+        (r) => r.width > 0 && r.height > 0
+      );
+    });
+  };
+
+  /** The probe faces and lines fontRuns added, until clearFontRuns. */
+  const fontProbes = [];
+  /** Input types that show no text of their own. */
+  const NO_TEXT_INPUT = new Set([
+    "checkbox",
+    "color",
+    "file",
+    "hidden",
+    "image",
+    "radio",
+    "range",
+  ]);
+
   window.__fidelity = {
     /** Starts a fresh motion record. */
     motionStart() {
@@ -803,6 +836,14 @@
     },
 
     /**
+     * Notes every animation still running, so one a later settle() finishes
+     * early is in the record all the same.
+     */
+    motionSweep() {
+      sweep();
+    },
+
+    /**
      * Holds every running animation, a view transition's included, at the
      * same fraction `at` of its active duration, so an in-flight state is one
      * fixed frame whenever the capture reaches it. Returns the viewport when
@@ -848,6 +889,110 @@
         for (const el of document.querySelectorAll(entry.selector))
           el.style.setProperty(prop, value, "important");
       }
+    },
+
+    /**
+     * Changes a reached board state before it is measured (Hide in
+     * scripts/boards/plan.ts). Each "unwrap" element is replaced by its own
+     * child nodes, so its text stays where it was, as plain text. Each
+     * "omit" entry leaves out, within the elements its selector matches, the
+     * element that bears the entry's text: the innermost whose rendered text
+     * is the entry's text (with whitespace collapsed), unless it also holds a
+     * control, frame or picture. The entries are applied together until none
+     * finds more, so a marker inside a line counts as gone when the line is
+     * judged. The element's container is left out with it only while the
+     * container is not itself a control, frame or picture and holds nothing
+     * else: no other rendered text and no control, frame or picture. That
+     * climb stops at the row's own element (which goes too only when the row
+     * keeps another). Text that shares its element with other text is left
+     * as it is. Returns how many elements each entry left out.
+     */
+    reduce(spec) {
+      for (const entry of spec.entries)
+        if (entry.mode === "unwrap")
+          for (const el of [...document.querySelectorAll(entry.selector)])
+            el.replaceWith(...el.childNodes);
+      const omits = spec.entries.filter((e) => e.mode === "omit");
+      const norm = (s) => s.replace(/\s+/g, " ").trim();
+      const leftOut = new Set();
+      const leave = (el) => {
+        leftOut.add(el);
+        el.setAttribute("data-fidelity-omit", "");
+        el.style.setProperty("display", "none", "important");
+      };
+      const rendered = (t) => {
+        const range = document.createRange();
+        range.selectNodeContents(t);
+        return [...range.getClientRects()].some(
+          (r) => r.width > 0 && r.height > 0
+        );
+      };
+      /** An element's rendered text, as one line. */
+      const textOf = (el) => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let s = "";
+        let n;
+        while ((n = walker.nextNode()))
+          if (n.data.trim() && rendered(n)) s += n.data;
+        return norm(s);
+      };
+      const content = [spec.keys.control, spec.keys.frame, spec.keys.image]
+        .filter(Boolean)
+        .join(", ");
+      /** A control, frame or picture still shown in (or as) `el`. */
+      const holdsContent = (el) =>
+        (el.matches(content) && visible(el)) ||
+        [...el.querySelectorAll(content)].some((c) => visible(c));
+      const counts = omits.map(() => 0);
+      const rootsOf = omits.map((e) => [
+        ...document.querySelectorAll(e.selector),
+      ]);
+      for (let changed = true; changed; ) {
+        changed = false;
+        omits.forEach((entry, i) => {
+          const want = norm(entry.text);
+          const roots = rootsOf[i];
+          const found = roots
+            .flatMap((r) => [r, ...r.querySelectorAll("*")])
+            .filter((el) => !leftOut.has(el) && textOf(el) === want);
+          // The element bearing the text; one that also holds a control,
+          // frame or picture keeps it (only its text is the row's to drop).
+          const bearers = found.filter(
+            (el) =>
+              !found.some((o) => o !== el && el.contains(o)) &&
+              !holdsContent(el)
+          );
+          for (let el of bearers) {
+            // Not a row's last shown element: the row would be gone.
+            if (
+              roots.includes(el) &&
+              !roots.some((r) => r !== el && !leftOut.has(r) && visible(r))
+            )
+              continue;
+            // The container the element leaves empty goes with it.
+            for (;;) {
+              const up = el.parentElement;
+              if (!up || !roots.some((r) => r.contains(up))) break;
+              if (up.matches(content)) break;
+              if (textOf(up) !== want && textOf(up) !== "") break;
+              if (
+                roots.includes(up) &&
+                !roots.some((r) => r !== up && !leftOut.has(r) && visible(r))
+              )
+                break;
+              const rest = [...up.children].filter(
+                (c) => c !== el && !leftOut.has(c)
+              );
+              if (rest.some((c) => textOf(c) !== "" || holdsContent(c))) break;
+              el = up;
+            }
+            leave(el);
+            counts[i]++;
+            changed = true;
+          }
+        });
+      }
+      return counts;
     },
 
     /** Measures rows; see scripts/boards/capture.ts for the shape. */
@@ -986,6 +1131,113 @@
             used.add(`${first}|${cs.fontWeight}|${cs.fontStyle}`);
           }
       return { faces, used: [...used].sort() };
+    },
+
+    /**
+     * The text runs of `spec.rows`, for a font row's check: every visible
+     * element (one with `display: contents` too) that paints text of its
+     * own (a non-blank text node, or a control's value or, when it has none,
+     * its placeholder), tagged `spec.attr` with its id, with the innermost key element that holds it
+     * (keys named as measure names them), its font-family list, weight and
+     * style. Each of `spec.probes` (id to URL) paints a line in a face loaded
+     * from that URL alone, tagged `probe:<id>`, so the caller can name the
+     * font that file paints.
+     */
+    async fontRuns(spec) {
+      const categories = Object.entries(spec.keys);
+      const families = (value) =>
+        value
+          .split(",")
+          .map((f) => f.trim().replace(/^["']|["']$/g, ""))
+          .filter(Boolean);
+      const runs = [];
+      for (const row of spec.rows) {
+        const els = rowElements(row);
+        const excluded = excludedFor(row);
+        const keyOf = new Map(
+          keysOf(els, excluded, categories, row.named || []).map((k) => [
+            k.el,
+            k.key,
+          ])
+        );
+        const keyFor = (el) => {
+          for (let n = el; n; n = n.parentElement) {
+            if (keyOf.has(n)) return keyOf.get(n);
+            if (els.includes(n)) break;
+          }
+          return null;
+        };
+        const tag = (el, cs, text) => {
+          const id = `run:${runs.length}`;
+          el.setAttribute(spec.attr, id);
+          runs.push({
+            id,
+            row: row.id,
+            key: keyFor(el),
+            families: families(cs.fontFamily),
+            weight: cs.fontWeight,
+            style: cs.fontStyle,
+            text: text.trim().replace(/\s+/g, " ").slice(0, 40).trim(),
+          });
+        };
+        for (const root of els)
+          for (const el of [root, ...root.querySelectorAll("*")]) {
+            if (el.hasAttribute(spec.attr)) continue;
+            if (excluded.some((x) => x === el || x.contains(el))) continue;
+            const cs = getComputedStyle(el);
+            if (
+              !(cs.display === "contents" ? contentsShown(el, cs) : visible(el))
+            )
+              continue;
+            if (
+              el instanceof HTMLTextAreaElement ||
+              (el instanceof HTMLInputElement && !NO_TEXT_INPUT.has(el.type))
+            ) {
+              if (el.value.trim()) tag(el, cs, el.value);
+              else if (el.placeholder.trim())
+                tag(el, getComputedStyle(el, "::placeholder"), el.placeholder);
+              continue;
+            }
+            if (el instanceof HTMLInputElement) continue;
+            if (el instanceof HTMLSelectElement) {
+              const option = el.selectedOptions[0];
+              if (option && option.text.trim()) tag(el, cs, option.text);
+              continue;
+            }
+            const own = [...el.childNodes]
+              .filter((n) => n.nodeType === Node.TEXT_NODE)
+              .map((n) => n.textContent)
+              .join("");
+            if (own.trim()) tag(el, cs, own);
+          }
+      }
+      for (const [id, url] of Object.entries(spec.probes || {})) {
+        const family = `__fidelity_probe_${fontProbes.length}`;
+        const face = new FontFace(family, `url("${url}")`);
+        try {
+          await face.load();
+        } catch {
+          continue;
+        }
+        document.fonts.add(face);
+        const el = document.createElement("span");
+        el.textContent = "Probe";
+        el.style.cssText = `position: fixed; left: 0; top: 0; white-space: nowrap; pointer-events: none; font-family: "${family}";`;
+        el.setAttribute(spec.attr, `probe:${id}`);
+        document.body.append(el);
+        fontProbes.push({ face, el });
+      }
+      return runs;
+    },
+
+    /** Removes fontRuns' tags, probe lines and probe faces. */
+    clearFontRuns(attr) {
+      for (const el of document.querySelectorAll(`[${attr}]`))
+        el.removeAttribute(attr);
+      for (const { face, el } of fontProbes.splice(0)) {
+        el.remove();
+        document.fonts.delete(face);
+      }
     },
   };
 })();

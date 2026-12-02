@@ -55,12 +55,29 @@ export interface Source {
   board: string;
   /** "drawn": the board is drawn in this theme; "toggle": its theme toggle. */
   theme: "drawn" | "toggle";
+  /**
+   * A board drawn as a still frame: the pinned board, at the same width, whose
+   * load motion the row's reference records in its place (motion on only).
+   */
+  loadMotion?: string;
 }
 
-/** Elements a later ticket adds: hidden on the board until it merges. */
+/**
+ * Elements a later ticket adds: hidden on the board until it merges, or, in
+ * mode "unwrap", replaced by their text (a link that ships as plain text).
+ */
 export interface Later {
   ticket: string;
-  hide: { selector: string; mode?: "hide" | "remove" }[];
+  hide: { selector: string; mode?: "hide" | "remove" | "unwrap" }[];
+}
+
+/**
+ * Board text a signed `copy` row removes (built value ``) whose element the
+ * build leaves out altogether: regen leaves that element, and the container
+ * left holding nothing else, out of the reference.
+ */
+export interface OmitEntry {
+  text: string;
 }
 
 /** A link a row draws, which must open its view on the site. */
@@ -84,6 +101,7 @@ export interface Row {
   sources: Record<Width, { light: Source; dark: Source } | null>;
   states: string[];
   later?: Later[];
+  omit?: OmitEntry[];
   links?: ViewLink[];
   /** Named key elements with their own selectors (the range's peeks). */
   keys?: Record<string, { board: string; site: string }>;
@@ -732,6 +750,17 @@ export function checkSections(boards: BoardsDir): SectionCheck {
           problems.push(
             `${at}: ${s.board} is already ${theme}; nothing to toggle`
           );
+        if (s.loadMotion !== undefined) {
+          const from = manifest.boards[s.loadMotion];
+          if (!from)
+            problems.push(
+              `${at}: ${width} ${theme} takes its load motion from ${s.loadMotion}, which is not pinned`
+            );
+          else if (from.width !== width || s.loadMotion === s.board)
+            problems.push(
+              `${at}: ${width} ${theme} takes its load motion from ${s.loadMotion}, not another ${width} board`
+            );
+        }
         for (const state of row.states ?? []) {
           const def = sections.states[state];
           if (def?.widths && !def.widths.includes(width)) continue;

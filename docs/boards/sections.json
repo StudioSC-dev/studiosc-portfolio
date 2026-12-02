@@ -746,7 +746,8 @@
           },
           "dark": {
             "board": "range-dark-desktop.dc.html",
-            "theme": "drawn"
+            "theme": "drawn",
+            "loadMotion": "range-light-desktop.dc.html"
           }
         },
         "390": {
@@ -790,7 +791,8 @@
           },
           "dark": {
             "board": "range-dark-desktop.dc.html",
-            "theme": "drawn"
+            "theme": "drawn",
+            "loadMotion": "range-light-desktop.dc.html"
           }
         },
         "390": {
@@ -881,7 +883,26 @@
       "states": [
         "default"
       ],
-      "parent": "home/range"
+      "parent": "home/range",
+      "later": [
+        {
+          "ticket": "PRV-8",
+          "hide": [
+            {
+              "selector": "a[href=\"#seth\"], a[href=\"#christine\"]",
+              "mode": "unwrap"
+            }
+          ]
+        }
+      ],
+      "omit": [
+        {
+          "text": "Illustrative wording"
+        },
+        {
+          "text": "Checked by Christine. The day feed stays in time order, and each entry keeps its source's colour."
+        }
+      ]
     },
     {
       "id": "home/plate-finance",
@@ -964,7 +985,12 @@
         "tab-finance",
         "plate-next"
       ],
-      "parent": "home/plate-finance"
+      "parent": "home/plate-finance",
+      "omit": [
+        {
+          "text": "Checked by Christine. Amounts keep one right edge on desktop and phone."
+        }
+      ]
     },
     {
       "id": "home/plate-mobile",
@@ -1371,7 +1397,15 @@
         "tab-testing",
         "plate-prev"
       ],
-      "parent": "home/plate-testing"
+      "parent": "home/plate-testing",
+      "omit": [
+        {
+          "text": "Illustrative wording"
+        },
+        {
+          "text": "Checked by Christine. Every route renders without a console error at both widths it is tested at."
+        }
+      ]
     },
     {
       "id": "home/people",
@@ -1569,6 +1603,11 @@
       },
       "states": [
         "default"
+      ],
+      "omit": [
+        {
+          "text": "Sample"
+        }
       ]
     },
     {
@@ -2446,6 +2485,11 @@
         "filter-live",
         "filter-qa",
         "filter-dev"
+      ],
+      "omit": [
+        {
+          "text": "Sample"
+        }
       ]
     },
     {
