@@ -35,8 +35,9 @@ import {
   frameOverlaps,
   frameRowsFor,
   framedMotion,
-  keyRowsFor,
   framedRows,
+  keyRowsFor,
+  outsideFrames,
   resolveFrames,
   rowMotion,
   suppress,
@@ -972,11 +973,20 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
         if (rm) {
           // Nothing animates, from load through every step, on any row or
           // outside them all.
+          // A frame row signed for this state leaves out what plays inside
+          // its element, as in the motion comparison (PRV-34 fix #9).
           failures.push(
             ...compareReducedMotion(
               (rowsHere[0] ?? g.rows[0]).id,
               where,
-              capture.motion
+              outsideFrames(
+                capture.motion,
+                [...framed.values()].flatMap((f) =>
+                  f.frames.flatMap((x) =>
+                    x.siteEl !== undefined ? [x.siteEl] : []
+                  )
+                )
+              )
             )
           );
         } else {

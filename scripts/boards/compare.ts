@@ -858,6 +858,13 @@ export function framedRows(
 }
 
 /**
+ * The site's motion without what plays inside a frame's element, as
+ * finally measured (`held`, page ids; Motion.in).
+ */
+export const outsideFrames = (motion: Motion[], held: number[]): Motion[] =>
+  motion.filter((m) => !m.in?.some((id) => held.includes(id)));
+
+/**
  * A row's motion with its frames taken out. On the board (no `held`), each
  * record is renamed and those on the keys inside a frame go. On the site
  * (`held`, the page ids of the frames' elements as finally measured), only
@@ -870,9 +877,9 @@ export const framedMotion = (
   renames: Map<string, string | null>,
   held?: number[]
 ): Motion[] =>
-  motion.flatMap((m) => {
-    const { in: path, ...rest } = m;
-    if (held && path?.some((id) => held.includes(id))) return [];
+  (held ? outsideFrames(motion, held) : motion).flatMap((m) => {
+    const rest = { ...m };
+    delete rest.in;
     if (!renames.has(m.key)) return [rest];
     const key = renames.get(m.key);
     if (key) return [{ ...rest, key }];

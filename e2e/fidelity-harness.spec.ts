@@ -2282,6 +2282,45 @@ test.describe("fidelity harness", () => {
           ])
         );
       }
+      // PRV-34 fix #9: with reduced motion, an animation inside the frame
+      // (a non-key element in the figure) is left out where a frame row is
+      // signed for the state, and reported where none is.
+      const rmFrame: Drift = {
+        css: "@media (prefers-reduced-motion: reduce) { #gallery .frame { animation: rise 560ms ease-out both !important; } }",
+      };
+      const reduced = (r: { failures: Failure[] }, c: Combo) =>
+        r.failures
+          .filter(
+            (f) =>
+              f.width === c.width &&
+              f.theme === c.theme &&
+              (f.property === "reduced motion" ||
+                f.property.startsWith("frame "))
+          )
+          .map(describeFailure);
+      const rmUnsigned = await check(
+        browser,
+        rmFrame,
+        rowsIn(["fx/gallery"], ["default"], true),
+        { deviations: [], merged: [] }
+      );
+      const rmSigned = await check(
+        browser,
+        rmFrame,
+        rowsIn(["fx/gallery"], ["default"], true),
+        framed({ ...frameRow, state: ["default-rm"] })
+      );
+      for (const c of COMBOS) {
+        expect(
+          reduced(rmUnsigned, c),
+          `rm unsigned ${c.width} ${c.theme}`
+        ).toEqual([
+          `fx/gallery [default-rm, ${c.width}, ${c.theme}] reduced motion: expected no animation, got rise on frame:0`,
+        ]);
+        expect(reduced(rmSigned, c), `rm signed ${c.width} ${c.theme}`).toEqual(
+          []
+        );
+      }
 
       // PRV-29: a holly-style deck whose transition really changes direction
       // still regenerates to a different spec.json. Each photo slides in on
