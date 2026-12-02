@@ -223,6 +223,8 @@ export interface RowMeasure {
    */
   frames?: Record<string, FrameMeasure>;
   frameCopy?: string;
+  /** Check only: each key's element, by page id (idOf), in a framed row. */
+  keyEls?: Record<string, number>;
 }
 
 export interface Motion {
@@ -237,6 +239,11 @@ export interface Motion {
    * motion is left out only inside the frame finally measured.
    */
   in?: number[];
+  /**
+   * Check only: in a row with frame rows, the page id of the key element
+   * the record was named by, so it is bound to a key by element.
+   */
+  at?: number;
 }
 
 /** Everything one state of one page measures. */

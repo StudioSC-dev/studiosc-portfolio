@@ -42,7 +42,7 @@ import {
   frameOverlap,
   frameOverlaps,
   themeDiffers,
-  framedMotion,
+  boundMotion,
   framedRows,
   keyRowsFor,
   resolveFrames,
@@ -1089,10 +1089,13 @@ test.describe("fidelity harness", () => {
       );
       const m = await measureFrames(page, row);
       const held = [m.frames!.F.el!];
-      const kept = framedMotion(motion, new Map(), held).map((x) => x.name);
-      expect(kept).toEqual(["animate:early"]);
-      // Neither record carries the page ids on once filtered.
-      expect(framedMotion(motion, new Map(), held)[0]).not.toHaveProperty("in");
+      const where = { state: "default", width: "1440", theme: "light" };
+      const bound = boundMotion("r", where, motion, new Map(), held, m.keyEls!);
+      expect(bound.failures).toEqual([]);
+      expect(bound.motion.map((x) => x.name)).toEqual(["animate:early"]);
+      // The record kept carries no page ids once bound.
+      expect(bound.motion[0]).not.toHaveProperty("in");
+      expect(bound.motion[0]).not.toHaveProperty("at");
     } finally {
       await page.close();
     }
@@ -6437,6 +6440,51 @@ test.describe("fidelity harness", () => {
           `${width} ${state}`
         ).toBeNull();
       }
+  });
+
+  test("site motion is bound to a key by element", () => {
+    chromiumOnly();
+    // PRV-34 final round, rule 5 (Sol's probe): the frame takes out the
+    // site's text:0, so text:1 is renumbered text:0. An earlier animation
+    // named text:0, on an element no key is now (or one the frame took
+    // out), must not stand for the renumbered text:1's motion.
+    const where = { state: "default", width: "1440", theme: "light" };
+    const renames = new Map<string, string | null>([
+      ["frame:0", "frame F1"],
+      ["text:0", null],
+      ["text:1", "text:0"],
+    ]);
+    const keyEls = { "frame:0": 5, "text:0": 6, "text:1": 7 };
+    const board: Motion[] = [
+      { row: "s", key: "text:0", name: "rise", duration: 300, direction: "in" },
+    ];
+    const early = (at: number): Motion => ({
+      row: "s",
+      key: "text:0",
+      name: "animate:early",
+      duration: 300,
+      direction: "in",
+      in: [at, 1],
+      at,
+    });
+    const lines = (site: Motion[]) => {
+      const bound = boundMotion("s", where, site, renames, [5], keyEls);
+      return [
+        ...bound.failures,
+        ...compareMotion("s", where, board, bound.motion),
+      ].map(describeFailure);
+    };
+    expect(lines([early(99)])).toEqual([
+      "s [default, 1440, light] motion text:0 animate:early unbound: expected a key the frame rows leave, by element, got in on an element no key is now",
+      "s [default, 1440, light] motion text:0 rise: expected in 300ms, got does not run",
+    ]);
+    // An element the frame took out, though its animation played outside it.
+    expect(lines([{ ...early(6), in: [3, 1] }])).toEqual([
+      "s [default, 1440, light] motion text:0 animate:early unbound: expected a key the frame rows leave, by element, got in on text:0, taken out with a frame",
+      "s [default, 1440, light] motion text:0 rise: expected in 300ms, got does not run",
+    ]);
+    // The renumbered key's own animation is bound to it and compared.
+    expect(lines([{ ...early(7), key: "text:1", in: [7, 1] }])).toEqual([]);
   });
 
   test("a frame row holds only where the markup is the board", () => {

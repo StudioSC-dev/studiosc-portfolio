@@ -25,6 +25,7 @@ import {
 } from "./capture";
 import {
   applyToReference,
+  boundMotion,
   compareControl,
   compareFrames,
   compareLayout,
@@ -1059,20 +1060,25 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
             const f = framed.get(row.id);
             const board = rowMotion(ref.motion, row);
             const site = rowMotion(capture.motion, row);
+            const bound = f
+              ? boundMotion(
+                  row.id,
+                  where,
+                  site,
+                  f.siteNames,
+                  f.frames.flatMap((x) =>
+                    x.siteEl !== undefined ? [x.siteEl] : []
+                  ),
+                  capture.rows[row.id]?.keyEls ?? {}
+                )
+              : null;
             failures.push(
+              ...(bound?.failures ?? []),
               ...compareMotion(
                 row.id,
                 where,
                 f ? framedMotion(board, f.boardNames) : board,
-                f
-                  ? framedMotion(
-                      site,
-                      f.siteNames,
-                      f.frames.flatMap((x) =>
-                        x.siteEl !== undefined ? [x.siteEl] : []
-                      )
-                    )
-                  : site
+                bound?.motion ?? site
               )
             );
           }

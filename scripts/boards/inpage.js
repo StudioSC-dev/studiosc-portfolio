@@ -625,7 +625,8 @@
    * (idOf, pathOf), its box (relative to the row, as keys are), the key it
    * is (null when it is none), the keys inside it and the keys it is
    * inside (its ancestors). `frameCopy` is the
-   * row's copy without every frame that matched once.
+   * row's copy without every frame that matched once, and `keyEls` each
+   * key's element id, which motion is bound to.
    */
   const framesOf = (row, els, excluded, keys, origin) => {
     const frames = {};
@@ -663,7 +664,11 @@
       };
       held.push(el);
     }
-    return { frames, frameCopy: copyOf(els, excluded, held) };
+    return {
+      frames,
+      frameCopy: copyOf(els, excluded, held),
+      keyEls: Object.fromEntries(keys.map((k) => [k.key, idOf(k.el)])),
+    };
   };
 
   /** The listed colour tokens an element defines (or inherits). */
@@ -857,6 +862,7 @@
           best = r;
         }
         let key = "row";
+        let keyEl = null;
         if (best) {
           const keys = keysOf(
             best.els,
@@ -871,12 +877,14 @@
             (h) => !holders.some((o) => o !== h && h.el.contains(o.el))
           );
           key = hit ? hit.key : inner ? inner.key : "row";
+          keyEl = hit ? hit.el : inner ? inner.el : null;
         } else if (rec.pseudo) {
           key = "page";
         }
         // In a row with frame rows (PRV-34), the ids of the element's
         // ancestors: the check leaves its motion out only when the frame it
-        // finally measures is one of them.
+        // finally measures is one of them. And the id of its key element,
+        // which the check binds the record to by element.
         const within =
           best && best.row.frames && best.row.frames.length
             ? pathOf(target)
@@ -889,6 +897,7 @@
           duration: now.duration,
           direction: now.direction,
           ...(within ? { in: within } : {}),
+          ...(within && keyEl ? { at: idOf(keyEl) } : {}),
         };
       });
       out.sort((a, b) =>

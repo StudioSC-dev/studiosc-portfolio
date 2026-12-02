@@ -935,6 +935,7 @@ export function withoutFrames(
   const out: RowMeasure = { ...m, box: [x, y, w, height], copy, keys };
   delete out.frames;
   delete out.frameCopy;
+  delete out.keyEls;
   return out;
 }
 
@@ -984,26 +985,73 @@ export const outsideFrames = (motion: Motion[], held: number[]): Motion[] =>
   motion.filter((m) => !m.in?.some((id) => held.includes(id)));
 
 /**
- * A row's motion with its frames taken out. On the board (no `held`), each
- * record is renamed and those on the keys inside a frame go. On the site
- * (`held`, the page ids of the frames' elements as finally measured), only
- * a record whose element is inside one of them goes (Motion.in); the rest
- * are renamed, and one whose key is gone from the renamed keys keeps its
- * own, so it is still compared.
+ * The board's motion for a row with its frames taken out: each record is
+ * renamed, and those on the keys inside a frame go.
  */
 export const framedMotion = (
   motion: Motion[],
-  renames: Map<string, string | null>,
-  held?: number[]
+  renames: Map<string, string | null>
 ): Motion[] =>
-  (held ? outsideFrames(motion, held) : motion).flatMap((m) => {
+  motion.flatMap((m) => {
+    if (!renames.has(m.key)) return [m];
+    const key = renames.get(m.key);
+    return key ? [{ ...m, key }] : [];
+  });
+
+/**
+ * The site's motion for a row with its frames taken out (PRV-34 final
+ * round, rule 5). A record whose element is inside a frame's element as
+ * finally measured (`held`, Motion.in) goes. Every other record on a key is
+ * bound by element (Motion.at) to a key the row finally measured
+ * (`keyEls`), then renamed; one that binds to no key, or to a key the frame
+ * rows take out, is an unbound motion failure and never keeps a name that
+ * a renumbered key may now have.
+ */
+export function boundMotion(
+  section: string,
+  where: Where,
+  motion: Motion[],
+  renames: Map<string, string | null>,
+  held: number[],
+  keyEls: Record<string, number>
+): { motion: Motion[]; failures: Failure[] } {
+  const out: Motion[] = [];
+  const failures: Failure[] = [];
+  for (const m of outsideFrames(motion, held)) {
     const rest = { ...m };
     delete rest.in;
-    if (!renames.has(m.key)) return [rest];
-    const key = renames.get(m.key);
-    if (key) return [{ ...rest, key }];
-    return held ? [rest] : [];
-  });
+    delete rest.at;
+    if (m.key === "row" || m.key === "page") {
+      out.push(rest);
+      continue;
+    }
+    const bound =
+      m.at === undefined
+        ? undefined
+        : Object.keys(keyEls).find((k) => keyEls[k] === m.at);
+    const key =
+      bound === undefined
+        ? null
+        : renames.has(bound)
+          ? renames.get(bound)!
+          : bound;
+    if (key) {
+      out.push({ ...rest, key });
+      continue;
+    }
+    failures.push({
+      section,
+      ...where,
+      property: `motion ${m.key} ${m.name} unbound`,
+      expected: "a key the frame rows leave, by element",
+      actual:
+        bound === undefined
+          ? `${m.direction} on an element no key is now`
+          : `${m.direction} on ${bound}, taken out with a frame`,
+    });
+  }
+  return { motion: out, failures };
+}
 
 /**
  * Each frame on its own: left edge, top edge and width, within a key's
