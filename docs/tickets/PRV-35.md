@@ -44,10 +44,37 @@ At 1440 the count line is right-aligned (its box ends at x 1320 in every state);
 
 For every state above:
 
-- **Selectors.** Board: `ol > sc-for > li`, in the committed board's markup (the list's `sc-for` template). Built: `ol > li`, in `[data-board-section="blog-work/list"]` (PRV-14's `WorkList`).
+- **Selectors.** Board: `ol > sc-for > li`, in the committed board's markup (the list's `sc-for` template: one `li`, the post-row template, at x 120 and 1200 wide at 1440, x 16 and 358 wide at 390). Built: `ol > li`, in `[data-board-section="blog-work/list"]` (PRV-14's `WorkList`).
 - **Identity.** Decision 5: on the board, each title link's label through the `posts` data to its `/blog/<slug>` href; on the site, the title link's `href`. All 20 board titles resolve to exactly one entry at both widths.
 - **Board row gap.** From the first two matched board rows in the same state, width and theme: the top of the second row's key elements less the bottom of the first's. Every covered state draws at least three rows, so no state needs a one-row rule.
-- **Role edges (writer's note, for the orchestrator to confirm).** AC4 compares each role's left edge. At 1440 the project link is right-aligned: it ends at x 1320 in every row, and its left edge moves with the project's name (Tally & Trace, Central Command, StudioSC Portfolio, or none for workflow posts). A left-edge rule would fail an extra post whose project name differs in length from the reference row's, though it looks like a board row. So each role is compared at the edge the board's own rows keep: its right edge where the matched board rows share that edge and not the left one, its left edge otherwise. On the committed references this holds the 1440 project link at its right edge in `default` and `default-rm` only (light and dark), where several projects appear; in each filter every row shares one project, so its left edge is constant and is kept. Every other role, at both widths, keeps its left edge.
+- **Role edges.** AC4 compares each role at the edges the board's own rows hold: its left edge where the matched board rows share it, its right edge where they share that, and where they share only the right edge (a right-aligned label of any length), its rendered text's right edge too. At 1440 the project link ends at x 1320 in every row while its left edge moves with the project's name, so in `default` and `default-rm` it is held at its right edge and its text's right edge; in each filter every row shares one project and both its edges are held. Block roles (title, date, summary) hold both edges at both widths.
+
+## Diff audit round 1 (Sol, 2026-12-03): fixes
+
+Sol's diff audit of 6c90b2c came back NO-GO (5 critical, 3 warning). The orchestrator's rule: a signed deviation fails closed and never hides drift. Each fix carries a planted case in the PRV-35 harness scenarios.
+
+1. **A title link must name a new post.** Each title link resolves to a canonical post: its path on its site, without a trailing slash. A built row whose link is a fragment, the page itself, another site or an address that doesn't resolve fails the row's resolution, and the section is compared as if unsigned. So does an extra row whose post is in the board's data under any filter (drawn elsewhere, so not new). Planted in `a rows row still reports each kind of drift`: `href="#"` on the extra row, and a post of the board's data shown in a state that doesn't draw it. Each gives one `rows R1` line followed by exactly the unsigned comparison.
+2. **The count line is the count element.** The in-page capture records each element outside the matched rows whose visible text (never its `aria-label`) reads as a count line, with its key, box and text box; it is marked in the section's copy, so only its own text is replaced. On the board, a post row's keys are never read as the count. Planted in `a rows row allows posts the board doesn't draw`: visible `3 posts` with label `4 posts` fails (`count: expected 4 posts, got 3 posts`); a post titled `4 posts` on both sides passes with a correct count and fails a wrong one (`expected 4 posts, got 5 posts`). Its text must also sit in its box as the board's count template does: ending at the box's right edge at 1440, starting at its left edge at 390 (a full-width block there), read from the committed board's own markup. The first AC8 rerun caught a text-right-edge rule that would have failed every 390 state. Planted: 8px of right padding on the count element keeps its box's edge and moves its text, and fails (`count text right edge: expected 820.01, got 812.01`).
+3. **The extra row's own box.** Its element's left edge and width are compared with the board's post-row template's; child bounds are used only for spacing, gaps and the fold. Planted: the row 100px narrower, its children unmoved, fails (`extra /blog/y width: expected 800, got 700`). To keep a narrower grid column caught once the row's box is its own, each role's right edge is compared too where the board's rows hold it (the existing plant now reads `text 3 right edge: expected 800, got 780`).
+4. **A right-aligned role's rendered text.** Where the board's rows hold only a role's right edge, its rendered text's right edge (a text range) is compared with the board template's. Planted: 12px of right padding on the project link, which keeps its box's right edge and moves its text, fails (`control 2 text right edge: expected 800, got 788`).
+5. **Exactly a board row's roles.** An extra row must match a board row's role signature in full; failing that, each role no board row here has is reported before the row's keys are taken out. Planted: an image inside the row's bounds that moves nothing fails (`extra /blog/y image 1: expected only roles a board row here has`).
+6. **The board selector matches the post-row template.** On the committed board each match must be an element the board repeats (an `sc-for`'s child) holding one title link, and together the matches must hold every key between them. Planted in `a rows row suppresses only where it is signed`: board selectors `h1` and `ol` each give one `rows R1 board` line followed by exactly the unsigned comparison. The synthetic boards now put their rows in an `sc-for`, as the committed boards do, and their titles vary in length, as real titles do.
+7. **Filtered-only local runs.** No code change; see Known gaps.
+8. **AC8 in both motion modes.** See the AC8 record below.
+
+### AC8 record (writer, 2026-12-03)
+
+Inputs: this branch at 9a93305 (the code head after these fixes; only this ticket changes after it), PRV-14's branch at d9a7d2b (its current head), and main at 9804df4. The scratch merge merges d9a7d2b into 9a93305, taking PRV-14's side of the five files that conflict with main's PRV-5 (`RangeHome.tsx`, `Plate.tsx`, `merged.json`, `urls.json`, `range.spec.ts`). It then adds three scratch-only commits:
+
+- it maps `tallyandtrace-wishlist-free-flow`'s `category: "technical"` to `work`, as PRV-14 maps the rest;
+- it plants a second post the boards don't draw (`planted-second-extra-post`, a workflow post dated 2026-11-30);
+- it lets `PRV-14 fidelity rows` run in either motion mode: the test passes `rm: false`, and the scratch commit takes it from an environment switch and adds `-rm` to the expected comparisons in reduced motion.
+
+Results, run with one worker and no retries:
+
+- `PRV-14 fidelity rows` with motion on (every blog-work/list state at 1440 and 390, light and dark, both extra posts shown): passed.
+- The same test in reduced motion (the `-rm` states): passed.
+- The same merge with the D18 line deleted: failed in both modes. The first lines are `blog-work/list [default, 1440, light] box height: expected 3661, got 3997` and `key heading:1 height: expected 32, got 64`, and the same with `default-rm` in reduced motion.
 
 **Planned:** the orchestrator chose the model (no routing row): Opus, size S–M, a wave 2 fix. This is harness work like PRV-34. It unblocks PRV-14's list rows once main gains posts.
 
@@ -135,3 +162,5 @@ For every state above:
 - Fixed-count selections (`home/writing`, the older/newer links in `post-*/more`) can change their copy when a post is added. This rule doesn't cover them; if one fails, that's a separate owner question.
 
 - A post removed from content still fails its board row by design (AC2). Removing a drawn post needs a new owner-signed row.
+
+- A `FIDELITY_ONLY` run narrowed to a filtered state alone doesn't capture the list's default state, so a correct count line is reported as `not measured` (Sol, diff audit round 1, warning 7). That is a false failure in a local mode, not hidden drift; CI always captures the default state.
