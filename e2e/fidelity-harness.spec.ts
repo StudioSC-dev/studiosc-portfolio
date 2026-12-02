@@ -90,6 +90,7 @@ import {
   RASTER_ARGS,
   boardContext,
   captureState,
+  HostBusyError,
   contentType,
   hostBusy,
   load,
@@ -7073,13 +7074,15 @@ test.describe("real-board regeneration across host speeds", () => {
               return click.apply(this, args);
             };
           await code.load(page, `${BOARD_ORIGIN}/${c.board}`, sections.clock);
-          const capture = await code.captureState(
-            page,
-            sections,
-            code.rowQueries([row], sections.rows, "board"),
-            { state: plan.state, theme: bt.theme, toggle: bt.toggle },
-            "board",
-            { hide: plan.hide }
+          const capture = await skipWhenRefused(
+            code.captureState(
+              page,
+              sections,
+              code.rowQueries([row], sections.rows, "board"),
+              { state: plan.state, theme: bt.theme, toggle: bt.toggle },
+              "board",
+              { hide: plan.hide }
+            )
           );
           return JSON.stringify(capture.motion.filter((m) => m.row === c.row));
         } finally {
@@ -9627,13 +9630,15 @@ test.describe("motion and opener captures", () => {
           c.kind === "steps"
             ? [sections.rows.find((r) => r.id === c.row)!]
             : bt.rows;
-        const capture = await code.captureState(
-          page,
-          sections,
-          code.rowQueries(rows, sections.rows, "board"),
-          { state: plan!.state, theme: bt.theme, toggle: bt.toggle },
-          "board",
-          { hide: plan!.hide, allMotion: plan!.rm }
+        const capture = await skipWhenRefused(
+          code.captureState(
+            page,
+            sections,
+            code.rowQueries(rows, sections.rows, "board"),
+            { state: plan!.state, theme: bt.theme, toggle: bt.toggle },
+            "board",
+            { hide: plan!.hide, allMotion: plan!.rm }
+          )
         );
         if (c.kind === "steps") return motionLines(capture.motion, c.row);
         let digest = "";
@@ -9899,16 +9904,39 @@ function skipWhenBusy() {
   test.skip(busy !== null, busy ?? "");
 }
 
-/** The busy-host guard's refusal, with its load reading, in a run's stderr. */
-const BUSY_STOP = /the host is busy \(1-minute load [^\n]*/;
+/**
+ * The guard's refusal as a regeneration prints it when it stops there: the
+ * trace of the HostBusyError fixRendering threw, with its load reading.
+ */
+const BUSY_STOP =
+  /^HostBusyError: (the host is busy \(1-minute load [^\n]*)\n\s+at fixRendering /m;
 
 /**
  * Skips, as skipWhenBusy does, when a real board's regeneration stopped
- * partway because the host became busy meanwhile (`hostBusy`).
+ * partway because the host became busy meanwhile (`hostBusy`): it exited
+ * with status 1 on the guard's own error, not on a boards:regen error (a
+ * page error, whatever it says) and not killed or timed out.
  */
 function skipWhenStoppedBusy(run: { status: number | null; stderr: string }) {
-  const busy = run.status === 0 ? null : BUSY_STOP.exec(run.stderr);
-  test.skip(busy !== null, busy?.[0] ?? "");
+  const busy =
+    run.status === 1 && !/^boards:regen: /m.test(run.stderr)
+      ? BUSY_STOP.exec(run.stderr)
+      : null;
+  test.skip(busy !== null, busy?.[1] ?? "");
+}
+
+/**
+ * A direct capture, skipped as skipWhenBusy does when the guard refused it
+ * because the host became busy meanwhile (HostBusyError); any other error
+ * fails.
+ */
+async function skipWhenRefused<T>(capture: Promise<T>): Promise<T> {
+  try {
+    return await capture;
+  } catch (e) {
+    test.skip(e instanceof HostBusyError, (e as Error).message);
+    throw e;
+  }
 }
 
 /**

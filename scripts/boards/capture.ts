@@ -396,6 +396,16 @@ export function hostBusy(): string | null {
 }
 
 /**
+ * The guard's refusal (`hostBusy`): a real board's capture of a finished
+ * animation that still fills, stopped because the host is busy. Its name
+ * leads the trace a regeneration prints when it stops on it.
+ */
+export class HostBusyError extends Error {}
+Object.defineProperty(HostBusyError.prototype, "name", {
+  value: "HostBusyError",
+});
+
+/**
  * A read of the viewport, then, if a finished animation still fills, the
  * page draws on for a while, then the page's first full-page shot. On a
  * quiet host the page has moved to its settled rendering by the time that
@@ -411,7 +421,7 @@ async function fixRendering(page: Page, side: "board" | "site") {
       fills && side === "board" && realBoards.has(page.context())
         ? hostBusy()
         : null;
-    if (busy) throw new Error(busy);
+    if (busy) throw new HostBusyError(busy);
     await cdp.send("Page.captureScreenshot", {
       format: "png",
       captureBeyondViewport: true,
