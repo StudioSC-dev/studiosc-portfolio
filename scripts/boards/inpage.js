@@ -19,6 +19,23 @@
   /** Every animation already noted, so a sweep never notes one twice. */
   const seen = new WeakSet();
   let recording = true;
+  /**
+   * A number for each element, the same for the page's life, so a frame
+   * row's element can be told apart from another's, and a motion's frame
+   * from the one finally measured (PRV-34).
+   */
+  const ids = new WeakMap();
+  let nextId = 0;
+  const idOf = (el) => {
+    if (!ids.has(el)) ids.set(el, ++nextId);
+    return ids.get(el);
+  };
+  /** The ids of an element's ancestors, nearest first. */
+  const pathOf = (el) => {
+    const out = [];
+    for (let p = el.parentElement; p; p = p.parentElement) out.push(idOf(p));
+    return out;
+  };
 
   const round = (n, d = 2) => {
     const f = 10 ** d;
@@ -533,10 +550,13 @@
   };
 
   /** A row's visible text, whitespace normalised, child rows left out. */
-  const copyOf = (els, excluded) => {
+  const copyOf = (els, excluded, held = []) => {
     let text = "";
     let lastBlock = null;
     for (const root of els) {
+      // A root that is a held frame, or inside one, reads as nothing: the
+      // walker never offers its root to acceptNode (PRV-34 fix #10).
+      if (held.some((x) => x === root || x.contains(root))) continue;
       const walker = document.createTreeWalker(
         root,
         NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
@@ -550,6 +570,7 @@
                 tag === "STYLE" ||
                 tag === "TEMPLATE" ||
                 excluded.some((x) => x === node) ||
+                held.some((x) => x === node) ||
                 !visible(node)
               )
                 return NodeFilter.FILTER_REJECT;
@@ -576,6 +597,78 @@
       lastBlock = null;
     }
     return text.replace(/\s+/g, " ").trim();
+  };
+
+  /**
+   * The elements a frame row's selector matches in a row: the row's own
+   * elements and their descendants, child rows left out. Every match counts,
+   * shown or not, so a selector that picks two is caught.
+   */
+  const frameMatches = (els, excluded, selector) => {
+    const found = [];
+    for (const root of els) {
+      const list = root.matches(selector) ? [root] : [];
+      list.push(...root.querySelectorAll(selector));
+      for (const el of list) {
+        if (found.includes(el)) continue;
+        if (excluded.some((x) => x === el || x.contains(el))) continue;
+        found.push(el);
+      }
+    }
+    return found;
+  };
+
+  /**
+   * A row's frame rows (PRV-34): for each, how many elements its selector
+   * matches and, when it is exactly one, whether it is shown (a hidden one
+   * is flagged and goes no further), that element's id and its ancestors'
+   * (idOf, pathOf), its box (relative to the row, as keys are), the key it
+   * is (null when it is none), the keys inside it and the keys it is
+   * inside (its ancestors). `frameCopy` is the
+   * row's copy without every frame that matched once, and `keyEls` each
+   * key's element id, which motion is bound to.
+   */
+  const framesOf = (row, els, excluded, keys, origin) => {
+    const frames = {};
+    const held = [];
+    for (const f of row.frames) {
+      const found = frameMatches(els, excluded, f.selector);
+      if (found.length !== 1) {
+        frames[f.id] = { count: found.length };
+        continue;
+      }
+      const el = found[0];
+      if (!visible(el)) {
+        frames[f.id] = { count: 1, hidden: true };
+        continue;
+      }
+      const r = el.getBoundingClientRect();
+      const hit = keys.find((k) => k.el === el);
+      frames[f.id] = {
+        count: 1,
+        el: idOf(el),
+        path: pathOf(el),
+        box: [
+          round(r.left + scrollX - origin.x),
+          round(r.top + scrollY - origin.y),
+          round(r.width),
+          round(r.height),
+        ],
+        key: hit ? hit.key : null,
+        inner: keys
+          .filter((k) => k.el !== el && el.contains(k.el))
+          .map((k) => k.key),
+        outer: keys
+          .filter((k) => k.el !== el && k.el.contains(el))
+          .map((k) => k.key),
+      };
+      held.push(el);
+    }
+    return {
+      frames,
+      frameCopy: copyOf(els, excluded, held),
+      keyEls: Object.fromEntries(keys.map((k) => [k.key, idOf(k.el)])),
+    };
   };
 
   /** The listed colour tokens an element defines (or inherits). */
@@ -676,6 +769,39 @@
     return out.join(",");
   };
 
+  /**
+   * Whether an element with `display: contents`, which has no box of its
+   * own, shows its text: its nearest ancestor with a box shows, it is not
+   * hidden, and a text node of its own renders.
+   */
+  const contentsShown = (el, cs) => {
+    let box = el.parentElement;
+    while (box && getComputedStyle(box).display === "contents")
+      box = box.parentElement;
+    if (!box || !visible(box) || cs.visibility !== "visible") return false;
+    return [...el.childNodes].some((n) => {
+      if (n.nodeType !== Node.TEXT_NODE || !n.textContent.trim()) return false;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      return [...range.getClientRects()].some(
+        (r) => r.width > 0 && r.height > 0
+      );
+    });
+  };
+
+  /** The probe faces and lines fontRuns added, until clearFontRuns. */
+  const fontProbes = [];
+  /** Input types that show no text of their own. */
+  const NO_TEXT_INPUT = new Set([
+    "checkbox",
+    "color",
+    "file",
+    "hidden",
+    "image",
+    "radio",
+    "range",
+  ]);
+
   window.__fidelity = {
     /** Starts a fresh motion record. */
     motionStart() {
@@ -736,6 +862,7 @@
           best = r;
         }
         let key = "row";
+        let keyEl = null;
         if (best) {
           const keys = keysOf(
             best.els,
@@ -750,9 +877,18 @@
             (h) => !holders.some((o) => o !== h && h.el.contains(o.el))
           );
           key = hit ? hit.key : inner ? inner.key : "row";
+          keyEl = hit ? hit.el : inner ? inner.el : null;
         } else if (rec.pseudo) {
           key = "page";
         }
+        // In a row with frame rows (PRV-34), the ids of the element's
+        // ancestors: the check leaves its motion out only when the frame it
+        // finally measures is one of them. And the id of its key element,
+        // which the check binds the record to by element.
+        const within =
+          best && best.row.frames && best.row.frames.length
+            ? pathOf(target)
+            : null;
         const now = asPlayed(rec);
         return {
           row: best ? best.row.id : spec.owner || null,
@@ -760,6 +896,8 @@
           name: rec.name,
           duration: now.duration,
           direction: now.direction,
+          ...(within ? { in: within } : {}),
+          ...(within && keyEl ? { at: idOf(keyEl) } : {}),
         };
       });
       out.sort((a, b) =>
@@ -800,6 +938,14 @@
         requestAnimationFrame(() => requestAnimationFrame(r))
       );
       await document.fonts.ready;
+    },
+
+    /**
+     * Notes every animation still running, so one a later settle() finishes
+     * early is in the record all the same.
+     */
+    motionSweep() {
+      sweep();
     },
 
     /**
@@ -850,6 +996,110 @@
       }
     },
 
+    /**
+     * Changes a reached board state before it is measured (Hide in
+     * scripts/boards/plan.ts). Each "unwrap" element is replaced by its own
+     * child nodes, so its text stays where it was, as plain text. Each
+     * "omit" entry leaves out, within the elements its selector matches, the
+     * element that bears the entry's text: the innermost whose rendered text
+     * is the entry's text (with whitespace collapsed), unless it also holds a
+     * control, frame or picture. The entries are applied together until none
+     * finds more, so a marker inside a line counts as gone when the line is
+     * judged. The element's container is left out with it only while the
+     * container is not itself a control, frame or picture and holds nothing
+     * else: no other rendered text and no control, frame or picture. That
+     * climb stops at the row's own element (which goes too only when the row
+     * keeps another). Text that shares its element with other text is left
+     * as it is. Returns how many elements each entry left out.
+     */
+    reduce(spec) {
+      for (const entry of spec.entries)
+        if (entry.mode === "unwrap")
+          for (const el of [...document.querySelectorAll(entry.selector)])
+            el.replaceWith(...el.childNodes);
+      const omits = spec.entries.filter((e) => e.mode === "omit");
+      const norm = (s) => s.replace(/\s+/g, " ").trim();
+      const leftOut = new Set();
+      const leave = (el) => {
+        leftOut.add(el);
+        el.setAttribute("data-fidelity-omit", "");
+        el.style.setProperty("display", "none", "important");
+      };
+      const rendered = (t) => {
+        const range = document.createRange();
+        range.selectNodeContents(t);
+        return [...range.getClientRects()].some(
+          (r) => r.width > 0 && r.height > 0
+        );
+      };
+      /** An element's rendered text, as one line. */
+      const textOf = (el) => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let s = "";
+        let n;
+        while ((n = walker.nextNode()))
+          if (n.data.trim() && rendered(n)) s += n.data;
+        return norm(s);
+      };
+      const content = [spec.keys.control, spec.keys.frame, spec.keys.image]
+        .filter(Boolean)
+        .join(", ");
+      /** A control, frame or picture still shown in (or as) `el`. */
+      const holdsContent = (el) =>
+        (el.matches(content) && visible(el)) ||
+        [...el.querySelectorAll(content)].some((c) => visible(c));
+      const counts = omits.map(() => 0);
+      const rootsOf = omits.map((e) => [
+        ...document.querySelectorAll(e.selector),
+      ]);
+      for (let changed = true; changed; ) {
+        changed = false;
+        omits.forEach((entry, i) => {
+          const want = norm(entry.text);
+          const roots = rootsOf[i];
+          const found = roots
+            .flatMap((r) => [r, ...r.querySelectorAll("*")])
+            .filter((el) => !leftOut.has(el) && textOf(el) === want);
+          // The element bearing the text; one that also holds a control,
+          // frame or picture keeps it (only its text is the row's to drop).
+          const bearers = found.filter(
+            (el) =>
+              !found.some((o) => o !== el && el.contains(o)) &&
+              !holdsContent(el)
+          );
+          for (let el of bearers) {
+            // Not a row's last shown element: the row would be gone.
+            if (
+              roots.includes(el) &&
+              !roots.some((r) => r !== el && !leftOut.has(r) && visible(r))
+            )
+              continue;
+            // The container the element leaves empty goes with it.
+            for (;;) {
+              const up = el.parentElement;
+              if (!up || !roots.some((r) => r.contains(up))) break;
+              if (up.matches(content)) break;
+              if (textOf(up) !== want && textOf(up) !== "") break;
+              if (
+                roots.includes(up) &&
+                !roots.some((r) => r !== up && !leftOut.has(r) && visible(r))
+              )
+                break;
+              const rest = [...up.children].filter(
+                (c) => c !== el && !leftOut.has(c)
+              );
+              if (rest.some((c) => textOf(c) !== "" || holdsContent(c))) break;
+              el = up;
+            }
+            leave(el);
+            counts[i]++;
+            changed = true;
+          }
+        });
+      }
+      return counts;
+    },
+
     /** Measures rows; see scripts/boards/capture.ts for the shape. */
     measure(spec) {
       const categories = Object.entries(spec.keys);
@@ -868,15 +1118,19 @@
         const right = Math.max(...rects.map((r) => r.right)) + scrollX;
         const bottom = Math.max(...rects.map((r) => r.bottom)) + scrollY;
         const origin = { x, y };
+        const keys = keysOf(els, excluded, categories, row.named || []);
         out.rows[row.id] = {
           box: [round(x), round(y), round(right - x), round(bottom - y)],
           copy: copyOf(els, excluded),
-          keys: keysOf(els, excluded, categories, row.named || []).map((k) =>
-            keyData(k, origin)
-          ),
+          keys: keys.map((k) => keyData(k, origin)),
           order: 0,
           shows: showsOf(els, excluded),
         };
+        if (row.frames && row.frames.length)
+          Object.assign(
+            out.rows[row.id],
+            framesOf(row, els, excluded, keys, origin)
+          );
         all.push({ id: row.id, x, y });
       }
       // Rendered order: top to bottom, and left to right on one line (tops
@@ -986,6 +1240,113 @@
             used.add(`${first}|${cs.fontWeight}|${cs.fontStyle}`);
           }
       return { faces, used: [...used].sort() };
+    },
+
+    /**
+     * The text runs of `spec.rows`, for a font row's check: every visible
+     * element (one with `display: contents` too) that paints text of its
+     * own (a non-blank text node, or a control's value or, when it has none,
+     * its placeholder), tagged `spec.attr` with its id, with the innermost key element that holds it
+     * (keys named as measure names them), its font-family list, weight and
+     * style. Each of `spec.probes` (id to URL) paints a line in a face loaded
+     * from that URL alone, tagged `probe:<id>`, so the caller can name the
+     * font that file paints.
+     */
+    async fontRuns(spec) {
+      const categories = Object.entries(spec.keys);
+      const families = (value) =>
+        value
+          .split(",")
+          .map((f) => f.trim().replace(/^["']|["']$/g, ""))
+          .filter(Boolean);
+      const runs = [];
+      for (const row of spec.rows) {
+        const els = rowElements(row);
+        const excluded = excludedFor(row);
+        const keyOf = new Map(
+          keysOf(els, excluded, categories, row.named || []).map((k) => [
+            k.el,
+            k.key,
+          ])
+        );
+        const keyFor = (el) => {
+          for (let n = el; n; n = n.parentElement) {
+            if (keyOf.has(n)) return keyOf.get(n);
+            if (els.includes(n)) break;
+          }
+          return null;
+        };
+        const tag = (el, cs, text) => {
+          const id = `run:${runs.length}`;
+          el.setAttribute(spec.attr, id);
+          runs.push({
+            id,
+            row: row.id,
+            key: keyFor(el),
+            families: families(cs.fontFamily),
+            weight: cs.fontWeight,
+            style: cs.fontStyle,
+            text: text.trim().replace(/\s+/g, " ").slice(0, 40).trim(),
+          });
+        };
+        for (const root of els)
+          for (const el of [root, ...root.querySelectorAll("*")]) {
+            if (el.hasAttribute(spec.attr)) continue;
+            if (excluded.some((x) => x === el || x.contains(el))) continue;
+            const cs = getComputedStyle(el);
+            if (
+              !(cs.display === "contents" ? contentsShown(el, cs) : visible(el))
+            )
+              continue;
+            if (
+              el instanceof HTMLTextAreaElement ||
+              (el instanceof HTMLInputElement && !NO_TEXT_INPUT.has(el.type))
+            ) {
+              if (el.value.trim()) tag(el, cs, el.value);
+              else if (el.placeholder.trim())
+                tag(el, getComputedStyle(el, "::placeholder"), el.placeholder);
+              continue;
+            }
+            if (el instanceof HTMLInputElement) continue;
+            if (el instanceof HTMLSelectElement) {
+              const option = el.selectedOptions[0];
+              if (option && option.text.trim()) tag(el, cs, option.text);
+              continue;
+            }
+            const own = [...el.childNodes]
+              .filter((n) => n.nodeType === Node.TEXT_NODE)
+              .map((n) => n.textContent)
+              .join("");
+            if (own.trim()) tag(el, cs, own);
+          }
+      }
+      for (const [id, url] of Object.entries(spec.probes || {})) {
+        const family = `__fidelity_probe_${fontProbes.length}`;
+        const face = new FontFace(family, `url("${url}")`);
+        try {
+          await face.load();
+        } catch {
+          continue;
+        }
+        document.fonts.add(face);
+        const el = document.createElement("span");
+        el.textContent = "Probe";
+        el.style.cssText = `position: fixed; left: 0; top: 0; white-space: nowrap; pointer-events: none; font-family: "${family}";`;
+        el.setAttribute(spec.attr, `probe:${id}`);
+        document.body.append(el);
+        fontProbes.push({ face, el });
+      }
+      return runs;
+    },
+
+    /** Removes fontRuns' tags, probe lines and probe faces. */
+    clearFontRuns(attr) {
+      for (const el of document.querySelectorAll(`[${attr}]`))
+        el.removeAttribute(attr);
+      for (const { face, el } of fontProbes.splice(0)) {
+        el.remove();
+        document.fonts.delete(face);
+      }
     },
   };
 })();
