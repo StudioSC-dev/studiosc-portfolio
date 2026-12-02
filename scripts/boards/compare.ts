@@ -426,31 +426,6 @@ export function compareControl(
 
 // --- frame rows (PRV-34) ----------------------------------------------------
 
-/**
- * A control's two site snapshots, from and to, without the frames of the
- * frame rows signed for the state it starts from (`ids`): its copy and its
- * observations as measured without them, when both snapshots resolved each
- * frame to one shown element; otherwise the snapshots as they are.
- */
-export function controlSnapshots(
-  ids: string[],
-  from: RowMeasure | null | undefined,
-  to: RowMeasure | null | undefined
-): [RowMeasure | null | undefined, RowMeasure | null | undefined] {
-  const resolved = (m: RowMeasure | null | undefined) =>
-    !!m &&
-    m.frameCopy !== undefined &&
-    m.frameShows !== undefined &&
-    ids.every((id) => m.frames?.[id]?.count === 1 && !m.frames[id].hidden);
-  if (!ids.length || !resolved(from) || !resolved(to)) return [from, to];
-  const strip = (m: RowMeasure): RowMeasure => ({
-    ...m,
-    copy: m.frameCopy!,
-    shows: m.frameShows!,
-  });
-  return [strip(from!), strip(to!)];
-}
-
 type Box = [number, number, number, number];
 
 /**
@@ -483,6 +458,15 @@ export const keyRowsFor = (
       /^(key|motion) |^gap (?!after )/.test(d.property) &&
       matchesWhere(d, section, where)
   );
+
+/**
+ * Why a frame row is refused where it is signed (PRV-34 final round): the
+ * row fails closed, and the section is compared as if it were not signed.
+ */
+export interface Refusal {
+  expected: string;
+  actual: string;
+}
 
 /** A frame row resolved on both sides: one element each. */
 export interface Frame {
@@ -574,8 +558,8 @@ export function frameOverlaps(
  * (`still`, the committed board measured without the runtime), in a state
  * that markup shows (`unproven` says why not), with every key inside the
  * frame in the markup inside it in the reference too, and no deviation here
- * naming a key by its number (`keyed`, keyRowsFor). Every failure names
- * the frame row. A section any frame row of which fails is
+ * naming a key by its number (`keyed`, keyRowsFor), and no other reason
+ * to refuse it here (`refusals`). Every failure names the frame row. A section any frame row of which fails is
  * compared as if no frame row applied.
  */
 export function resolveFrames(
@@ -586,7 +570,8 @@ export function resolveFrames(
   still: RowMeasure | null,
   site: RowMeasure | null,
   unproven: string | null = null,
-  keyed: Deviation[] = []
+  keyed: Deviation[] = [],
+  refusals: Refusal[] = []
 ): { frames: Frame[]; failures: Failure[] } {
   const failures: Failure[] = [];
   const frames: Frame[] = [];
@@ -610,6 +595,17 @@ export function resolveFrames(
     const bCount = b?.count ?? 0;
     const sCount = s?.count ?? 0;
     let ok = true;
+    // A scenario the frame row is not made for: refused, by name.
+    for (const r of refusals) {
+      failures.push({
+        section,
+        ...where,
+        property: `frame ${d.id}`,
+        expected: r.expected,
+        actual: r.actual,
+      });
+      ok = false;
+    }
     // A key deviation names a key by its number, which a frame changes.
     for (const k of keyed) {
       failures.push({
@@ -841,7 +837,6 @@ export function withoutFrames(
   const out: RowMeasure = { ...m, box: [x, y, w, height], copy, keys };
   delete out.frames;
   delete out.frameCopy;
-  delete out.frameShows;
   return out;
 }
 

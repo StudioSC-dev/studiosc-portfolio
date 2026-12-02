@@ -33,12 +33,10 @@ import {
 import {
   TOLERANCE,
   applyToReference,
-  compareControl,
   compareFrames,
   compareLayout,
   compareMotion,
   compareRow,
-  controlSnapshots,
   describe as describeFailure,
   foldCapture,
   frameOverlap,
@@ -1099,13 +1097,10 @@ test.describe("fidelity harness", () => {
     }
   });
 
-  test("a frame's copy and observations are left out, root or not", async ({
-    browser,
-  }) => {
+  test("a frame's copy is left out, root or not", async ({ browser }) => {
     chromiumOnly();
     // PRV-34 fix #10: a row whose own element is the frame reads no copy
-    // without it, and a frame's photos and pressed controls are left out
-    // of the observations a control is checked by.
+    // without it.
     const page = await framePage(
       browser,
       '<figure id="r" style="height:120px"><p>Inside the root</p></figure>' +
@@ -1126,14 +1121,6 @@ test.describe("fidelity harness", () => {
         frames: [{ id: "F", selector: "figure" }],
       });
       expect(inner.frameCopy).toBe("Title After");
-      expect(inner.shows.pressed).toEqual(["Zoom"]);
-      expect(inner.shows.photos.length).toBe(1);
-      expect(inner.frameShows).toEqual({
-        photos: [],
-        slides: [],
-        scroll: [],
-        pressed: [],
-      });
     } finally {
       await page.close();
     }
@@ -2289,6 +2276,30 @@ test.describe("fidelity harness", () => {
             `fx/gallery [gallery-2, ${c.width}, ${c.theme}] frame F1 board: expected a state the committed markup shows, got the board runs "Next photo" for gallery-2`,
           ])
         );
+      // PRV-34 final round, rule 1: a state a control is checked from or
+      // into takes no frame row, so nothing a frame leaves out feeds a
+      // control. Signed for default, the row is refused once gallery-2's
+      // control is checked from it.
+      const controlled = await check(
+        browser,
+        null,
+        rowsIn(["fx/gallery"], ["default", "gallery-2"]),
+        framed(frameRow)
+      );
+      for (const c of COMBOS)
+        expect(
+          controlled.failures
+            .filter(
+              (f) =>
+                f.width === c.width &&
+                f.theme === c.theme &&
+                f.property.startsWith("frame ")
+            )
+            .map(describeFailure),
+          `control states at ${c.width} ${c.theme}`
+        ).toEqual([
+          `fx/gallery [default, ${c.width}, ${c.theme}] frame F1: expected a section and state no control is checked in, got the control check into gallery-2 starts here`,
+        ]);
       // PRV-34 fix #8: a row signed for a state held in flight is checked
       // there too.
       const inFlight = await check(
@@ -6374,47 +6385,6 @@ test.describe("fidelity harness", () => {
     ]);
     expect(lines(null, m)).toEqual([
       "s [default, 1440, light] frame F1 board: expected one element matching figure, got no element",
-    ]);
-  });
-
-  test("a control is not credited with a change inside a frame", () => {
-    chromiumOnly();
-    // PRV-34 fix #10: on the board the control changes the caption outside
-    // the frame; on the site only the frame's own text changes. Raw, the
-    // site's copy differs and the dead control passes; without the frame,
-    // it is reported.
-    const where = { state: "next", width: "1440", theme: "light" };
-    const at = (copy: string, frameCopy: string): RowMeasure => ({
-      ...synthRow([0, 0, 100, 400], [], copy),
-      frames: { F1: { count: 1, el: 3, path: [1], box: [0, 0, 100, 200] } },
-      frameCopy,
-      frameShows: { photos: [], slides: [], scroll: [], pressed: [] },
-    });
-    const board: [RowMeasure, RowMeasure] = [
-      synthRow([0, 0, 100, 400], [], "Diagram One"),
-      synthRow([0, 0, 100, 400], [], "Diagram Two"),
-    ];
-    const site: [RowMeasure, RowMeasure] = [
-      at("Loading One", "One"),
-      at("Drawn One", "One"),
-    ];
-    const run = (ids: string[]) =>
-      compareControl(
-        "s",
-        where,
-        '"Next"',
-        board,
-        controlSnapshots(ids, ...site)
-      ).map(describeFailure);
-    expect(run([])).toEqual([]);
-    expect(run(["F1"])).toEqual([
-      's [next, 1440, light] control copy: expected "Next" changes the text, got the text stays "One"',
-    ]);
-    // A side that did not resolve the frame is compared as it is.
-    const unresolved = { ...site[1], frames: { F1: { count: 2 } } };
-    expect(controlSnapshots(["F1"], site[0], unresolved)).toEqual([
-      site[0],
-      unresolved,
     ]);
   });
 

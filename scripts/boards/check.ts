@@ -31,7 +31,6 @@ import {
   compareMotion,
   compareReducedMotion,
   compareRow,
-  controlSnapshots,
   foldCapture,
   frameOverlaps,
   frameRowsFor,
@@ -765,6 +764,26 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
     const siteBy: Record<string, Capture> = {};
     const refBy: Record<string, Capture> = {};
     const rms = only.rm === undefined ? [false, true] : [only.rm];
+    // The states a control is checked from and into here, by row: a frame
+    // row is refused in them (PRV-34 final round, rule 1), so what is left
+    // out of a frame never feeds a control.
+    const controlled = new Map<string, Map<string, string>>();
+    if (rms.includes(false))
+      for (const into of states) {
+        const d = sections.states[into];
+        const from = d?.from ?? "default";
+        if (into === "default" || d?.inFlight || !states.includes(from))
+          continue;
+        for (const r of g.rows) {
+          if (!rowStates(sections, r, g.width).includes(into)) continue;
+          const m = controlled.get(r.id) ?? new Map<string, string>();
+          if (!m.has(into))
+            m.set(into, `the control check into ${into} ends here`);
+          if (!m.has(from))
+            m.set(from, `the control check into ${into} starts here`);
+          controlled.set(r.id, m);
+        }
+      }
     for (const state of states) {
       const def = sections.states[state];
       for (const rm of rms) {
@@ -797,19 +816,6 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           const f = frameRowsFor(active, r.id, where);
           if (f.length) framing.set(r.id, f);
         }
-        // The site also measures, without them, the frames signed for the
-        // state a control here starts from, for the control check below
-        // (PRV-34 fix #10).
-        const queried = new Map(framing);
-        if (!rm && state !== "default" && !def?.inFlight)
-          for (const r of g.rows) {
-            const at = { ...where, state: def?.from ?? "default" };
-            const f = frameRowsFor(active, r.id, at);
-            const ids = new Set((queried.get(r.id) ?? []).map((d) => d.id));
-            const more = f.filter((d) => !ids.has(d.id));
-            if (more.length)
-              queried.set(r.id, [...(queried.get(r.id) ?? []), ...more]);
-          }
         const capture = await siteCapture(
           opts,
           boards,
@@ -818,7 +824,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           state,
           rm,
           Object.keys(ref.tokens),
-          queried,
+          framing,
           async (page, cap, fonts) => {
             // In every state, motion on and reduced: a font a step or the
             // reduced-motion styles swap in is still the site's font. Each
@@ -940,7 +946,15 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
             still,
             s,
             unproven,
-            keyRowsFor(active, id, where)
+            keyRowsFor(active, id, where),
+            !rm && controlled.get(id)?.has(state)
+              ? [
+                  {
+                    expected: "a section and state no control is checked in",
+                    actual: controlled.get(id)!.get(state)!,
+                  },
+                ]
+              : []
           );
           failures.push(...resolved.failures);
           const { frames } = resolved;
@@ -1076,24 +1090,13 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
       for (const row of g.rows.filter((r) =>
         rowStates(sections, r, g.width).includes(state)
       )) {
-        // What changes inside a frame signed for the starting state is not
-        // the control's doing (PRV-34 fix #10).
-        const ids = frameRowsFor(active, row.id, {
-          state: from,
-          width: g.width,
-          theme: g.theme,
-        }).map((d) => d.id);
         failures.push(
           ...compareControl(
             row.id,
             { state, width: g.width, theme: g.theme },
             control,
             [refBy[from].rows[row.id], refBy[state].rows[row.id]],
-            controlSnapshots(
-              ids,
-              siteBy[from].rows[row.id],
-              siteBy[state].rows[row.id]
-            )
+            [siteBy[from].rows[row.id], siteBy[state].rows[row.id]]
           )
         );
       }
