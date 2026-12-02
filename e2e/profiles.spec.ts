@@ -275,13 +275,24 @@ test("selected work", async ({ browser, page }, testInfo) => {
       expect(built.work, label).toEqual(board.work);
       expect(built.work, label).toHaveLength(3);
       for (const [i, row] of built.work!.entries()) {
-        // A status word, the stack or start date, and a case study link.
+        // A status word, the stack, the start date, and a case study link.
         expect(STATUS_WORDS, `${label} row ${i}`).toContain(row.paragraphs[0]);
-        expect(
-          row.details.map(([k]) => k),
-          `${label} row ${i}`
-        ).toContain("Started");
+        const details = Object.fromEntries(row.details);
+        // Christine's board draws a stack on none of her rows but the
+        // Portfolio's "Tested with"; the board wins, and equality above holds
+        // her rows to it.
+        if (id === "seth")
+          expect(details["Stack"], `${label} row ${i} stack`).toBeTruthy();
+        expect(details["Started"], `${label} row ${i} start`).toBeTruthy();
         expect(row.titleHref, `${label} row ${i}`).toMatch(/^\/work\/[^/]+$/);
+        // The link leads to that project's own case study, which answers.
+        const slug = row.titleHref!.slice("/work/".length);
+        expect(
+          existsSync(path.join(ROOT, "content/projects", `${slug}.mdx`)),
+          `${label} row ${i}: ${row.titleHref} is a case study`
+        ).toBe(true);
+        const study = await page.request.get(row.titleHref!);
+        expect(study.status(), `${label} row ${i}: ${row.titleHref}`).toBe(200);
       }
       const statusWords = [...built.work!].map(
         (row) => row.paragraphs[1] ?? ""
@@ -449,6 +460,26 @@ test("profile gallery", async ({ page }, testInfo) => {
   expect(read("components/profile/Profile.tsx")).toMatch(
     /import Gallery[^;]*from "@\/components\/gallery\/Gallery"/
   );
+  // Each route renders the profile, and only the shared component draws a
+  // gallery, so the figure on each page below comes from Gallery.tsx.
+  for (const id of PERSONS) {
+    const route = read(`app/${id}/page.tsx`);
+    expect(route, id).toMatch(
+      /import Profile[^;]*from "@\/components\/profile\/Profile"/
+    );
+    expect(route, id).toContain("<Profile ");
+  }
+  const drawers = git([
+    "grep",
+    "-l",
+    "data-gallery=",
+    "--",
+    "app",
+    "components",
+  ])
+    .split("\n")
+    .filter(Boolean);
+  expect(drawers).toEqual(["components/gallery/Gallery.tsx"]);
   for (const id of PERSONS)
     for (const width of WIDTHS) {
       const label = `/${id} at ${width}`;
