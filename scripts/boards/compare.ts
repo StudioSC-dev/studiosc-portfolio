@@ -596,35 +596,44 @@ export function frameRenames(
   return out;
 }
 
-/** A frame's height difference and where its site element ends. */
+/** A frame's site box and its height difference (site less board). */
 export interface Fold {
-  bottom: number;
+  frame: Box;
   delta: number;
 }
 
-/**
- * An edge with the height of every frame it follows removed: the frame's
- * height on the site less its height on the board, for each frame whose site
- * element ends at or above the edge.
- */
-export const foldEdge = (edge: number, folds: Fold[]) =>
-  round(
-    edge - folds.reduce((t, f) => (edge >= f.bottom - EPS ? t + f.delta : t), 0)
-  );
+/** Within half a pixel: measured boxes are rounded. */
+const CONTAIN = 0.5;
 
-/** A site box with each of its edges folded (foldEdge). */
+/** Whether `box` encloses `inner` (the frame's own box encloses itself). */
+const encloses = (box: Box, inner: Box) =>
+  box[0] <= inner[0] + CONTAIN &&
+  box[1] <= inner[1] + CONTAIN &&
+  box[0] + box[2] >= inner[0] + inner[2] - CONTAIN &&
+  box[1] + box[3] >= inner[1] + inner[3] - CONTAIN;
+
+/**
+ * A site box with every frame's height difference removed, for each frame
+ * on its own: a box that encloses the frame (the frame itself, the section
+ * and the containers it is in) is that much shorter; a box that starts at or
+ * below the frame's end moves up by it, its height kept; any other box (one
+ * above the frame, or beside it and past its end) is left as it is, so its
+ * own height is still compared.
+ */
 export function foldBox(box: Box, folds: Fold[]): Box {
-  const top = foldEdge(box[1], folds);
-  const bottom = foldEdge(box[1] + box[3], folds);
-  return [box[0], top, box[2], round(bottom - top)];
+  const [x, , w] = box;
+  let [, y, , h] = box;
+  for (const f of folds) {
+    const end = f.frame[1] + f.frame[3];
+    if (encloses(box, f.frame)) h -= f.delta;
+    else if (box[1] >= end - CONTAIN) y -= f.delta;
+  }
+  return [x, round(y), w, round(h)];
 }
 
 /** The folds of a row's frames, in the row's own coordinates. */
 export const rowFolds = (frames: Frame[]): Fold[] =>
-  frames.map((f) => ({
-    bottom: f.site[1] + f.site[3],
-    delta: f.site[3] - f.board[3],
-  }));
+  frames.map((f) => ({ frame: f.site, delta: f.site[3] - f.board[3] }));
 
 /**
  * A row measure with its frames taken out: the keys inside them go, the
@@ -671,7 +680,8 @@ export function withoutFrames(
       radius: "",
     });
   const [x, y, w, h] = m.box;
-  const height = folds.length ? foldBox([x, 0, w, h], folds)[3] : h;
+  // The row encloses its frames: in its own coordinates it starts at 0, 0.
+  const height = folds.length ? foldBox([0, 0, w, h], folds)[3] : h;
   const out: RowMeasure = { ...m, box: [x, y, w, height], copy, keys };
   delete out.frames;
   delete out.frameCopy;
@@ -743,7 +753,7 @@ export function compareFrames(
   for (const f of frames) {
     const site: Box = [
       f.site[0],
-      foldEdge(f.site[1], folds),
+      foldBox(f.site, folds)[1],
       f.site[2],
       f.site[3],
     ];
@@ -764,8 +774,9 @@ export function compareFrames(
 
 /**
  * The site capture with the frames' height differences removed from every
- * row's top and bottom edge (foldEdge, page coordinates), for the gap lines
- * between sections: a gap keeps an endpoint above a frame's end as it is.
+ * row's box (foldBox, page coordinates), for the gap lines between
+ * sections: a row after a frame moves up, a row that encloses one is
+ * shorter, and a gap keeps an endpoint above a frame's end as it is.
  */
 export function foldCapture(
   capture: Capture,
@@ -776,7 +787,12 @@ export function foldCapture(
     if (!at) return [];
     return rowFolds(frames).map((f) => ({
       ...f,
-      bottom: at.box[1] + f.bottom,
+      frame: [
+        at.box[0] + f.frame[0],
+        at.box[1] + f.frame[1],
+        f.frame[2],
+        f.frame[3],
+      ] as Box,
     }));
   });
   if (!folds.length) return capture;

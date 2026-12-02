@@ -5834,6 +5834,83 @@ test.describe("fidelity harness", () => {
     ]);
   });
 
+  test("a frame folds only what encloses it or follows it", () => {
+    chromiumOnly();
+    // PRV-34 fix #3: a sibling beside the frame and past its end keeps its
+    // own height; growing 40px with the frame is reported, in the row and
+    // between sections.
+    const board = synthRow(
+      [0, 0, 300, 400],
+      [
+        synthKey("frame:0", [0, 100, 150, 200], true),
+        synthKey("text:0", [160, 150, 140, 200]),
+        synthKey("text:1", [0, 320, 100, 20]),
+      ]
+    );
+    const still = synthStill(board, { F1: ["frame:0", [0, 100, 150, 200]] });
+    const site = (grow: number) =>
+      synthStill(
+        synthRow(
+          [0, 0, 300, 440],
+          [
+            synthKey("frame:0", [0, 100, 150, 240], true),
+            synthKey("text:0", [160, 150, 140, 200 + grow]),
+            synthKey("text:1", [0, 360, 100, 20]),
+          ]
+        ),
+        { F1: ["frame:0", [0, 100, 150, 240]] }
+      );
+    const row = { ...FRAME_ROW, section: ["s"] };
+    expect(framedLines(row, board, still, site(0))).toEqual([]);
+    expect(framedLines(row, board, still, site(40))).toEqual([
+      "s [default, 1440, light] key text:0 height: expected 200, got 240",
+      "s [default, 1440, light] gap text:0 to text:1: expected -30, got -70",
+    ]);
+    const where = { state: "default", width: "1440", theme: "light" };
+    const page = (grow: number) => {
+      const ref: Capture = {
+        tokens: {},
+        motion: [],
+        rows: {
+          a: synthRow([0, 0, 100, 400], []),
+          b: { ...synthRow([200, 50, 100, 300], []), order: 1 },
+          c: { ...synthRow([0, 420, 100, 50], []), order: 2 },
+        },
+      };
+      const cap: Capture = {
+        tokens: {},
+        motion: [],
+        rows: {
+          a: synthRow([0, 0, 100, 440], []),
+          b: { ...synthRow([200, 50, 100, 300 + grow], []), order: 1 },
+          c: { ...synthRow([0, 460, 100, 50], []), order: 2 },
+        },
+      };
+      const frames = [
+        {
+          id: "F1",
+          boardKey: "frame:0",
+          board: [0, 100, 100, 200] as Box4,
+          boardInner: [],
+          siteKey: "frame:0",
+          site: [0, 100, 100, 240] as Box4,
+          siteInner: [],
+        },
+      ];
+      return compareLayout(
+        where,
+        ["a", "b", "c"],
+        new Set(["a", "b", "c"]),
+        ref,
+        foldCapture(cap, [{ row: "a", frames }])
+      ).map(describeFailure);
+    };
+    expect(page(0)).toEqual([]);
+    expect(page(40)).toEqual([
+      "c [default, 1440, light] gap after b: expected 70, got 30",
+    ]);
+  });
+
   test("D17 is the owner's signed frame row", async ({ browser }) => {
     chromiumOnly();
     test.setTimeout(10 * 60_000);
