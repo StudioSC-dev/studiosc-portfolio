@@ -2160,6 +2160,32 @@ test.describe("fidelity harness", () => {
             ]);
         }
       }
+      // PRV-34 fix #5: the committed markup stands for the board only in a
+      // state that runs no step on it; a frame row in another is refused.
+      const stepped = await check(
+        browser,
+        null,
+        rowsIn(["fx/gallery"], ["gallery-2"]),
+        framed({ ...frameRow, state: ["gallery-2"] })
+      );
+      for (const c of COMBOS)
+        expect(
+          stepped.failures
+            .filter(
+              (f) =>
+                f.width === c.width &&
+                f.theme === c.theme &&
+                f.property.startsWith("frame ")
+            )
+            .map(describeFailure),
+          `stepped state at ${c.width} ${c.theme}`
+        ).toEqual(
+          // The markup also differs from gallery-2's reference (its photo),
+          // which the static guard names too.
+          expect.arrayContaining([
+            `fx/gallery [gallery-2, ${c.width}, ${c.theme}] frame F1 board: expected a state the committed markup shows, got the board runs "Next photo" for gallery-2`,
+          ])
+        );
 
       // PRV-29: a holly-style deck whose transition really changes direction
       // still regenerates to a different spec.json. Each photo slides in on
@@ -6014,6 +6040,57 @@ test.describe("fidelity harness", () => {
       "a [default, 1440, light] frame F1 built: expected an element no other frame row's element holds or is in, got holding the element of frame F2 (b)",
     ]);
     expect([...across.sections].sort()).toEqual(["a", "b"]);
+  });
+
+  test("a frame row holds only where the markup is the board", () => {
+    chromiumOnly();
+    // PRV-34 fix #5: in the markup a note is inside the figure, but the
+    // board's state moved it below, keeping its key, label and copy order.
+    // The site keeps it inside, so leaving it out on both sides would pass;
+    // the row is refused instead.
+    const ref = synthRow(
+      [0, 0, 100, 400],
+      [
+        synthKey("frame:0", [0, 100, 100, 200], true),
+        synthKey("text:0", [0, 310, 100, 20]),
+      ]
+    );
+    const markup = synthRow(ref.box, [
+      synthKey("frame:0", [0, 100, 100, 200], true),
+      synthKey("text:0", [0, 250, 100, 20]),
+    ]);
+    const still = synthStill(markup, { F1: ["frame:0", [0, 100, 100, 200]] });
+    expect(still.frames!.F1.inner).toEqual(["text:0"]);
+    const site = synthStill(
+      synthRow(ref.box, [
+        synthKey("frame:0", [0, 100, 100, 200], true),
+        synthKey("text:0", [0, 250, 100, 20]),
+      ]),
+      { F1: ["frame:0", [0, 100, 100, 200]] }
+    );
+    const row = { ...FRAME_ROW, section: ["s"] };
+    expect(framedLines(row, ref, still, site)).toEqual([
+      "s [default, 1440, light] frame F1 board: expected the keys inside figure inside it in spec.json, got text:0 is outside it",
+    ]);
+    // A state the board runs steps for is refused by name.
+    const where = { state: "open", width: "1440", theme: "light" };
+    const inside = synthStill(ref, { F1: ["frame:0", [0, 100, 100, 200]] });
+    expect(
+      resolveFrames("s", where, [row], ref, inside, inside, null).failures
+    ).toEqual([]);
+    expect(
+      resolveFrames(
+        "s",
+        where,
+        [row],
+        ref,
+        inside,
+        inside,
+        'the board runs "Open" for open'
+      ).failures.map(describeFailure)
+    ).toEqual([
+      's [open, 1440, light] frame F1 board: expected a state the committed markup shows, got the board runs "Open" for open',
+    ]);
   });
 
   test("D17 is the owner's signed frame row", async ({ browser }) => {

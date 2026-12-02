@@ -57,7 +57,7 @@ import {
   type Theme,
   type Width,
 } from "./model";
-import { pendingFor, rowStates } from "./plan";
+import { hiddenFor, pendingFor, rowStates } from "./plan";
 
 export interface Only {
   rows?: string[];
@@ -904,7 +904,26 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
               stillRow(opts.browser, boards, g.board, g.width, row, queries)
             );
           const still = await stills.get(at)!;
-          const resolved = resolveFrames(id, where, rows, b, still, s);
+          // The committed markup is the board only where nothing is done to
+          // it for this state (PRV-34 fix #5).
+          const steps = def?.toggleTheme
+            ? sections.theme[g.theme]
+            : stepsFor(def, "board");
+          const hides = hiddenFor(active, boards.merged, [row], where, pending);
+          const unproven = steps.length
+            ? `the board runs ${describeSteps(steps)} for ${label}`
+            : hides.length
+              ? `the board hides ${hides.map((h) => h.selector).join(", ")}`
+              : null;
+          const resolved = resolveFrames(
+            id,
+            where,
+            rows,
+            b,
+            still,
+            s,
+            unproven
+          );
           failures.push(...resolved.failures);
           const { frames } = resolved;
           if (!frames.length) continue;

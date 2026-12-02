@@ -528,8 +528,10 @@ export function frameOverlaps(
  * The frame rows of a section here, resolved: each selector must match
  * exactly one element on its side, the board's must be a key element of the
  * reference, and the board's markup must be the one the reference measured
- * (`still`, the committed board measured without the runtime). Every
- * failure names the frame row. A section any frame row of which fails is
+ * (`still`, the committed board measured without the runtime), in a state
+ * that markup shows (`unproven` says why not), with every key inside the
+ * frame in the markup inside it in the reference too. Every failure names
+ * the frame row. A section any frame row of which fails is
  * compared as if no frame row applied.
  */
 export function resolveFrames(
@@ -538,7 +540,8 @@ export function resolveFrames(
   rows: Deviation[],
   ref: RowMeasure,
   still: RowMeasure | null,
-  site: RowMeasure
+  site: RowMeasure,
+  unproven: string | null = null
 ): { frames: Frame[]; failures: Failure[] } {
   const failures: Failure[] = [];
   const frames: Frame[] = [];
@@ -559,6 +562,12 @@ export function resolveFrames(
     const bCount = b?.count ?? 0;
     const sCount = s?.count ?? 0;
     let ok = true;
+    // The static markup stands for the reference only where the board
+    // draws the section as committed: no state step, nothing hidden.
+    if (unproven) {
+      push(d, "board", "a state the committed markup shows", unproven);
+      ok = false;
+    }
     if (differs) {
       push(d, "board", "the committed markup spec.json measured", differs);
       ok = false;
@@ -627,6 +636,21 @@ export function resolveFrames(
         "board",
         "a key element, which the reference measures",
         `${d.board} matches no key element`
+      );
+      continue;
+    }
+    // What the markup holds inside the frame, the reference measured
+    // inside it too.
+    const outside = (b!.inner ?? []).find((k) => {
+      const key = ref.keys.find((x) => x.key === k);
+      return !key || !encloses(boardKey.box, key.box);
+    });
+    if (outside) {
+      push(
+        d,
+        "board",
+        `the keys inside ${d.board} inside it in spec.json`,
+        `${outside} is outside it`
       );
       continue;
     }
