@@ -40,6 +40,22 @@ the board's value, within the usual tolerance, is then required.
   measured in each state, width and theme, every edge that follows it in the page is compared with Δ removed, and
   nothing else: the keys after it in its section, the section's height, and the gap lines of the sections after it,
   each gap through its two endpoints. A `frame` row suppresses no failure of its own.
+- `rows` rows let a list hold posts the board doesn't draw. The board value is a row selector on the board and the built
+  value a row selector on the site, each scoped to the row's section; each must match at least one row. Rows are
+  matched one to one by the post they link to: a board row's title, as the reference labels it, is resolved through
+  the board's own script data to its `href`, and a built row's by its title link's `href`. A title missing from the
+  data or given to more than one post, a built row without a title link, a post twice on either side, a board row
+  without its built row, and a different order all fail. A built row whose post the board doesn't draw is an extra
+  row. It must look like a board row of the same roles in the same state, width and theme: its left edge and width
+  and each role's left edge within a key's tolerance; each role (title, date, summary, project) present, in the same
+  font family, size, weight and colour; the same spacing between roles, however its lines wrap; and the board's row
+  gap, from two consecutive board rows, to its neighbours. Its height and copy are not compared, and its copy, key
+  elements and motion are left out of the section's comparison. Every edge after it in the page moves up by its
+  height and one board row gap, through the section's height and the gap lines of the sections after it, each gap
+  through its two endpoints. The list's count line must give the rows shown and, while filtered, the rows of its
+  default state in the same run; its right edge must be within a key's tolerance, its type and colour are compared
+  as the board's, and it then reads as the board's. Any other failure leaves the section compared as if unsigned.
+  A `rows` row suppresses no failure of its own.
 - Any other property suppresses the failure that names exactly that property, board value and built value.
 
 The dark desktop home board is a still frame: the site plays the opening animation in dark as it does in light
@@ -68,3 +84,4 @@ PRV-22 seeds the rows below. A row applies once the owner signs and dates it in 
 | D15 | home/plate-dashboards | default, default-rm | 1440, 390 | light, dark | `later` | `a[href="#seth"], a[href="#christine"]` | `text` | the credit line "Built by Seth · Tested by Christine" ships as plain text until PRV-8 links the names | owner, 2026-11-26 | PRV-8 |
 | D16 | home/plate-finance-interior, home/plate-ai-interior | tab-finance, tab-finance-rm, plate-next, plate-next-rm, tab-ai, tab-ai-rm | 1440, 390 | light, dark | `font` | `IBM Plex Sans` | `ibmPlexSans sha256:ac171bbd1451a7cdcbb5a2322bc2c3d27811b7e1d60a25c2970a7e72a3789dab` | the cut keeps the fragment font under the 40 KiB gate with the peso sign (owner ruling 2026-11-27) | owner, 2026-11-27 | - |
 | D17 | post-work/article | default, default-rm | 1440, 390 | light, dark | `frame` | `figure` | `figure:not([aria-busy])` | the post's diagram is Mermaid generated from its own MDX; the board draws a static flowchart (owner, 2026-12-01) (default-rm added by the owner, 2026-12-02) | owner, 2026-12-01 | - |
+| D18 | blog-work/list | default, default-rm, filter-tt, filter-tt-rm, filter-cc, filter-cc-rm, filter-site, filter-site-rm, filter-workflow, filter-workflow-rm | 1440, 390 | light, dark | `rows` | `ol > sc-for > li` | `ol > li` | blog lists hold posts published after the boards were drawn; each extra post must look like a board row (owner, 2026-12-02) | owner, 2026-12-02 | - |

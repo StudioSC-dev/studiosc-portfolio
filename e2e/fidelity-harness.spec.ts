@@ -6781,6 +6781,112 @@ test.describe("fidelity harness", () => {
     );
   });
 
+  test("D18 is the owner's signed rows row", async ({ browser }) => {
+    chromiumOnly();
+    test.setTimeout(10 * 60_000);
+    const boards = loadBoards(BOARDS);
+    const d18 = boards.deviations.find((d) => d.id === "D18");
+    expect(d18, "D18 in the committed register").toBeDefined();
+    // Every cell as AC5 writes it, in the register's text and as parsed.
+    expect(d18Problems(d18!)).toEqual([]);
+    expect(isAccepted(d18!)).toBe(true);
+    const text = readFileSync(path.join(BOARDS, "deviations.md"), "utf8");
+    expect(text.split("\n").filter((l) => /^\|\s*D18\s*\|/.test(l))).toEqual([
+      D18_LINE,
+    ]);
+    // Planted: a change to any one cell is caught.
+    for (const [field, value] of [
+      ["section", ["blog-work/list", "blog-life/list"]],
+      ["state", D18.state.filter((s) => s !== "filter-tt-rm")],
+      ["width", ["1440"]],
+      ["theme", ["light"]],
+      ["property", "frame"],
+      ["board", "ol > li"],
+      ["built", "li"],
+      ["from", "blog lists hold posts"],
+      ["accepted", "owner, 2026-12-01"],
+      ["expires", "PRV-14"],
+    ] as const)
+      expect(d18Problems({ ...d18!, [field]: value }), field).toEqual([field]);
+    // The register's header list describes the kind.
+    const prose = text
+      .split("\n")
+      .filter((l) => !l.trim().startsWith("|"))
+      .join("\n");
+    expect(prose).toMatch(
+      /^- `rows` rows let a list hold posts the board doesn't draw\./m
+    );
+    // AC1: D18 covers exactly the inventory, the section's states with
+    // their reduced-motion variants, and the ticket records it.
+    const row = boards.sections.rows.find((r) => r.id === "blog-work/list")!;
+    expect(row.states).toEqual(Object.keys(D18_INVENTORY));
+    expect([...d18!.state].sort()).toEqual(
+      Object.keys(D18_INVENTORY)
+        .flatMap((s) => [s, `${s}-rm`])
+        .sort()
+    );
+    const ticket = readFileSync(path.join(ROOT, PRV35_TICKET), "utf8");
+    for (const width of WIDTHS)
+      for (const [state, inv] of Object.entries(D18_INVENTORY)) {
+        const box = D18_COUNT_BOX(width, state !== "default");
+        const board = row.sources[width]!.light.board;
+        expect(ticket, `${width} ${state}`).toContain(
+          `| ${state === "default" ? `\`${board}\` (${width}) ` : ""}| \`${state}\` | ${inv.rows} | \`${inv.count}\` | ${box.join(", ")} |`
+        );
+      }
+    // Each state's reference: every title link resolves through the board's
+    // own data to one post, the rows and the count line are the inventory's.
+    for (const width of WIDTHS)
+      for (const theme of THEMES) {
+        const board = row.sources[width]![theme].board;
+        const html = readFileSync(path.join(BOARDS, board), "utf8");
+        const titles = boardTitles(html);
+        expect(titles.size, board).toBe(20);
+        for (const [state, inv] of Object.entries(D18_INVENTORY))
+          for (const rm of [false, true]) {
+            const key = `${theme}/${stateName(state, { rm })}`;
+            const ref = boards.spec.boards[board].captures[key].rows[row.id]!;
+            const heads = ref.keys.filter((k) => k.key.startsWith("heading:"));
+            const links = ref.keys.filter(
+              (k) =>
+                k.key.startsWith("control:") &&
+                heads.some(
+                  (h) =>
+                    h.label === k.label &&
+                    h.box[1] <= k.box[1] &&
+                    k.box[1] < h.box[1] + h.box[3]
+                )
+            );
+            expect(links, `${board} ${key}`).toHaveLength(inv.rows);
+            for (const l of links)
+              expect(
+                titles.get(l.label),
+                `${board} ${key} ${l.label}`
+              ).toHaveLength(1);
+            const count = ref.keys.find((k) => k.key === "text:1")!;
+            expect(count.label, `${board} ${key}`).toBe(inv.count);
+            expect(count.box, `${board} ${key}`).toEqual(
+              D18_COUNT_BOX(width, state !== "default")
+            );
+          }
+        // The board selector picks the list's row in the committed markup
+        // (its sc-for template); planted, the built selector picks none.
+        const still = await stillRow(browser, boards, board, width, row, [
+          { id: "D18", selector: d18!.board },
+          { id: "built", selector: d18!.built },
+        ]);
+        expect(still!.frames!.D18.count, board).toBeGreaterThanOrEqual(1);
+        expect(still!.frames!.built.count, board).toBe(0);
+      }
+    // Planted: a title the data gives twice, or not at all, does not
+    // resolve to one post.
+    const twice = boardTitles(
+      '[{"title": "Same", "href": "/blog/a"}, {"title": "Same", "href": "/blog/b"}]'
+    );
+    expect(twice.get("Same")).toEqual(["/blog/a", "/blog/b"]);
+    expect(twice.get("Other")).toBeUndefined();
+  });
+
   test("a rows row allows posts the board doesn't draw", async ({
     browser,
   }) => {
@@ -7143,6 +7249,71 @@ test.describe("fidelity harness", () => {
     ).toEqual([
       "s [default, 1440, light] motion heading:2 fade-in duration: expected 300ms, got 600ms",
     ]);
+  });
+
+  test("PRV-35 changes only scoped paths", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv35(range), PRV35_ONLY);
+    const fork = forkOf(range!);
+    const changed = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${range!.base}...${range!.head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    expect(changed).toContain(PRV35_TICKET);
+    const show = (sha: string, p: string) => git(["show", `${sha}:${p}`]);
+    const was = show(fork, REGISTER);
+    const now = show(range!.head, REGISTER);
+    expect(prv35Problems(changed, was, now)).toEqual([]);
+    // The references, the manifest and the sections as at the base.
+    const object = (sha: string, p: string) =>
+      git(["rev-parse", `${sha}:${p}`]).trim();
+    for (const p of [
+      "docs/boards/spec.json",
+      "docs/boards/ref",
+      "docs/boards/manifest.json",
+      "docs/boards/sections.json",
+    ])
+      expect(object(range!.head, p), p).toBe(object(fork, p));
+    // The tolerances as at the base.
+    const compareTs = "scripts/boards/compare.ts";
+    expect(tolerances(show(range!.head, compareTs))).toBe(
+      tolerances(show(fork, compareTs))
+    );
+    // Planted: a path outside the scope, a changed row besides D18, an edit
+    // to the prose besides the kind, and a changed tolerance are reported.
+    expect(
+      prv35Problems([...changed, "components/blog/WorkList.tsx"], was, now)
+    ).toEqual(["components/blog/WorkList.tsx: outside PRV-35's scope"]);
+    expect(
+      prv35Problems([...changed, "docs/boards/sections.json"], was, now)
+    ).toEqual(["docs/boards/sections.json: outside PRV-35's scope"]);
+    const d17 = now.split("\n").find((l) => /^\|\s*D17\s*\|/.test(l))!;
+    expect(
+      prv35Problems(
+        changed,
+        was,
+        now.replace(d17, d17.replace("| - |", "| PRV-14 |"))
+      )
+    ).toEqual([`${REGISTER}: changes beyond the rows kind and D18`]);
+    expect(
+      prv35Problems(
+        changed,
+        was,
+        now.replace(
+          "PRV-22 seeds the rows below.",
+          "PRV-22 seeded the rows below."
+        )
+      )
+    ).toEqual([`${REGISTER}: changes beyond the rows kind and D18`]);
+    const head = show(range!.head, compareTs);
+    expect(tolerances(head.replace("key: 2,", "key: 3,"))).not.toBe(
+      tolerances(head)
+    );
   });
 
   test("PRV-30 changes only scoped paths", () => {
@@ -8815,6 +8986,108 @@ const d17Problems = (d: Deviation) =>
   );
 
 // --- PRV-35: rows rows ------------------------------------------------------
+
+const PRV35_TICKET = "docs/tickets/PRV-35.md";
+const PRV35_ONLY = "PRV-35's checks run on the PR that adds its ticket";
+
+/** Whether the run is PRV-35's PR: its head adds the ticket. */
+const onPrv35 = (range: PrRange | null) =>
+  !!range &&
+  !existsAt(range.base, PRV35_TICKET) &&
+  existsAt(range.head, PRV35_TICKET);
+
+/**
+ * PRV-35's scope (AC9): scripts/boards/ and the fidelity spec it feeds, the
+ * register, the harness and the ticket.
+ */
+const inPrv35Scope = (f: string) =>
+  f.startsWith("scripts/boards/") ||
+  [
+    "e2e/fidelity.spec.ts",
+    REGISTER,
+    "e2e/fidelity-harness.spec.ts",
+    PRV35_TICKET,
+  ].includes(f);
+
+/**
+ * What PRV-35's PR changes beyond its scope: each path outside it, and a
+ * register that is not the base's text with the rows kind's description
+ * added right before the catch-all property line and D18 added as the last
+ * row.
+ */
+function prv35Problems(changed: string[], was: string, now: string): string[] {
+  const out = changed
+    .filter((f) => !inPrv35Scope(f))
+    .map((f) => `${f}: outside PRV-35's scope`);
+  const lines = now.split("\n");
+  const start = lines.findIndex((l) => l.startsWith("- `rows` rows"));
+  const end = lines.findIndex((l, i) => i > start && !l.startsWith("  "));
+  const row = lines.findIndex((l) => /^\|\s*D18\s*\|/.test(l));
+  const last = lines.map((l) => l.startsWith("|")).lastIndexOf(true);
+  if (
+    start < 0 ||
+    !lines[end]?.startsWith("- Any other property") ||
+    row !== last ||
+    lines[row] !== D18_LINE ||
+    lines.filter((_, i) => (i < start || i >= end) && i !== row).join("\n") !==
+      was
+  )
+    out.push(`${REGISTER}: changes beyond the rows kind and D18`);
+  return out;
+}
+
+/** D18 as AC5 writes it, with the states the 2026-12-02 amendment decided. */
+const D18: Deviation = {
+  id: "D18",
+  section: ["blog-work/list"],
+  state: [
+    "default",
+    "default-rm",
+    "filter-tt",
+    "filter-tt-rm",
+    "filter-cc",
+    "filter-cc-rm",
+    "filter-site",
+    "filter-site-rm",
+    "filter-workflow",
+    "filter-workflow-rm",
+  ],
+  width: ["1440", "390"],
+  theme: ["light", "dark"],
+  property: "rows",
+  board: "ol > sc-for > li",
+  built: "ol > li",
+  from: "blog lists hold posts published after the boards were drawn; each extra post must look like a board row (owner, 2026-12-02)",
+  accepted: "owner, 2026-12-02",
+  expires: null,
+};
+const D18_LINE =
+  "| D18 | blog-work/list | default, default-rm, filter-tt, filter-tt-rm, filter-cc, filter-cc-rm, filter-site, filter-site-rm, filter-workflow, filter-workflow-rm | 1440, 390 | light, dark | `rows` | `ol > sc-for > li` | `ol > li` | blog lists hold posts published after the boards were drawn; each extra post must look like a board row (owner, 2026-12-02) | owner, 2026-12-02 | - |";
+
+/** The fields in which a register row differs from D18 as AC5 writes it. */
+const d18Problems = (d: Deviation) =>
+  (Object.keys(D18) as (keyof Deviation)[]).filter(
+    (k) => !isDeepStrictEqual(d[k], D18[k])
+  );
+
+/**
+ * The amendment's inventory (AC1): each covered state's board rows and its
+ * count line, at both widths, as the reference measures them.
+ */
+const D18_INVENTORY: Record<string, { rows: number; count: string }> = {
+  default: { rows: 20, count: "20 posts" },
+  "filter-tt": { rows: 9, count: "9 of 20 posts" },
+  "filter-cc": { rows: 4, count: "4 of 20 posts" },
+  "filter-site": { rows: 3, count: "3 of 20 posts" },
+  "filter-workflow": { rows: 4, count: "4 of 20 posts" },
+};
+/** The count key's box by width: filtered or not at 1440, one at 390. */
+const D18_COUNT_BOX = (width: string, filtered: boolean): Box4 =>
+  width === "390"
+    ? [16, 300, 358, 20]
+    : filtered
+      ? [1227, 304, 93, 24]
+      : [1259, 304, 61, 24];
 
 /** A post row on a synthetic blog list (PRV-35), with optional styles. */
 interface ListPost {
