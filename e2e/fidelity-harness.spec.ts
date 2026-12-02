@@ -6648,6 +6648,29 @@ test.describe("fidelity harness", () => {
     expect(expiryVariantChecks(wrongDark).problems).toContainEqual(
       `${RANGE_DARK} dark tab-finance home/range: one shot for [D13] (dark/tab-finance+pre-D11+D13) and [D14] (dark/tab-finance+pre-D14)`
     );
+    // PRV-36 (sol#1): a row the boards draw, removed from both sides of
+    // its merges (Dashboards at light desktop default, motion on), is
+    // still a control that disagrees; only D19's interiors under D11 are
+    // skipped.
+    const gone = structuredClone(preExpiry);
+    let removed = 0;
+    for (const [k, c] of Object.entries(gone.spec.boards[RANGE_LIGHT].captures))
+      if (
+        keyParts(k).state === "default" &&
+        !keyParts(k).rm &&
+        c.rows[DASHBOARDS]
+      ) {
+        delete c.rows[DASHBOARDS];
+        removed++;
+      }
+    expect(removed, "Dashboards captures removed").toBeGreaterThan(1);
+    expect(expiryVariantChecks(gone).problems).toContainEqual(
+      expect.stringMatching(
+        new RegExp(
+          `^${escapeRe(`${RANGE_DARK} + ${RANGE_LIGHT} default +PRV-8 [D15] ${DASHBOARDS}: its controls disagree`)}`
+        )
+      )
+    );
     // Every expiring deviation, lifted, draws more somewhere.
     const expiring = deviations
       .filter(
@@ -9334,6 +9357,30 @@ function d9HeaderKept(
 }
 
 /**
+ * PRV-36: a merge that lifts only D19, read where D11 is pending on both
+ * sides, on one of D19's interiors, which D11 leaves undrawn on both sides.
+ * Only this case is skipped as a control in expiryVariantChecks.
+ */
+function d11HidesD19Interior(
+  row: string,
+  lifted: string[],
+  a: { pending: string[] },
+  b: { pending: string[] },
+  ca: Capture,
+  cb: Capture
+): boolean {
+  return (
+    D19_INTERIORS.includes(row) &&
+    lifted.length === 1 &&
+    lifted[0] === "D19" &&
+    a.pending.includes("D11") &&
+    b.pending.includes("D11") &&
+    !ca.rows[row] &&
+    !cb.rows[row]
+  );
+}
+
+/**
  * AC2 over a boards directory: every variant the check reads, per board,
  * theme, state and motion setting, judged against the register and against
  * its controls. Returns the problems, the deviations each merge reveals and
@@ -9487,11 +9534,15 @@ function expiryVariantChecks(boards: BoardsDir) {
                   byId(id).section.filter(onBoard)
                 )
               )) {
-                // A stage where another signed row leaves the target out on
-                // both sides (D11 removes the plates' contents until PRV-6,
-                // so D19's interiors are undrawn there) shows nothing about
-                // this merge: it is no control.
-                if (!ca.rows[r] && !cb.rows[r]) continue;
+                // D11 removes the Finance, Sites and Testing plates'
+                // contents until PRV-6, so where it is pending on both sides
+                // D19's interiors are undrawn and lifting D19 shows nothing:
+                // that is no control. Any other row missing on both sides
+                // still counts.
+                if (
+                  d11HidesD19Interior(r, [...lifted, ...copies], a, b, ca, cb)
+                )
+                  continue;
                 const merge = `${where.state} +${t} [${[...lifted, ...copies].join("+")}] ${r}`;
                 const g = `${family(bt)} ${merge}`;
                 const c = controls.get(g) ?? {
