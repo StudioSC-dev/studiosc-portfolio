@@ -7127,6 +7127,7 @@ test.describe("real-board regeneration across host speeds", () => {
             ["--board", c.board],
             script
           );
+          skipWhenStoppedBusy(run);
           expect(run.status, `${c.board}, ${condition}: ${run.stderr}`).toBe(0);
           return filedIn(readSpec(path.join(work, "spec.json")), c);
         } finally {
@@ -7219,6 +7220,7 @@ test.describe("real-board regeneration across host speeds", () => {
             { BOARDS_CACHE: path.join(ROOT, ".cache/boards"), ...extra },
             ["--board", board]
           );
+          skipWhenStoppedBusy(run);
           expect(run.status, `${board}, ${label}: ${run.stderr}`).toBe(0);
         }
         expect(
@@ -9895,6 +9897,18 @@ const NO_RUNTIME_33 = "the pinned canvas runtime is not in .cache/boards/";
 function skipWhenBusy() {
   const busy = hostBusy();
   test.skip(busy !== null, busy ?? "");
+}
+
+/** The busy-host guard's refusal, with its load reading, in a run's stderr. */
+const BUSY_STOP = /the host is busy \(1-minute load [^\n]*/;
+
+/**
+ * Skips, as skipWhenBusy does, when a real board's regeneration stopped
+ * partway because the host became busy meanwhile (`hostBusy`).
+ */
+function skipWhenStoppedBusy(run: { status: number | null; stderr: string }) {
+  const busy = run.status === 0 ? null : BUSY_STOP.exec(run.stderr);
+  test.skip(busy !== null, busy?.[0] ?? "");
 }
 
 /**
