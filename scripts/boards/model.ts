@@ -197,6 +197,9 @@ export interface FrameMeasure {
   count: number;
   /** The one match fails the harness's visibility check (PRV-34 fix). */
   hidden?: boolean;
+  /** The element's id on its page, and its ancestors' ids, nearest first. */
+  el?: number;
+  path?: number[];
   box?: [number, number, number, number];
   key?: string | null;
   inner?: string[];

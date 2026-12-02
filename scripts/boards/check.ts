@@ -32,6 +32,7 @@ import {
   compareReducedMotion,
   compareRow,
   foldCapture,
+  frameOverlaps,
   frameRowsFor,
   framedMotion,
   framedRows,
@@ -909,6 +910,20 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           if (!frames.length) continue;
           framed.set(id, { frames, ...framedRows(frames, b, still!, s) });
         }
+        // One page, one fold per element: a section whose frame overlaps
+        // another section's is compared without its frames.
+        const overlaps = frameOverlaps(
+          where,
+          [...framed].flatMap(([section, f]) =>
+            f.frames.map((x) => ({
+              section,
+              id: x.id,
+              site: capture.rows[section]!.frames![x.id],
+            }))
+          )
+        );
+        failures.push(...overlaps.failures);
+        for (const section of overlaps.sections) framed.delete(section);
         for (const row of rowsHere) {
           result.checked.push(`${row.id} ${label} ${g.width} ${g.theme}`);
           if (!def?.inFlight) {

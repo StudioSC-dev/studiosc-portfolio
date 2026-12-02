@@ -6,6 +6,7 @@
 import type {
   Capture,
   Deviation,
+  FrameMeasure,
   KeyMeasure,
   Motion,
   Row,
@@ -481,6 +482,49 @@ const elements = (n: number) =>
   n === 0 ? "no element" : n === 1 ? "1 element" : `${n} elements`;
 
 /**
+ * How one frame row's element stands to another's on the same page: the
+ * same element, inside it, or holding it. Null when they are apart, so each
+ * height difference is folded once.
+ */
+export function frameOverlap(a: FrameMeasure, b: FrameMeasure): string | null {
+  if (a.el === undefined || b.el === undefined) return null;
+  if (a.el === b.el) return "the same element as";
+  if (a.path?.includes(b.el)) return "inside the element of";
+  if (b.path?.includes(a.el)) return "holding the element of";
+  return null;
+}
+
+/**
+ * The frame rows whose built elements overlap another section's on the
+ * site page (frameOverlap): each pair is named on both rows, and the
+ * sections those rows are in are compared without their frames.
+ */
+export function frameOverlaps(
+  where: Where,
+  entries: { section: string; id: string; site: FrameMeasure }[]
+): { failures: Failure[]; sections: Set<string> } {
+  const failures: Failure[] = [];
+  const sections = new Set<string>();
+  for (let i = 0; i < entries.length; i++)
+    for (let j = i + 1; j < entries.length; j++) {
+      const a = entries[i];
+      const b = entries[j];
+      if (a.section === b.section) continue;
+      const how = frameOverlap(a.site, b.site);
+      if (!how) continue;
+      sections.add(a.section).add(b.section);
+      failures.push({
+        section: a.section,
+        ...where,
+        property: `frame ${a.id} built`,
+        expected: "an element no other frame row's element holds or is in",
+        actual: `${how} frame ${b.id} (${b.section})`,
+      });
+    }
+  return { failures, sections };
+}
+
+/**
  * The frame rows of a section here, resolved: each selector must match
  * exactly one element on its side, the board's must be a key element of the
  * reference, and the board's markup must be the one the reference measured
@@ -546,6 +590,34 @@ export function resolveFrames(
         "a hidden element"
       );
       ok = false;
+    }
+    if (!ok) continue;
+    // Each element is one frame row's: two rows on one element, or one
+    // inside another, would take its height difference out twice.
+    for (const other of rows) {
+      if (other === d) break;
+      const ob = still?.frames?.[other.id];
+      const os = site.frames?.[other.id];
+      const onBoard = ob && frameOverlap(b!, ob);
+      const onSite = os && frameOverlap(s!, os);
+      if (onBoard) {
+        push(
+          d,
+          "board",
+          "an element no other frame row's element holds or is in",
+          `${onBoard} frame ${other.id}`
+        );
+        ok = false;
+      }
+      if (onSite) {
+        push(
+          d,
+          "built",
+          "an element no other frame row's element holds or is in",
+          `${onSite} frame ${other.id}`
+        );
+        ok = false;
+      }
     }
     if (!ok) continue;
     const boardKey = b!.key ? ref.keys.find((k) => k.key === b!.key) : null;

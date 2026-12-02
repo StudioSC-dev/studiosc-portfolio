@@ -19,6 +19,23 @@
   /** Every animation already noted, so a sweep never notes one twice. */
   const seen = new WeakSet();
   let recording = true;
+  /**
+   * A number for each element, the same for the page's life, so a frame
+   * row's element can be told apart from another's, and a motion's frame
+   * from the one finally measured (PRV-34).
+   */
+  const ids = new WeakMap();
+  let nextId = 0;
+  const idOf = (el) => {
+    if (!ids.has(el)) ids.set(el, ++nextId);
+    return ids.get(el);
+  };
+  /** The ids of an element's ancestors, nearest first. */
+  const pathOf = (el) => {
+    const out = [];
+    for (let p = el.parentElement; p; p = p.parentElement) out.push(idOf(p));
+    return out;
+  };
 
   const round = (n, d = 2) => {
     const f = 10 ** d;
@@ -600,9 +617,9 @@
   /**
    * A row's frame rows (PRV-34): for each, how many elements its selector
    * matches and, when it is exactly one, whether it is shown (a hidden one
-   * is flagged and goes no further), that element's box (relative to the
-   * row, as keys are), the key it is (null when it is none) and the keys
-   * inside it. `frameCopy` is the row's copy without every frame that
+   * is flagged and goes no further), that element's id and its ancestors'
+   * (idOf, pathOf), its box (relative to the row, as keys are), the key it
+   * is (null when it is none) and the keys inside it. `frameCopy` is the row's copy without every frame that
    * matched once.
    */
   const framesOf = (row, els, excluded, keys, origin) => {
@@ -623,6 +640,8 @@
       const hit = keys.find((k) => k.el === el);
       frames[f.id] = {
         count: 1,
+        el: idOf(el),
+        path: pathOf(el),
         box: [
           round(r.left + scrollX - origin.x),
           round(r.top + scrollY - origin.y),

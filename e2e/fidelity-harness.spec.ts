@@ -39,6 +39,8 @@ import {
   compareRow,
   describe as describeFailure,
   foldCapture,
+  frameOverlap,
+  frameOverlaps,
   framedRows,
   resolveFrames,
   rowMotion,
@@ -987,6 +989,48 @@ test.describe("fidelity harness", () => {
       expect(bad.failures.map(describeFailure)).toEqual([
         "r [default, 1440, light] frame F built: expected one shown element matching figure, got a hidden element",
       ]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("frame rows on one element, or one inside another, are named", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    // PRV-34 fix #4: each element is one frame row's, so its height
+    // difference is folded once.
+    const page = await framePage(
+      browser,
+      '<section id="r"><article id="a"><figure id="f" style="height:200px"><p>Inside</p></figure></article><figure id="g" style="height:50px"></figure></section>'
+    );
+    try {
+      const m = await measureFrames(page, {
+        id: "r",
+        selector: "#r",
+        frames: [
+          { id: "A", selector: "#f" },
+          { id: "B", selector: "#r > article > figure" },
+          { id: "C", selector: "article" },
+          { id: "D", selector: "#g" },
+        ],
+      });
+      const f = m.frames!;
+      expect(f.A.el).toBe(f.B.el);
+      expect(f.A.path).toContain(f.C.el);
+      expect(f.D.el).not.toBe(f.A.el);
+      expect(frameOverlap(f.B, f.A)).toBe("the same element as");
+      expect(frameOverlap(f.A, f.C)).toBe("inside the element of");
+      expect(frameOverlap(f.C, f.A)).toBe("holding the element of");
+      expect(frameOverlap(f.D, f.A)).toBeNull();
+      expect(frameOverlap(f.D, f.C)).toBeNull();
+      // The same ids on a second measure of the page.
+      const again = await measureFrames(page, {
+        id: "r",
+        selector: "#r",
+        frames: [{ id: "A", selector: "#f" }],
+      });
+      expect(again.frames!.A.el).toBe(f.A.el);
     } finally {
       await page.close();
     }
@@ -5909,6 +5953,67 @@ test.describe("fidelity harness", () => {
     expect(page(40)).toEqual([
       "c [default, 1440, light] gap after b: expected 70, got 30",
     ]);
+  });
+
+  test("a frame's height difference is taken out once", () => {
+    chromiumOnly();
+    // PRV-34 fix #4, Sol's probe: two rows match one figure that is 40px
+    // taller, and the key after it drifts 40px more; taking the difference
+    // out twice would hide the drift. Both rows are named and the section
+    // is compared without them.
+    const board = synthRow(
+      [0, 0, 100, 400],
+      [
+        synthKey("frame:0", [0, 100, 100, 200], true),
+        synthKey("text:0", [0, 320, 100, 20]),
+      ]
+    );
+    const on = (m: RowMeasure, el: number) => {
+      for (const f of Object.values(m.frames!))
+        Object.assign(f, { el, path: [3, 1] });
+      return m;
+    };
+    const both = (box: Box4) => ({
+      F1: ["frame:0", box] as [string, Box4],
+      F2: ["frame:0", box] as [string, Box4],
+    });
+    const still = on(synthStill(board, both([0, 100, 100, 200])), 7);
+    const site = on(
+      synthStill(
+        synthRow(
+          [0, 0, 100, 480],
+          [
+            synthKey("frame:0", [0, 100, 100, 240], true),
+            synthKey("text:0", [0, 400, 100, 20]),
+          ]
+        ),
+        both([0, 100, 100, 240])
+      ),
+      7
+    );
+    const rows = [
+      { ...FRAME_ROW, section: ["s"] },
+      { ...FRAME_ROW, id: "F2", section: ["s"] },
+    ];
+    expect(framedLines(rows, board, still, site)).toEqual([
+      "s [default, 1440, light] frame F2 board: expected an element no other frame row's element holds or is in, got the same element as frame F1",
+      "s [default, 1440, light] frame F2 built: expected an element no other frame row's element holds or is in, got the same element as frame F1",
+    ]);
+    // One row alone reports the drift.
+    expect(framedLines(rows[0], board, still, site)).toContain(
+      "s [default, 1440, light] key text:0 y: expected 320, got 360"
+    );
+    // Across sections, on the site page: a frame inside another section's.
+    const where = { state: "default", width: "1440", theme: "light" };
+    const across = frameOverlaps(where, [
+      { section: "a", id: "F1", site: { count: 1, el: 4, path: [2, 1] } },
+      { section: "b", id: "F2", site: { count: 1, el: 9, path: [4, 2, 1] } },
+      { section: "c", id: "F3", site: { count: 1, el: 12, path: [2, 1] } },
+    ]);
+    expect(across.failures.map(describeFailure)).toEqual([
+      "a [default, 1440, light] frame F1 built: expected an element no other frame row's element holds or is in, got holding the element of frame F2 (b)",
+    ]);
+    expect([...across.sections].sort()).toEqual(["a", "b"]);
   });
 
   test("D17 is the owner's signed frame row", async ({ browser }) => {
