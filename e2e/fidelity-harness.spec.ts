@@ -5434,7 +5434,6 @@ test.describe("fidelity harness", () => {
       refAfter: RowMeasure;
     }
     const cases: Case[] = [];
-    const examples: Record<string, string> = {};
     for (const cell of d19Cells()) {
       const row = head.sections.rows.find((r) => r.id === cell.id)!;
       const board = row.sources[cell.width]![cell.theme].board;
@@ -5454,8 +5453,6 @@ test.describe("fidelity harness", () => {
       const keyBefore = `${cell.theme}/${stateName(cell.state, { rm: cell.rm, pending: pendBefore })}`;
       const keyAfter = `${cell.theme}/${stateName(cell.state, { rm: cell.rm, pending: pendAfter })}`;
       expect(keyAfter, at).toBe(keyWithout(keyBefore, "D19"));
-      if (!cell.rm)
-        examples[`${cell.width} ${keyAfter.split("+")[0]}`] = keyAfter;
       // Both stages plan without a conflict, and the full plan makes both.
       for (const register of [before, after])
         expect(() =>
@@ -5497,11 +5494,42 @@ test.describe("fidelity harness", () => {
         D19_SIGNED.theme.length *
         D19_SIGNED.state.length
     );
-    // The ticket's examples: the check reads these once PRV-8 merges.
-    expect(examples["1440 light/tab-finance"]).toBe(
-      "light/tab-finance+pre-D14"
+    // The ticket's examples, from PRV-36's original register (PRV-4, PRV-5
+    // and PRV-6 merged): the key the check reads once PRV-8 merges. And
+    // with PRV-7 merged first (D14 expired) and PRV-8 still pending, the
+    // desktop key loses D14 too.
+    const exampleKey = (m: string[], width: Width) => {
+      const reg = [...m, "PRV-8"];
+      const row = head.sections.rows.find(
+        (r) => r.id === "home/plate-finance-interior"
+      )!;
+      const board = row.sources[width]!.light.board;
+      const bt = boardThemes(head.sections, board, width).find(
+        (b) => b.theme === "light"
+      )!;
+      const where = { state: "tab-finance", width, theme: "light" as Theme };
+      const pending = laterFor(
+        activeDeviations(deviations, reg),
+        reg,
+        bt.rows,
+        where
+      );
+      const before = laterFor(
+        activeDeviations(deviations, m),
+        m,
+        bt.rows,
+        where
+      );
+      expect(before, `${width} ${m.join("+")}`).toContain("D19");
+      return `light/${stateName("tab-finance", { rm: false, pending })}`;
+    };
+    const original = ["PRV-4", "PRV-5", "PRV-6"];
+    expect(exampleKey(original, "1440")).toBe("light/tab-finance+pre-D14");
+    expect(exampleKey(original, "390")).toBe("light/tab-finance");
+    expect(exampleKey([...original, "PRV-7"], "1440")).toBe(
+      "light/tab-finance"
     );
-    expect(examples["390 light/tab-finance"]).toBe("light/tab-finance");
+    expect(exampleKey([...original, "PRV-7"], "390")).toBe("light/tab-finance");
 
     // With the pinned runtime, against fixture plates rendered as regen
     // renders the board, with every other hide the capture makes.
