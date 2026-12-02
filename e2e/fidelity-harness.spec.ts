@@ -9656,7 +9656,8 @@ test.describe("motion and opener captures", () => {
             { hide: plan!.hide, allMotion: plan!.rm }
           )
         );
-        if (c.kind === "steps") return motionLines(capture.motion, c.row);
+        if (c.kind === "steps")
+          return JSON.stringify(capture.motion.filter((m) => m.row === c.row));
         let digest = "";
         for (const [id, row] of Object.entries(capture.rows)) {
           if (!row) continue;
@@ -9675,24 +9676,69 @@ test.describe("motion and opener captures", () => {
       for (const c of TIMING_CASES)
         await test.step(c.id, async () => {
           const base = codeAt(c.base);
+          if (c.kind === "steps") {
+            // The affected record's directions in one capture: the record
+            // must be there, and only its direction is compared.
+            const affected = (json: string, label: string) => {
+              const found = (JSON.parse(json) as Motion[])
+                .filter(
+                  (m) => m.key === c.affected.key && m.name === c.affected.name
+                )
+                .map((m) => m.direction)
+                .sort();
+              expect(
+                found.length,
+                `${c.id}, ${label}: ${c.affected.key} ${c.affected.name}`
+              ).toBeGreaterThan(0);
+              return found;
+            };
+            const baseNormal = affected(
+              await observe(base, c, c.key, "normal"),
+              "base, normal"
+            );
+            const baseReproduced = affected(
+              await observe(base, c, c.key, "reproduced"),
+              "base, reproduced"
+            );
+            expect(baseReproduced, `${c.id} at the base`).not.toEqual(
+              baseNormal
+            );
+            // The committed lines hold the direction at rest.
+            const rested = committed.boards[c.board].captures[c.key].motion
+              .filter(
+                (m) =>
+                  m.row === c.row &&
+                  m.key === c.affected.key &&
+                  m.name === c.affected.name
+              )
+              .map((m) => m.direction)
+              .sort();
+            expect(rested, `${c.id}: the committed direction`).toContain(
+              c.affected.rested
+            );
+            for (const condition of ["normal", "reproduced"] as const)
+              expect(
+                affected(
+                  await observe(head, c, c.key, condition),
+                  `head, ${condition}`
+                ),
+                `${c.id} at the head, ${condition}`
+              ).toEqual(rested);
+            return;
+          }
           const baseNormal = await observe(base, c, c.key, "normal");
           const baseReproduced = await observe(base, c, c.key, "reproduced");
           expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
-          const headNormal = await observe(head, c, c.key, "normal");
-          const headReproduced = await observe(head, c, c.key, "reproduced");
-          if (c.kind === "steps") {
-            expect(headReproduced, `${c.id} at the head`).toBe(headNormal);
-            return;
-          }
           // The planned capture point is the state at rest, once the page
           // has drawn on after it settled. The base files that frame when
           // its first full-page shot is held back while the page draws on
           // (the reproduction), so that is the frame the head must file.
           const expected = baseReproduced;
-          expect(headNormal, `${c.id} at the head, normal`).toBe(expected);
-          expect(headReproduced, `${c.id} at the head, reproduced`).toBe(
-            expected
-          );
+          for (const condition of ["normal", "reproduced"] as const)
+            expect(
+              await observe(head, c, c.key, condition),
+              `${c.id} at the head, ${condition}`
+            ).toBe(expected);
           // The committed reference holds that frame.
           const ref =
             committed.boards[c.board].captures[c.key].rows[c.row]?.shotSha;
@@ -9877,6 +9923,12 @@ const TIMING_CASES = [
     theme: "light",
     key: "light/holly-4",
     base: PRE_PRV29,
+    // The depth 2 to depth 1 slide, and its direction from rest.
+    affected: {
+      key: "image:2",
+      name: "transition:transform",
+      rested: "enter x-y+",
+    },
   },
   {
     id: "opener-late-frame-dark",
