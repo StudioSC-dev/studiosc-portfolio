@@ -39,13 +39,12 @@ import {
   compareRow,
   describe as describeFailure,
   foldCapture,
-  frameRenames,
+  framedRows,
   resolveFrames,
-  rowFolds,
   rowMotion,
   stillDiffers,
-  withoutFrames,
   type Failure,
+  type Where,
 } from "../scripts/boards/compare";
 import {
   THEMES,
@@ -2613,26 +2612,10 @@ test.describe("fidelity harness", () => {
           s
         );
         expect(failures).toEqual([]);
-        const boardNames = frameRenames(
-          boardArticle.keys.map((x) => x.key),
-          frames.map((f) => ({
-            id: f.id,
-            key: f.boardKey,
-            inner: f.boardInner,
-          }))
-        );
-        const siteNames = frameRenames(
-          s.keys.map((x) => x.key),
-          frames.map((f) => ({ id: f.id, key: f.siteKey, inner: f.siteInner }))
-        );
+        const rows = framedRows(frames, boardArticle, still, s);
         return {
           frames,
-          row: compareRow(
-            "article",
-            where,
-            withoutFrames(boardArticle, boardNames, still.frameCopy!),
-            withoutFrames(s, siteNames, s.frameCopy!, rowFolds(frames))
-          ),
+          row: compareRow("article", where, rows.board, rows.site),
           frame: compareFrames("article", where, frames),
           layout: compareLayout(
             where,
@@ -2685,9 +2668,9 @@ test.describe("fidelity harness", () => {
           {
             section: "article",
             ...where,
-            property: "gap text:0 to text:1",
-            expected: 1002,
-            actual: 1010,
+            property: "gap frame D to text:1",
+            expected: 80,
+            actual: 88,
           },
           {
             section: "more",
@@ -5818,6 +5801,39 @@ test.describe("fidelity harness", () => {
     }
   });
 
+  test("a frame keeps the gap lines to its neighbours", () => {
+    chromiumOnly();
+    // PRV-34 fix #2: the key before the frame moves up 2px and the frame
+    // down 2px, each within a key's tolerance; the gap between them grows
+    // by 4px and is reported. The frame is 40px taller on the site.
+    const board = synthRow(
+      [0, 0, 100, 400],
+      [
+        synthKey("text:0", [0, 100, 100, 20]),
+        synthKey("frame:0", [0, 122, 100, 200], true),
+        synthKey("text:1", [0, 330, 100, 20]),
+      ]
+    );
+    const still = synthStill(board, { F1: ["frame:0", [0, 122, 100, 200]] });
+    const site = (before: number, frame: number) =>
+      synthStill(
+        synthRow(
+          [0, 0, 100, 440],
+          [
+            synthKey("text:0", [0, before, 100, 20]),
+            synthKey("frame:0", [0, frame, 100, 240], true),
+            synthKey("text:1", [0, 370, 100, 20]),
+          ]
+        ),
+        { F1: ["frame:0", [0, frame, 100, 240]] }
+      );
+    const row = { ...FRAME_ROW, section: ["s"] };
+    expect(framedLines(row, board, still, site(100, 122))).toEqual([]);
+    expect(framedLines(row, board, still, site(98, 124))).toEqual([
+      "s [default, 1440, light] gap text:0 to frame F1: expected 2, got 6",
+    ]);
+  });
+
   test("D17 is the owner's signed frame row", async ({ browser }) => {
     chromiumOnly();
     test.setTimeout(10 * 60_000);
@@ -7498,6 +7514,88 @@ function prv34Problems(changed: string[], was: string, now: string): string[] {
 /** The TOLERANCE block of a compare.ts. */
 const tolerances = (source: string) =>
   /export const TOLERANCE = \{[^}]*\} as const;/.exec(source)?.[0] ?? "none";
+
+/** A synthetic key for the pure frame-row tests. */
+const synthKey = (key: string, box: Box4, ratio = false): KeyMeasure => ({
+  key,
+  label: key,
+  box,
+  color: "rgba(0, 0, 0, 1)",
+  background: "rgba(0, 0, 0, 0)",
+  border: "none",
+  radius: "0px",
+  ...(ratio ? { ratio: Math.round((box[2] / box[3]) * 10000) / 10000 } : {}),
+});
+/** A synthetic row measure. */
+const synthRow = (
+  box: Box4,
+  keys: KeyMeasure[],
+  copy = "Copy"
+): RowMeasure => ({
+  box,
+  copy,
+  keys,
+  order: 0,
+  shows: { photos: [], slides: [], scroll: [], pressed: [] },
+});
+/**
+ * A row measure with its frame rows resolved: for each id, the key it is and
+ * its box; the keys inside a frame are those whose box lies within it.
+ */
+const synthStill = (
+  m: RowMeasure,
+  frames: Record<string, [string | null, Box4]>,
+  frameCopy = m.copy
+): RowMeasure => ({
+  ...m,
+  frames: Object.fromEntries(
+    Object.entries(frames).map(([id, [key, box]]) => [
+      id,
+      {
+        count: 1,
+        box,
+        key,
+        inner: m.keys
+          .filter(
+            (k) =>
+              k.key !== key &&
+              k.box[0] >= box[0] &&
+              k.box[1] >= box[1] &&
+              k.box[0] + k.box[2] <= box[0] + box[2] &&
+              k.box[1] + k.box[3] <= box[1] + box[3]
+          )
+          .map((k) => k.key),
+      },
+    ])
+  ),
+  frameCopy,
+});
+/** One section compared as the check compares a row with frame rows. */
+function framedLines(
+  rows: Deviation | Deviation[],
+  ref: RowMeasure,
+  still: RowMeasure,
+  site: RowMeasure,
+  where: Where = { state: "default", width: "1440", theme: "light" }
+): string[] {
+  const list = Array.isArray(rows) ? rows : [rows];
+  const section = list[0].section[0];
+  const { frames, failures } = resolveFrames(
+    section,
+    where,
+    list,
+    ref,
+    still,
+    site
+  );
+  if (!frames.length) return failures.map(describeFailure);
+  const framed = framedRows(frames, ref, still, site);
+  return [
+    ...failures,
+    ...compareRow(section, where, framed.board, framed.site),
+    ...compareFrames(section, where, frames),
+  ].map(describeFailure);
+}
 
 /** A frame row for the page-level tests: the figure on each side. */
 const FRAME_ROW: Deviation = {

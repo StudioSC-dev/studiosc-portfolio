@@ -32,14 +32,12 @@ import {
   compareReducedMotion,
   compareRow,
   foldCapture,
-  frameRenames,
   frameRowsFor,
   framedMotion,
+  framedRows,
   resolveFrames,
-  rowFolds,
   rowMotion,
   suppress,
-  withoutFrames,
   type Failure,
   type Frame,
   type Where,
@@ -909,34 +907,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           failures.push(...resolved.failures);
           const { frames } = resolved;
           if (!frames.length) continue;
-          const boardNames = frameRenames(
-            b.keys.map((k) => k.key),
-            frames.map((f) => ({
-              id: f.id,
-              key: f.boardKey,
-              inner: f.boardInner,
-            }))
-          );
-          const siteNames = frameRenames(
-            s.keys.map((k) => k.key),
-            frames.map((f) => ({
-              id: f.id,
-              key: f.siteKey,
-              inner: f.siteInner,
-            }))
-          );
-          framed.set(id, {
-            frames,
-            board: withoutFrames(b, boardNames, still!.frameCopy ?? b.copy),
-            site: withoutFrames(
-              s,
-              siteNames,
-              s.frameCopy ?? s.copy,
-              rowFolds(frames)
-            ),
-            boardNames,
-            siteNames,
-          });
+          framed.set(id, { frames, ...framedRows(frames, b, still!, s) });
         }
         for (const row of rowsHere) {
           result.checked.push(`${row.id} ${label} ${g.width} ${g.theme}`);

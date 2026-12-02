@@ -182,14 +182,19 @@ export function compareRow(
     push("copy", JSON.stringify(ref.copy), JSON.stringify(site.copy));
 
   const siteKeys = new Map(site.keys.map((k) => [k.key, k]));
+  // A frame row's anchor (`frame <id>`, withoutFrames) is compared on its
+  // own (compareFrames) and only anchors the gap lines here.
+  const anchor = (k: KeyMeasure) => k.key.startsWith("frame ");
   for (const b of ref.keys) {
+    if (anchor(b)) continue;
     const s = siteKeys.get(b.key);
     if (!s) push(`key ${b.key}`, b.label || "present", "missing");
     else compareKey(push, b, s);
   }
   const refKeys = new Set(ref.keys.map((k) => k.key));
   for (const s of site.keys)
-    if (!refKeys.has(s.key)) push(`key ${s.key}`, "none", s.label || "present");
+    if (!anchor(s) && !refKeys.has(s.key))
+      push(`key ${s.key}`, "none", s.label || "present");
 
   // Vertical gaps between each key element and the next, in board order.
   const ordered = [...ref.keys].sort(
@@ -622,23 +627,28 @@ export const rowFolds = (frames: Frame[]): Fold[] =>
   }));
 
 /**
- * A row measure with its frames taken out: the frames' keys and the keys
- * inside them go, the rest are renamed (frameRenames), and the copy is the
- * one measured without the frames. On the site side (`folds`), every key's
- * edges and the row's height have the frames' height differences removed,
- * and a frame key's aspect ratio is read from its folded box.
+ * A row measure with its frames taken out: the keys inside them go, the
+ * rest are renamed (frameRenames), and the copy is the one measured without
+ * the frames. Each frame stays as an anchor key, `frame <id>`, at its box
+ * (`anchors`), so the gap lines to its neighbours are still compared; it is
+ * compared on its own (compareFrames), not as a key. On the site side
+ * (`folds`), every key's edges, the anchors' and the row's height have the
+ * frames' height differences removed, and a key's aspect ratio is read from
+ * its folded box.
  */
 export function withoutFrames(
   m: RowMeasure,
   renames: Map<string, string | null>,
   copy: string,
-  folds: Fold[] = []
+  folds: Fold[] = [],
+  anchors: { id: string; box: Box }[] = []
 ): RowMeasure {
   const keys: KeyMeasure[] = [];
+  const fold = (box: Box) => (folds.length ? foldBox(box, folds) : box);
   for (const k of m.keys) {
     const name = renames.has(k.key) ? renames.get(k.key) : k.key;
     if (!name || name.startsWith("frame ")) continue;
-    const box = folds.length ? foldBox(k.box, folds) : k.box;
+    const box = fold(k.box);
     const ratio =
       k.ratio !== undefined && box[3] !== k.box[3] && box[3] > 0
         ? Math.round((box[2] / box[3]) * 10000) / 10000
@@ -650,12 +660,60 @@ export function withoutFrames(
       ...(ratio !== undefined ? { ratio } : {}),
     });
   }
+  for (const a of anchors)
+    keys.push({
+      key: `frame ${a.id}`,
+      label: "",
+      box: fold(a.box),
+      color: "",
+      background: "",
+      border: "",
+      radius: "",
+    });
   const [x, y, w, h] = m.box;
   const height = folds.length ? foldBox([x, 0, w, h], folds)[3] : h;
   const out: RowMeasure = { ...m, box: [x, y, w, height], copy, keys };
   delete out.frames;
   delete out.frameCopy;
   return out;
+}
+
+/**
+ * A row's two measures, board and site, with its resolved frames taken out
+ * (withoutFrames), and the renaming of each side's keys.
+ */
+export function framedRows(
+  frames: Frame[],
+  ref: RowMeasure,
+  still: RowMeasure,
+  site: RowMeasure
+) {
+  const boardNames = frameRenames(
+    ref.keys.map((k) => k.key),
+    frames.map((f) => ({ id: f.id, key: f.boardKey, inner: f.boardInner }))
+  );
+  const siteNames = frameRenames(
+    site.keys.map((k) => k.key),
+    frames.map((f) => ({ id: f.id, key: f.siteKey, inner: f.siteInner }))
+  );
+  return {
+    board: withoutFrames(
+      ref,
+      boardNames,
+      still.frameCopy ?? ref.copy,
+      [],
+      frames.map((f) => ({ id: f.id, box: f.board }))
+    ),
+    site: withoutFrames(
+      site,
+      siteNames,
+      site.frameCopy ?? site.copy,
+      rowFolds(frames),
+      frames.map((f) => ({ id: f.id, box: f.site }))
+    ),
+    boardNames,
+    siteNames,
+  };
 }
 
 /** A row's motion with its frames taken out: renamed, and nothing inside a frame. */
