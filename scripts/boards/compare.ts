@@ -505,6 +505,35 @@ export function stillDiffers(
   return null;
 }
 
+/**
+ * Why a dark reference is not the light one recoloured (PRV-34 final round,
+ * rule 4): its keys, labels, boxes and copy order must equal the light
+ * reference's for the same state and width, or a frame row is refused in
+ * the dark capture. Null when they are equal or the dark one is missing.
+ */
+export function themeDiffers(
+  dark: RowMeasure | null,
+  light: RowMeasure | null,
+  lightKey: string
+): string | null {
+  if (!dark) return null;
+  if (!light) return `no light reference ${lightKey}`;
+  if (dark.keys.length !== light.keys.length)
+    return `${dark.keys.length} keys dark, ${light.keys.length} light`;
+  for (let i = 0; i < dark.keys.length; i++) {
+    const d = dark.keys[i];
+    const l = light.keys[i];
+    if (
+      d.key !== l.key ||
+      d.label !== l.label ||
+      d.box.some((n, j) => n !== l.box[j])
+    )
+      return `key ${i}: ${d.key} ${JSON.stringify(d.label)} at ${d.box.join(",")} dark, ${l.key} ${JSON.stringify(l.label)} at ${l.box.join(",")} light`;
+  }
+  if (dark.copy !== light.copy) return "the copy differs from the light one's";
+  return null;
+}
+
 const elements = (n: number) =>
   n === 0 ? "no element" : n === 1 ? "1 element" : `${n} elements`;
 

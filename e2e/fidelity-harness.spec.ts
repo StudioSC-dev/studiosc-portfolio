@@ -41,6 +41,7 @@ import {
   foldCapture,
   frameOverlap,
   frameOverlaps,
+  themeDiffers,
   framedMotion,
   framedRows,
   keyRowsFor,
@@ -6380,6 +6381,62 @@ test.describe("fidelity harness", () => {
       "a [default, 1440, light] frame F1 built: expected an element no other frame row's element holds, is in or overlaps, got a box overlapping the box of frame F2 (b)",
     ]);
     expect([...across.sections].sort()).toEqual(["a", "b"]);
+  });
+
+  test("a dark capture holds a frame row only where colours alone change", () => {
+    chromiumOnly();
+    // PRV-34 final round, rule 4: the committed markup is the light page,
+    // so a dark capture takes a frame row only where its reference is the
+    // light one recoloured: the same keys, labels, boxes and copy order.
+    const light = synthRow(
+      [0, 0, 100, 400],
+      [
+        synthKey("frame:0", [0, 100, 100, 200], true),
+        synthKey("text:0", [0, 320, 100, 20]),
+      ],
+      "Before. After."
+    );
+    const lower: RowMeasure = {
+      ...light,
+      keys: [light.keys[0], { ...light.keys[1], box: [0, 324, 100, 20] }],
+    };
+    const relabelled: RowMeasure = {
+      ...light,
+      keys: [light.keys[0], { ...light.keys[1], label: "Dark" }],
+    };
+    const key = "fx.dc.html light/default";
+    expect(themeDiffers(light, light, key)).toBeNull();
+    expect(themeDiffers(lower, light, key)).toBe(
+      'key 1: text:0 "text:0" at 0,324,100,20 dark, text:0 "text:0" at 0,320,100,20 light'
+    );
+    expect(themeDiffers(relabelled, light, key)).toBe(
+      'key 1: text:0 "Dark" at 0,320,100,20 dark, text:0 "text:0" at 0,320,100,20 light'
+    );
+    expect(themeDiffers({ ...light, copy: "After. Before." }, light, key)).toBe(
+      "the copy differs from the light one's"
+    );
+    expect(themeDiffers(light, null, key)).toBe(
+      "no light reference fx.dc.html light/default"
+    );
+    // D17: post-work/article's dark references are its light ones
+    // recoloured, at both widths, default and default-rm.
+    const real = loadBoards(BOARDS);
+    const article = real.sections.rows.find(
+      (r) => r.id === "post-work/article"
+    )!;
+    for (const width of ["1440", "390"] as const)
+      for (const state of ["default", "default-rm"]) {
+        const src = article.sources[width]!;
+        const rowOf = (board: string, at: string) =>
+          real.spec.boards[board].captures[at].rows["post-work/article"]!;
+        const dark = rowOf(src.dark.board, `dark/${state}`);
+        const lit = rowOf(src.light.board, `light/${state}`);
+        expect(dark.keys.length, `${width} ${state}`).toBe(24);
+        expect(
+          themeDiffers(dark, lit, `${src.light.board} light/${state}`),
+          `${width} ${state}`
+        ).toBeNull();
+      }
   });
 
   test("a frame row holds only where the markup is the board", () => {

@@ -33,6 +33,8 @@ import {
   compareRow,
   foldCapture,
   frameOverlaps,
+  themeDiffers,
+  type Refusal,
   frameRowsFor,
   framedMotion,
   framedRows,
@@ -949,6 +951,32 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
             : hides.length
               ? `the board hides ${hides.map((h) => h.selector).join(", ")}`
               : null;
+          const refusals: Refusal[] = [];
+          if (!rm && controlled.get(id)?.has(state))
+            refusals.push({
+              expected: "a section and state no control is checked in",
+              actual: controlled.get(id)!.get(state)!,
+            });
+          // A dark capture holds a frame row only where the toggle changed
+          // colours alone (PRV-34 final round, rule 4).
+          if (g.theme === "dark") {
+            const lightKey = refKey.replace(/^dark\//, "light/");
+            const lightBoard = row.sources[g.width]?.light.board;
+            const light = lightBoard
+              ? (spec.boards[lightBoard]?.captures[lightKey]?.rows[id] ?? null)
+              : null;
+            const differs = themeDiffers(
+              b,
+              light,
+              `${lightBoard ?? "none"} ${lightKey}`
+            );
+            if (differs)
+              refusals.push({
+                expected:
+                  "a dark reference that differs from the light one in colour only",
+                actual: differs,
+              });
+          }
           const resolved = resolveFrames(
             id,
             where,
@@ -958,14 +986,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
             s,
             unproven,
             keyRowsFor(active, id, where),
-            !rm && controlled.get(id)?.has(state)
-              ? [
-                  {
-                    expected: "a section and state no control is checked in",
-                    actual: controlled.get(id)!.get(state)!,
-                  },
-                ]
-              : []
+            refusals
           );
           failures.push(...resolved.failures);
           const { frames } = resolved;
