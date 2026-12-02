@@ -7148,6 +7148,7 @@ test.describe("real-board regeneration across host speeds", () => {
               c.key,
               "reproduced"
             );
+            expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
             const headNormal = await observeKey(head, c, c.key, "normal");
             const headReproduced = await observeKey(
               head,
@@ -7155,7 +7156,6 @@ test.describe("real-board regeneration across host speeds", () => {
               c.key,
               "reproduced"
             );
-            expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
             expect(headReproduced, `${c.id} at the head`).toBe(headNormal);
             return;
           }
@@ -7171,10 +7171,10 @@ test.describe("real-board regeneration across host speeds", () => {
           const headScript = path.join(ROOT, "scripts/boards-regen.ts");
           const baseNormal = await filed(oldScript, c, "normal");
           const baseReproduced = await filed(oldScript, c, "reproduced");
-          const headNormal = await filed(headScript, c, "normal");
-          const headReproduced = await filed(headScript, c, "reproduced");
           expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
+          const headNormal = await filed(headScript, c, "normal");
           expect(headNormal, `${c.id} at the head, normal`).toBe(committed);
+          const headReproduced = await filed(headScript, c, "reproduced");
           expect(headReproduced, `${c.id} at the head, reproduced`).toBe(
             committed
           );
@@ -7197,6 +7197,12 @@ test.describe("real-board regeneration across host speeds", () => {
     test.setTimeout(boards.length * 2 * 15 * 60_000);
     const spec = sha256(readFileSync(path.join(BOARDS, "spec.json")));
     const refs = snapshot(path.join(BOARDS, "ref"));
+    const committed = readSpec(path.join(BOARDS, "spec.json"));
+    /** A board's reference files, by path under its ref/ folder. */
+    const boardRefs = (root: string, board: string) => {
+      const dir = path.join(root, "ref", board.replace(/\.dc\.html$/, ""));
+      return existsSync(dir) ? snapshot(dir) : {};
+    };
     const dir = tmp("fidelity-host-speed-");
     const preload = path.join(dir, "slow-host.cjs");
     writeFileSync(preload, SLOW_HOST);
@@ -7225,6 +7231,16 @@ test.describe("real-board regeneration across host speeds", () => {
           );
           skipWhenStoppedBusy(run);
           expect(run.status, `${board}, ${label}: ${run.stderr}`).toBe(0);
+          // Each board as it is done, so a later refusal on a busy host can
+          // skip only the boards not yet captured.
+          expect(
+            readSpec(path.join(work, "spec.json")).boards[board],
+            `${board}, ${label}: its spec.json entry`
+          ).toEqual(committed.boards[board]);
+          expect(
+            boardRefs(work, board),
+            `${board}, ${label}: its ref/ files`
+          ).toEqual(boardRefs(BOARDS, board));
         }
         expect(
           sha256(readFileSync(path.join(work, "spec.json"))),
