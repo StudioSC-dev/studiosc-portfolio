@@ -523,6 +523,26 @@ export function resolveFrames(
       ok = false;
     }
     if (!ok) continue;
+    // A hidden element is no frame: presence is part of the comparison.
+    if (b!.hidden) {
+      push(
+        d,
+        "board",
+        `one shown element matching ${d.board}`,
+        "a hidden element"
+      );
+      ok = false;
+    }
+    if (s!.hidden) {
+      push(
+        d,
+        "built",
+        `one shown element matching ${d.built}`,
+        "a hidden element"
+      );
+      ok = false;
+    }
+    if (!ok) continue;
     const boardKey = b!.key ? ref.keys.find((k) => k.key === b!.key) : null;
     if (!boardKey) {
       push(

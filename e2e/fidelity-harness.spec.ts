@@ -915,6 +915,84 @@ test.describe("fidelity harness", () => {
     }
   });
 
+  /** A page of the given body with the measurement script (PRV-34). */
+  async function framePage(browser: Browser, body: string) {
+    const page = await browser.newPage();
+    await page.addInitScript({ path: INPAGE });
+    await page.goto(
+      `data:text/html,${encodeURIComponent(
+        `<style>body{margin:0;font:16px/24px sans-serif}</style>${body}`
+      )}`
+    );
+    return page;
+  }
+  const FRAME_KEYS = {
+    heading: "h1, h2",
+    control: "a[href], button",
+    frame: "article, figure",
+    image: "img",
+    text: "p, figcaption",
+  };
+  type FrameQueryRow = {
+    id: string;
+    selector: string;
+    exclude?: string[];
+    named?: [string, string][];
+    frames: { id: string; selector: string }[];
+  };
+  /** The page's measure of one row with its frame rows. */
+  const measureFrames = (page: Page, row: FrameQueryRow) =>
+    page.evaluate(
+      ({ row, keys }) =>
+        (
+          window as unknown as {
+            __fidelity: { measure(s: unknown): Capture };
+          }
+        ).__fidelity.measure({
+          rows: [{ exclude: [], named: [], ...row }],
+          keys,
+        }).rows[row.id]!,
+      { row, keys: FRAME_KEYS }
+    );
+
+  test("a frame row's one match must be shown", async ({ browser }) => {
+    chromiumOnly();
+    // PRV-34 fix #1: a hidden element keeps its box, but is no frame.
+    const page = await framePage(
+      browser,
+      '<section id="r"><h2>Title</h2><figure id="f" style="height:200px"><p>Inside</p></figure><p>After</p></section>'
+    );
+    try {
+      const row = {
+        id: "r",
+        selector: "#r",
+        frames: [{ id: "F", selector: "figure" }],
+      };
+      const shown = await measureFrames(page, row);
+      expect(shown.frames!.F).toMatchObject({ count: 1, key: "frame:0" });
+      expect(shown.frames!.F.hidden).toBeUndefined();
+      // Planted: the same figure, hidden.
+      await page.evaluate(() => {
+        document.getElementById("f")!.style.visibility = "hidden";
+      });
+      const hidden = await measureFrames(page, row);
+      expect(hidden.frames!.F).toEqual({ count: 1, hidden: true });
+      // The check names the row, on the side the hidden one is on.
+      const where = { state: "default", width: "1440", theme: "light" };
+      const d = { ...FRAME_ROW, id: "F", section: ["r"] };
+      const ok = resolveFrames("r", where, [d], shown, shown, shown);
+      expect(ok.failures).toEqual([]);
+      expect(ok.frames.map((f) => f.id)).toEqual(["F"]);
+      const bad = resolveFrames("r", where, [d], shown, shown, hidden);
+      expect(bad.frames).toEqual([]);
+      expect(bad.failures.map(describeFailure)).toEqual([
+        "r [default, 1440, light] frame F built: expected one shown element matching figure, got a hidden element",
+      ]);
+    } finally {
+      await page.close();
+    }
+  });
+
   test("hides what a later ticket adds, mounted before or after", async ({
     browser,
   }) => {
@@ -1954,6 +2032,16 @@ test.describe("fidelity harness", () => {
         counted("board", "figure, h2", "2 elements"),
         counted("built", "figure.none", "no element"),
         counted("built", "figure, h2", "2 elements"),
+        [
+          "frame hidden on the site",
+          { css: "#gallery figure { visibility: hidden; }" },
+          frameRow,
+          () => ({
+            property: "frame F1 built",
+            expected: "one shown element matching figure",
+            actual: "a hidden element",
+          }),
+        ],
         [
           "frame left edge",
           { css: "#gallery figure { position: relative; left: 3px; }" },
@@ -7410,6 +7498,21 @@ function prv34Problems(changed: string[], was: string, now: string): string[] {
 /** The TOLERANCE block of a compare.ts. */
 const tolerances = (source: string) =>
   /export const TOLERANCE = \{[^}]*\} as const;/.exec(source)?.[0] ?? "none";
+
+/** A frame row for the page-level tests: the figure on each side. */
+const FRAME_ROW: Deviation = {
+  id: "F1",
+  section: ["fx/gallery"],
+  state: ["default"],
+  width: ["1440"],
+  theme: ["light"],
+  property: "frame",
+  board: "figure",
+  built: "figure",
+  from: "harness",
+  accepted: "owner, 2026-12-01",
+  expires: null,
+};
 
 /** D17 as AC4 writes it, with the owner's default-rm of 2026-12-02. */
 const D17: Deviation = {

@@ -195,6 +195,8 @@ export interface RowShows {
  */
 export interface FrameMeasure {
   count: number;
+  /** The one match fails the harness's visibility check (PRV-34 fix). */
+  hidden?: boolean;
   box?: [number, number, number, number];
   key?: string | null;
   inner?: string[];

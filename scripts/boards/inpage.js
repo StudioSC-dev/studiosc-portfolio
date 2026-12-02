@@ -599,7 +599,8 @@
 
   /**
    * A row's frame rows (PRV-34): for each, how many elements its selector
-   * matches and, when it is exactly one, that element's box (relative to the
+   * matches and, when it is exactly one, whether it is shown (a hidden one
+   * is flagged and goes no further), that element's box (relative to the
    * row, as keys are), the key it is (null when it is none) and the keys
    * inside it. `frameCopy` is the row's copy without every frame that
    * matched once.
@@ -614,6 +615,10 @@
         continue;
       }
       const el = found[0];
+      if (!visible(el)) {
+        frames[f.id] = { count: 1, hidden: true };
+        continue;
+      }
       const r = el.getBoundingClientRect();
       const hit = keys.find((k) => k.el === el);
       frames[f.id] = {
