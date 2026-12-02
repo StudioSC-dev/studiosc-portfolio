@@ -1262,16 +1262,24 @@ test("changes stay within scope", async ({}, testInfo) => {
     ),
   ].sort();
   expect(tracked).toEqual(referenced);
-  const shotFiles = new Map(
-    shotsOf(phoneAfter, () => true).map((r) => [r.shot, r.shotSha])
-  );
-  for (const [shot, sha] of shotFiles)
-    expect(
-      createHash("sha256")
+  // Each file is hashed once, and every row's recorded digest is checked
+  // against it, so a row sharing a path cannot vouch for another.
+  const digests = new Map<string, string>();
+  const digestOf = (shot: string | undefined) => {
+    // A row without a shot has no file to vouch for it.
+    if (!shot) return "no shot";
+    let digest = digests.get(shot);
+    if (!digest) {
+      digest = createHash("sha256")
         .update(gitBuffer(["show", `${head}:docs/boards/${shot}`]))
-        .digest("hex"),
-      shot
-    ).toBe(sha);
+        .digest("hex");
+      digests.set(shot, digest);
+    }
+    return digest;
+  };
+  for (const [key, c] of Object.entries(phoneAfter.captures))
+    for (const [id, r] of Object.entries(c.rows))
+      if (r) expect(digestOf(r.shot), `${key} ${id}`).toBe(r.shotSha);
 
   // urls.json gains only /preview/home.
   const urlsBefore = showJson<{ sha: string; note: string; urls: string[] }>(
