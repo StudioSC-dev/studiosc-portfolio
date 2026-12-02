@@ -41,21 +41,26 @@ the board's value, within the usual tolerance, is then required.
   nothing else: the keys after it in its section, the section's height, and the gap lines of the sections after it,
   each gap through its two endpoints. A `frame` row suppresses no failure of its own.
 - `rows` rows let a list hold posts the board doesn't draw. The board value is a row selector on the board and the built
-  value a row selector on the site, each scoped to the row's section; each must match at least one row. Rows are
-  matched one to one by the post they link to: a board row's title, as the reference labels it, is resolved through
-  the board's own script data to its `href`, and a built row's by its title link's `href`. A title missing from the
-  data or given to more than one post, a built row without a title link, a post twice on either side, a board row
-  without its built row, and a different order all fail. A built row whose post the board doesn't draw is an extra
-  row. It must look like a board row of the same roles in the same state, width and theme: its left edge and width
-  and each role's left edge within a key's tolerance; each role (title, date, summary, project) present, in the same
-  font family, size, weight and colour; the same spacing between roles, however its lines wrap; and the board's row
-  gap, from two consecutive board rows, to its neighbours. Its height and copy are not compared, and its copy, key
+  value a row selector on the site, each scoped to the row's section. On the committed board, the board selector must
+  match the post-row template: each match an element the board repeats (an `sc-for`'s child) holding one title link,
+  together holding every key between them. Rows are matched one to one by the post they link to: a board row's title,
+  as the reference labels it, is resolved through the board's own script data to its `href`, and a built row's by its
+  title link's `href`, each as a path on its site. A title missing from the data or given to more than one post, a
+  built row without one title link or whose link names no post (a fragment, the page itself, another site), a post
+  twice on either side, a board row without its built row, and a different order all fail. A built row whose post the
+  board doesn't draw here is an extra row, and must be a post the board's data doesn't hold under any filter. It must
+  look like a board row in the same state, width and theme: its own left edge and width as the board's row; exactly
+  the roles of a board row there, an unexpected one reported; each role's left and right edges where the board's rows
+  hold them, within a key's tolerance, and for a right-aligned role its rendered text's right edge; each role in the
+  same font family, size, weight and colour; the same spacing between roles, however its lines wrap; and the board's
+  row gap, from two consecutive board rows, to its neighbours. Its height and copy are not compared, and its copy, key
   elements and motion are left out of the section's comparison. Every edge after it in the page moves up by its
   height and one board row gap, through the section's height and the gap lines of the sections after it, each gap
-  through its two endpoints. The list's count line must give the rows shown and, while filtered, the rows of its
-  default state in the same run; its right edge must be within a key's tolerance, its type and colour are compared
-  as the board's, and it then reads as the board's. Any other failure leaves the section compared as if unsigned.
-  A `rows` row suppresses no failure of its own.
+  through its two endpoints. The list's count line is the one element outside its rows whose visible text (never its
+  label) reads as one: it must give the rows shown and, while filtered, the rows of its default state in the same
+  run; its box and its text must keep the board's right edge within a key's tolerance, its type and colour are
+  compared as the board's, and it then reads as the board's. Any other failure leaves the section compared as if
+  unsigned. A `rows` row suppresses no failure of its own.
 - Any other property suppresses the failure that names exactly that property, board value and built value.
 
 The dark desktop home board is a still frame: the site plays the opening animation in dark as it does in light
