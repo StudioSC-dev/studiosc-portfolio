@@ -1245,6 +1245,23 @@ test("changes stay within scope", async ({}, testInfo) => {
     .map((r) => r.shotSha)
     .filter((sha) => !baseShas.has(sha));
   expect(newShas).toEqual([]);
+  // range-phone/ holds exactly the images its captures reference.
+  const tracked = git([
+    "ls-tree",
+    "-r",
+    "--name-only",
+    head,
+    "docs/boards/ref/range-phone/",
+  ])
+    .split("\n")
+    .filter(Boolean)
+    .sort();
+  const referenced = [
+    ...new Set(
+      shotsOf(phoneAfter, () => true).map((r) => `docs/boards/${r.shot}`)
+    ),
+  ].sort();
+  expect(tracked).toEqual(referenced);
   const shotFiles = new Map(
     shotsOf(phoneAfter, () => true).map((r) => [r.shot, r.shotSha])
   );
