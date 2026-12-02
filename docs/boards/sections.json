@@ -986,6 +986,17 @@
         "plate-next"
       ],
       "parent": "home/plate-finance",
+      "later": [
+        {
+          "ticket": "PRV-8",
+          "hide": [
+            {
+              "selector": "a[href=\"#seth\"], a[href=\"#christine\"]",
+              "mode": "unwrap"
+            }
+          ]
+        }
+      ],
       "omit": [
         {
           "text": "Checked by Christine. Amounts keep one right edge on desktop and phone."
@@ -1314,7 +1325,18 @@
       "states": [
         "tab-sites"
       ],
-      "parent": "home/plate-sites"
+      "parent": "home/plate-sites",
+      "later": [
+        {
+          "ticket": "PRV-8",
+          "hide": [
+            {
+              "selector": "a[href=\"#seth\"], a[href=\"#christine\"]",
+              "mode": "unwrap"
+            }
+          ]
+        }
+      ]
     },
     {
       "id": "home/plate-testing",
@@ -1398,6 +1420,17 @@
         "plate-prev"
       ],
       "parent": "home/plate-testing",
+      "later": [
+        {
+          "ticket": "PRV-8",
+          "hide": [
+            {
+              "selector": "a[href=\"#seth\"], a[href=\"#christine\"]",
+              "mode": "unwrap"
+            }
+          ]
+        }
+      ],
       "omit": [
         {
           "text": "Illustrative wording"
