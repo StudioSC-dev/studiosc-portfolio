@@ -733,8 +733,8 @@
    * (idOf), its title link (the first link in its first heading: its href
    * as written, the post it names, or why it names none), how many headings
    * in it hold a link, whether a board repeats it (its parent is an
-   * sc-for), its box (relative to the row), the keys inside it
-   * with their rendered text boxes, and its own copy. `listCounts` are the
+   * sc-for), its box (relative to the row), the keys inside it and its own
+   * copy. `keyText` is each key's rendered text box. `listCounts` are the
    * row's count lines outside those elements: each shown element whose
    * visible text (never its label) reads as one and holds no element that
    * does, with its key, text, box and text box. `listCopy` is the row's
@@ -779,12 +779,6 @@
               !!el.parentElement && el.parentElement.localName === "sc-for",
             box: boxOf(el),
             keys: inside.map((k) => k.key),
-            text: Object.fromEntries(
-              inside.flatMap((k) => {
-                const t = textBox(k.el, origin);
-                return t ? [[k.key, t]] : [];
-              })
-            ),
             copy: copyOf([el], excluded),
           };
         });
@@ -829,6 +823,12 @@
     return {
       lists,
       listCounts,
+      keyText: Object.fromEntries(
+        keys.flatMap((k) => {
+          const t = textBox(k.el, origin);
+          return t ? [[k.key, t]] : [];
+        })
+      ),
       listCopy: copyOf(els, excluded, [], markers),
       keyEls: Object.fromEntries(keys.map((k) => [k.key, idOf(k.el)])),
     };

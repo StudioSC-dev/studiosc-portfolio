@@ -7121,6 +7121,23 @@ test.describe("fidelity harness", () => {
     ).toEqual([
       "s [default, 1440, light] rows R1 count right edge: expected 820.01, got 812.01",
     ]);
+    // Its text sits in its box as the board's does: 8px of right padding
+    // keeps its box's right edge and moves its text, and fails.
+    expect(
+      await shown(B.slice(0, 4), "4 of 21 posts", 21, ".c p{padding-right:8px}")
+    ).toEqual([
+      "s [default, 1440, light] rows R1 count text right edge: expected 820.01, got 812.01",
+      ...(await listLines(
+        browser,
+        filtered,
+        {
+          posts: B.slice(0, 4),
+          count: "4 of 21 posts",
+          css: ".c p{padding-right:8px}",
+        },
+        { rows: [] }
+      )),
+    ]);
     // sol#2, planted: the count line is read by its visible text, never its
     // label: "3 posts" shown, "4 posts" in its label, fails.
     const three = { posts: B.slice(0, 3), count: "3 posts" };
@@ -9396,6 +9413,7 @@ async function listLines(
   const bareRef = { ...ref.rows.s! };
   delete bareRef.lists;
   delete bareRef.listCounts;
+  delete bareRef.keyText;
   delete bareRef.listCopy;
   delete bareRef.keyEls;
   failures.push(

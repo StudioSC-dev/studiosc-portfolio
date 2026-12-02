@@ -227,8 +227,6 @@ export interface ListRowMeasure {
   box: [number, number, number, number];
   /** The keys inside it, by their names in the row. */
   keys: string[];
-  /** Each of those keys' rendered text box, where it has text. */
-  text: Record<string, [number, number, number, number]>;
   copy: string;
 }
 
@@ -270,6 +268,8 @@ export interface RowMeasure {
    */
   lists?: Record<string, ListRowMeasure[]>;
   listCounts?: ListCountMeasure[];
+  /** Each key's rendered text box, where it has text. */
+  keyText?: Record<string, [number, number, number, number]>;
   listCopy?: string;
 }
 

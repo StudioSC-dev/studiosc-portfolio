@@ -1285,8 +1285,9 @@ const postPath = (href: string): string | null => {
  * The count line, where the reference has one, is the site's one count
  * line outside its rows (RowMeasure.listCounts): its visible text must
  * count the rows shown and, filtered, the `total` (the rows of the list's
- * default state measured in this run); its box and text keep the board's
- * right edge, and it then reads as the board's. Any failure but an extra
+ * default state measured in this run); its box keeps the board's right
+ * edge, its text sits in it as the board template's does (at its right
+ * edge, its left, or centred), and it then reads as the board's. Any failure but an extra
  * row's own look leaves the section compared as if nothing were signed.
  */
 export function resolveRows(
@@ -1517,14 +1518,39 @@ export function resolveRows(
     else {
       const right = refCount.box[0] + refCount.box[2];
       const at = c.box[0] + c.box[2];
-      const text = c.textBox ? c.textBox[0] + c.textBox[2] : null;
+      // Its text sits in its box as the board's template's does: ending at
+      // its right edge, starting at its left, or else centred.
+      const tb = stillKey.get(refCount.key)?.box;
+      const tt = still?.keyText?.[refCount.key];
+      const anchor =
+        !tb || !tt
+          ? null
+          : within(tt[0] + tt[2], tb[0] + tb[2], TOLERANCE.key)
+            ? "right edge"
+            : within(tt[0], tb[0], TOLERANCE.key)
+              ? "x"
+              : "centre";
+      const edgeOf = (b: Box) =>
+        anchor === "right edge"
+          ? b[0] + b[2]
+          : anchor === "x"
+            ? b[0]
+            : b[0] + b[2] / 2;
+      const want = edgeOf(refCount.box);
+      const got = c.textBox ? edgeOf(c.textBox) : null;
       if (!within(right, at, TOLERANCE.key))
         fail("count right edge", round(right), round(at));
-      else if (text === null || !within(right, text, TOLERANCE.key))
+      else if (anchor === null)
         fail(
-          "count text right edge",
-          round(right),
-          text === null ? "no text" : round(text)
+          "count",
+          "the count line's text in the committed board",
+          "not measured"
+        );
+      else if (got === null || !within(want, got, TOLERANCE.key))
+        fail(
+          `count text ${anchor}`,
+          round(want),
+          got === null ? "no text" : round(got)
         );
       else {
         const k = siteKey.get(c.key)!;
@@ -1557,9 +1583,9 @@ export function resolveRows(
       ...drawnRoles.filter((x) => x.r.post === post),
       ...drawnRoles.filter((x) => x.r.post !== post),
     ];
-    for (const { r, roles } of order) {
+    for (const { roles } of order) {
       const k = roles.get(role);
-      const t = k ? r.text[k.key] : undefined;
+      const t = k ? still?.keyText?.[k.key] : undefined;
       if (t) return round(t[0] + t[2]);
     }
     return null;
@@ -1657,7 +1683,7 @@ export function resolveRows(
       if (e.text) {
         // Where its rendered text ends, on both sides.
         const want = boardTextRight(refPost, role);
-        const t = r.text[s.key];
+        const t = site.keyText?.[s.key];
         const got = t ? round(t[0] + t[2]) : null;
         if (want === null || got === null || !within(want, got, TOLERANCE.key))
           fail(
@@ -1727,6 +1753,7 @@ export function resolveRows(
   const out = withoutFrames({ ...site, keys }, siteNames, copy, folds);
   delete out.lists;
   delete out.listCounts;
+  delete out.keyText;
   delete out.listCopy;
   return {
     listed: { site: out, folds, siteNames, held: extras.map((r) => r.el) },
