@@ -119,3 +119,23 @@ PRV-36
 ## Ticket audit
 
 Sol ticket audit r1 (2026-12-02) returned GO-WITH-FIXES with two warnings: AC1's pre-skip rule, and AC3's out-of-cell entries. Both were applied word for word with Sol's replacement text. No second round was run, because the fixes are Sol's own wording.
+
+## Amendment (orchestrator, 2026-12-02)
+
+The regen showed two things the ACs didn't foresee. Both rulings below come from the orchestrator, after the writer reported the numbers.
+
+- **Basis.** PRV-34 (0548b42) and PRV-5 (9804df4) reached main first, so this branch was rebased onto 9804df4 and regenerated there. D19 follows D17, which PRV-34 added, as the register's last row; it is still after D16 (AC1). At 9804df4 the planner adds 120 keys (AC6). Every number below is measured on the committed regen at 9804df4; the same numbers were measured on 2e6f4a3 first.
+- **Determinism (AC6).** Two full regens of the three range boards from the head's archive differed only by the known opener `tab-sites` race (the PRV-29 and PRV-30 known gap). The phone board matched across both runs. A third dark desktop regen matched the second byte for byte. Two consecutive light desktop regens matched byte for byte (spec.json `b4833a15…b3f0`, ref/ manifest `e8481024…3b59`, 933 files). In the committed tree every opener `tab-sites` shot is main's own digest.
+
+- **Re-filed shots (AC5, AC6).** Regen names each image after the first capture that draws it, so an identical image can move under a new D19 variant's name. This is the same ruling as for PRV-5.
+  - "Unchanged" means each existing entry's digest and file bytes match the base.
+  - A path may change only when the bytes are identical, and only to a name a D19 variant gives that same image.
+  - The regen re-files 298 shots of existing keys in this way. It adds 120 keys, drops none, and changes no existing entry beyond its shot path.
+- **Parent plate shots (AC3).** The rows whose shots draw an interior are `home/range` and the interior's plate (`home/plate-finance`, `home/plate-sites`, `home/plate-testing`). In D19's cells, their shots lose the two name underlines that the signed unwrap removes.
+  - These entries equal their twin's in every field except `shot` and `shotSha`.
+  - Their shot may differ from the twin's only at the credit underlines. At most 90 pixels may differ by more than 48 levels, all in one pixel row inside the interior's credit-line box, which is the reference's text key "Built by Seth · Tested by Christine" moved into the parent's shot.
+  - Every other entry stays byte-equal.
+  - Measured on the regen: 64 distinct variant and twin pairs across the three range boards. Every pair has exactly 90 pixels over 48 levels, in one row: the Seth (31 px) and Christine (59 px) underlines.
+  - Across the shot, the rest is lossy WebP re-encoding noise below that level. It touches 8,642 to 105,093 pixels, or 1.4% to 20.5% of the shot.
+  - 1px-shift control, on the light desktop Sites plate: shifting the twin by 1px in any direction raises the strong pixels from 90 to between 11,071 and 17,132. So nothing moved.
+  - The scenario decodes both shots in Chromium and asserts this bound, with planted controls: a measured field changed, the credit box moved, and a different image.
