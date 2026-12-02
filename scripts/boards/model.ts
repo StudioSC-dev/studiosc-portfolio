@@ -187,6 +187,26 @@ export interface RowShows {
   pressed: string[];
 }
 
+/**
+ * What a frame row's selector picks in a row (PRV-34): the number of
+ * elements it matches and, when that is one, the element's box (relative to
+ * the row, as a key's is), the key it is (null when it is none) and the keys
+ * inside it.
+ */
+export interface FrameMeasure {
+  count: number;
+  /** The one match fails the harness's visibility check (PRV-34 fix). */
+  hidden?: boolean;
+  /** The element's id on its page, and its ancestors' ids, nearest first. */
+  el?: number;
+  path?: number[];
+  box?: [number, number, number, number];
+  key?: string | null;
+  inner?: string[];
+  /** The keys whose elements hold the frame's element: its ancestors. */
+  outer?: string[];
+}
+
 export interface RowMeasure {
   box: [number, number, number, number];
   copy: string;
@@ -197,6 +217,14 @@ export interface RowMeasure {
   shot?: string;
   /** The sha256 of the shot file, so a replaced shot is caught. */
   shotSha?: string;
+  /**
+   * Check only, never in spec.json: the frame rows asked for, by id, and
+   * the row's copy without every frame that matched once.
+   */
+  frames?: Record<string, FrameMeasure>;
+  frameCopy?: string;
+  /** Check only: each key's element, by page id (idOf), in a framed row. */
+  keyEls?: Record<string, number>;
 }
 
 export interface Motion {
@@ -205,6 +233,17 @@ export interface Motion {
   name: string;
   duration: number;
   direction: string;
+  /**
+   * Check only, never in spec.json: in a row with frame rows (PRV-34), the
+   * page ids of the animated element's ancestors, nearest first, so its
+   * motion is left out only inside the frame finally measured.
+   */
+  in?: number[];
+  /**
+   * Check only: in a row with frame rows, the page id of the key element
+   * the record was named by, so it is bound to a key by element.
+   */
+  at?: number;
 }
 
 /** Everything one state of one page measures. */

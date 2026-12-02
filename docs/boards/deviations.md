@@ -30,6 +30,16 @@ the board's value, within the usual tolerance, is then required.
   its fallback face, a loaded face of the file for its weight and style, and every glyph painted by the file. The
   row changes no pin of a family the boards pin: a row whose built family is one of them is not applied.
   A `font` row suppresses no failure: a width or position the face changes still fails.
+- `frame` rows compare one element as a frame. The board value is a selector on the board and the built value a
+  selector on the site, each scoped to the row's section. For the states, widths and themes the row names, each must
+  match exactly one element; none or more than one is a failure naming the row. The board's element is found in the
+  committed board's markup, measured without the canvas runtime, which must give the reference's key elements and
+  copy, and it must be a key element the reference measures. The two elements are compared on their left edge, top
+  edge and width, within a key's tolerance, and must be present; their height may differ, and nothing inside them is
+  compared (copy, key elements, motion) on either side. Where the site's element is Δ taller than the board's,
+  measured in each state, width and theme, every edge that follows it in the page is compared with Δ removed, and
+  nothing else: the keys after it in its section, the section's height, and the gap lines of the sections after it,
+  each gap through its two endpoints. A `frame` row suppresses no failure of its own.
 - Any other property suppresses the failure that names exactly that property, board value and built value.
 
 The dark desktop home board is a still frame: the site plays the opening animation in dark as it does in light
@@ -57,3 +67,4 @@ PRV-22 seeds the rows below. A row applies once the owner signs and dates it in 
 | D14 | home/range | default, default-rm, tab-finance, tab-finance-rm, tab-mobile, tab-mobile-rm, tab-ai, tab-ai-rm, tab-3d, tab-3d-rm, tab-sites, tab-sites-rm, tab-testing, tab-testing-rm, plate-next, plate-next-rm, plate-prev, plate-prev-rm | 1440 | light, dark | `later` | `div[aria-hidden] div:has(> svg > rect[stroke="#D5E2DD"]), div[aria-hidden] div:has(> svg > rect[stroke="#E2DFD8"]), div[aria-hidden] div:has(> svg > rect[fill="#0F1113"])` | `absent` | the lab plates' peek drawings are plate interiors PRV-7 draws (the lab peeks have no status line); PRV-5 keeps each peek's frame and title | owner, 2026-11-26 | PRV-7 |
 | D15 | home/plate-dashboards | default, default-rm | 1440, 390 | light, dark | `later` | `a[href="#seth"], a[href="#christine"]` | `text` | the credit line "Built by Seth · Tested by Christine" ships as plain text until PRV-8 links the names | owner, 2026-11-26 | PRV-8 |
 | D16 | home/plate-finance-interior, home/plate-ai-interior | tab-finance, tab-finance-rm, plate-next, plate-next-rm, tab-ai, tab-ai-rm | 1440, 390 | light, dark | `font` | `IBM Plex Sans` | `ibmPlexSans sha256:ac171bbd1451a7cdcbb5a2322bc2c3d27811b7e1d60a25c2970a7e72a3789dab` | the cut keeps the fragment font under the 40 KiB gate with the peso sign (owner ruling 2026-11-27) | owner, 2026-11-27 | - |
+| D17 | post-work/article | default, default-rm | 1440, 390 | light, dark | `frame` | `figure` | `figure:not([aria-busy])` | the post's diagram is Mermaid generated from its own MDX; the board draws a static flowchart (owner, 2026-12-01) (default-rm added by the owner, 2026-12-02) | owner, 2026-12-01 | - |
