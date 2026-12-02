@@ -10,6 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import http from "node:http";
 import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
@@ -20,15 +21,22 @@ import {
   expect,
   test,
   type Browser,
+  type Locator,
   type Page,
 } from "@playwright/test";
 import { checkSite, pairName, type Only } from "../scripts/boards/check";
 import {
   TOLERANCE,
+  applyToReference,
+  compareMotion,
+  compareRow,
   describe as describeFailure,
+  rowMotion,
   type Failure,
 } from "../scripts/boards/compare";
 import {
+  THEMES,
+  activeDeviations,
   checkSections,
   isAccepted,
   loadBoards,
@@ -49,6 +57,7 @@ import {
   type Deviation,
   type KeyMeasure,
   type Manifest,
+  type Motion,
   type Row,
   type RowMeasure,
   type Sections,
@@ -64,6 +73,7 @@ import {
   RASTER_ARGS,
   boardContext,
   captureState,
+  contentType,
   load,
   pickShot,
   rowQueries,
@@ -78,11 +88,14 @@ import {
   startFixtureServer,
   type FixtureServer,
 } from "./fixtures/fidelity/server";
-import { DRIFTS } from "./fixtures/fidelity/drifts";
+import { DRIFTS, type Drift } from "./fixtures/fidelity/drifts";
 import {
   boardThemes,
   hiddenFor,
+  laterFor,
   laterSelector,
+  omittedFor,
+  pendingFor,
   plannedCaptures,
   rowStates,
   type BoardTheme,
@@ -97,6 +110,7 @@ import {
   cleanEnv,
   existsAt,
   git,
+  gitBuffer,
   prRange,
   treeFiles,
   type PrRange,
@@ -170,17 +184,24 @@ function childEnv(extra: Record<string, string | undefined> = {}) {
  * boards:regen in a child process. It runs asynchronously so this worker's
  * fixture server can answer the runtime fetch meanwhile.
  */
-const regen = (dir: string, env: Record<string, string>, args: string[] = []) =>
+const regen = (
+  dir: string,
+  env: Record<string, string>,
+  args: string[] = [],
+  script = path.join(ROOT, "scripts/boards-regen.ts")
+) =>
   new Promise<{ status: number | null; stderr: string }>((resolve, reject) => {
     const child = spawn(
       path.join(ROOT, "node_modules/.bin/tsx"),
-      [path.join(ROOT, "scripts/boards-regen.ts"), "--dir", dir, ...args],
+      [script, "--dir", dir, ...args],
       { cwd: ROOT, env: childEnv(env), stdio: ["ignore", "ignore", "pipe"] }
     );
     let stderr = "";
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (d: string) => (stderr += d));
-    const timer = setTimeout(() => child.kill("SIGKILL"), 15 * 60_000);
+    // A range board plans every expiry stage's variants (PRV-30): about
+    // 150 captures, near 15 minutes on an idle host.
+    const timer = setTimeout(() => child.kill("SIGKILL"), 45 * 60_000);
     child.on("error", reject);
     child.on("close", (status) => {
       clearTimeout(timer);
@@ -835,6 +856,7 @@ test.describe("fidelity harness", () => {
       motionStart(): void;
       motionTake(s: unknown): { name: string; direction: string }[];
       hide(e: { selector: string; mode?: string }[]): void;
+      reduce(s: unknown): number[];
     };
   };
 
@@ -906,6 +928,75 @@ test.describe("fidelity harness", () => {
         return [inside.display, drawing.visibility];
       });
       expect(styles).toEqual(["none", "hidden"]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("omission keeps what shares the marker's place", async ({ browser }) => {
+    chromiumOnly();
+    // PRV-28: a whole-element omission leaves out the element bearing the
+    // marker, and a wrapper only when the wrapper holds nothing else.
+    const page = await browser.newPage();
+    try {
+      await page.addInitScript({ path: INPAGE });
+      await page.goto(
+        `data:text/html,${encodeURIComponent(
+          [
+            "<main>",
+            // Beside an icon-only control: the marker goes, the control stays.
+            '<section id="a"><div class="wrap"><p class="m">Sample</p>',
+            '<button aria-label="Open"><svg width="16" height="16"><rect width="16" height="16"/></svg></button>',
+            "</div><p>Other</p></section>",
+            // Sharing an element with other text: that element stays whole;
+            // an element of its own inside a line goes, the line stays.
+            '<section id="b"><p class="shared">Illustrative wording and the line it marks</p>',
+            '<p class="line">The line <span class="m">Illustrative wording</span></p></section>',
+            // A wrapper left holding nothing else goes with the marker.
+            '<section id="c"><div class="foot"><p>Sample</p></div><p>Kept</p></section>',
+            "</main>",
+          ].join("")
+        )}`
+      );
+      const keys = loadBoards(BOARDS).sections.keys;
+      const seen = await page.evaluate((keys) => {
+        const f = (window as unknown as Fid).__fidelity;
+        const counts = f.reduce({
+          entries: [
+            { selector: "#a", mode: "omit", text: "Sample" },
+            { selector: "#b", mode: "omit", text: "Illustrative wording" },
+            { selector: "#c", mode: "omit", text: "Sample" },
+          ],
+          keys,
+        });
+        const shown = (sel: string) => {
+          const el = document.querySelector(sel)!;
+          const r = el.getBoundingClientRect();
+          return r.width > 1 && r.height > 1;
+        };
+        return {
+          counts,
+          omitted: [...document.querySelectorAll("[data-fidelity-omit]")].map(
+            (el) => `${el.closest("section")!.id} ${el.className}`
+          ),
+          shown: ["#a .wrap", "#a button", "#b .shared", "#b .line", "#c"].map(
+            (s) => [s, shown(s)]
+          ),
+          line: (
+            document.querySelector("#b .line") as HTMLElement
+          ).innerText.trim(),
+        };
+      }, keys);
+      expect(seen.counts).toEqual([1, 1, 1]);
+      expect(seen.omitted.sort()).toEqual(["a m", "b m", "c foot"]);
+      expect(Object.fromEntries(seen.shown)).toEqual({
+        "#a .wrap": true,
+        "#a button": true,
+        "#b .shared": true,
+        "#b .line": true,
+        "#c": true,
+      });
+      expect(seen.line).toBe("The line");
     } finally {
       await page.close();
     }
@@ -1808,6 +1899,74 @@ test.describe("fidelity harness", () => {
           else expectFailure(here, { ...w, ...c }, label);
         }
       }
+
+      // PRV-29: a holly-style deck whose transition really changes direction
+      // still regenerates to a different spec.json. Each photo slides in on
+      // a CSS transition from its resting offset; the second click of the
+      // two-click state comes back to the first photo, as "Next photo of
+      // Holly" does on the real boards. Only the offset's direction differs.
+      const deck = tmp("fidelity-deck-");
+      try {
+        const cache = path.join(deck, "cache");
+        const env = { BOARDS_CACHE: cache, BOARDS_RUNTIME_BASE: server.url };
+        const board = "fx-desktop.dc.html";
+        const regenDeck = async (offset: string) => {
+          const work = path.join(deck, offset.replace(/\W+/g, "_"));
+          cpSync(CANVAS, work, {
+            recursive: true,
+            filter: (f) => path.relative(CANVAS, f) !== "ref",
+          });
+          const file = path.join(work, board);
+          const html = readFileSync(file, "utf8");
+          const slid = html.replace(
+            "</style>",
+            `.frame.holly img { transform: ${offset}; transition: transform 220ms ease; }\n.frame.holly img.on { transform: none; }\n</style>`
+          );
+          expect(slid, "the deck edit applied").not.toBe(html);
+          writeFileSync(file, slid);
+          const manifest = readJson<Manifest>(path.join(work, "manifest.json"));
+          manifest.boards[board].sha256 = sha256(readFileSync(file));
+          writeFileSync(
+            path.join(work, "manifest.json"),
+            `${JSON.stringify(manifest, null, 2)}\n`
+          );
+          const sections = readJson<Sections>(path.join(work, "sections.json"));
+          const next = { role: "button", name: "Next photo of Holly" };
+          sections.states["holly-3"] = {
+            steps: [{ click: next }, { click: next }],
+            from: "holly-2",
+          };
+          for (const row of sections.rows)
+            if (row.id === "fx/holly") row.states = [...row.states, "holly-3"];
+          writeFileSync(
+            path.join(work, "sections.json"),
+            `${JSON.stringify(sections, null, 2)}\n`
+          );
+          const run = await regen(work, env, ["--board", board]);
+          expect(run.status, run.stderr).toBe(0);
+          const spec = readSpec(path.join(work, "spec.json"));
+          return {
+            json: JSON.stringify(spec.boards[board]),
+            slides: spec.boards[board].captures["light/holly-3"].motion
+              .filter((m) => m.name === "transition:transform")
+              .map((m) => `${m.key} ${m.direction}`),
+          };
+        };
+        const right = await regenDeck("translate(12px, -4px)");
+        const left = await regenDeck("translate(-12px, 4px)");
+        expect(right.slides).toEqual([
+          "image:0 enter x+y-",
+          "image:0 exit x+y-",
+          "row enter x+y-",
+          "row exit x+y-",
+        ]);
+        expect(left.slides).toEqual(
+          right.slides.map((m) => m.replace("x+y-", "x-y+"))
+        );
+        expect(left.json).not.toBe(right.json);
+      } finally {
+        rmSync(deck, { recursive: true, force: true });
+      }
     });
 
     test("deviations are exact, accepted and expire", async ({ browser }) => {
@@ -2521,13 +2680,536 @@ test.describe("fidelity harness", () => {
       const none = await failures(checkSite, NO_VIEW_TRANSITION);
       expect(none).toEqual(expect.arrayContaining(missed));
     });
+
+    test("the fragment sans stands for IBM Plex Sans", async ({ browser }) => {
+      chromiumOnly();
+      test.setTimeout(15 * 60_000);
+      const alt = readFileSync(path.join(FIXTURE_SITE, "alt-font.woff2"));
+      const proxy = await withFiles(server.url, {
+        [CUT_URL]: readFileSync(path.join(ROOT, PLEX_CUT)),
+        "/cut/other.woff2": alt,
+      });
+      const rows = ["fx/opener"];
+      const dir = await plexCanvas(
+        browser,
+        server,
+        proxy.url,
+        inCut(rows),
+        rows
+      );
+      try {
+        const run = (drift: Drift, deviations: Deviation[]) =>
+          plexRun(browser, server, proxy.url, dir, drift, rows, deviations);
+        const row = fixtureD16();
+
+        // The board draws the row in IBM Plex Sans and the site serves the cut
+        // under its built family: with D16 in force the row passes.
+        const passed = await run(inCut(rows), [row]);
+        expect(passed.checked).toEqual(["fx/opener default 1440 light"]);
+        expect(passed.failures.map(describeFailure)).toEqual([]);
+
+        // Without D16 the family is a mismatch.
+        expectFailure(
+          (await run(inCut(rows), [])).failures,
+          {
+            section: "fx/opener",
+            property: /^key \S+ font-family$/,
+            expected: PLEX,
+            actual: PLEX_BUILT.toLowerCase(),
+          },
+          "without D16"
+        );
+
+        // With D16 in force, each way a face of the built family can be other
+        // than the signed file alone fails.
+        const signed = `loaded from the signed file alone, sha256 ${sha256(readFileSync(path.join(ROOT, PLEX_CUT)))}`;
+        expectFailure(
+          (await run(inCut(rows, plexFace("/cut/other.woff2")), [row]))
+            .failures,
+          {
+            property: `font ${PLEX} 400 600`,
+            expected: signed,
+            actual: `other.woff2 with sha256 ${sha256(alt)}`,
+          },
+          "other bytes under the built family"
+        );
+        // PRV-32: the PR base's cut, served under the cut's own URL, is not
+        // the file D16 signs. The failure names its digest against D16's.
+        const baseCut = prv32BaseCut();
+        const d16 = new RegExp(`^${PLEX_BUILT} sha256:([0-9a-f]{64})$`).exec(
+          row.built
+        )?.[1];
+        expect(d16, "D16 signs the committed cut").toBe(
+          sha256(readFileSync(path.join(ROOT, PLEX_CUT)))
+        );
+        expect(sha256(baseCut.bytes), "the PR base's cut differs").not.toBe(
+          d16
+        );
+        const baseProxy = await withFiles(server.url, {
+          [CUT_URL]: baseCut.bytes,
+        });
+        try {
+          expectFailure(
+            (
+              await plexRun(
+                browser,
+                server,
+                baseProxy.url,
+                dir,
+                inCut(rows),
+                rows,
+                [row]
+              )
+            ).failures,
+            {
+              property: `font ${PLEX} 400 600`,
+              expected: `loaded from the signed file alone, sha256 ${d16}`,
+              actual: `${path.basename(CUT_URL)} with sha256 ${sha256(baseCut.bytes)}`,
+            },
+            `the PR base's cut (${baseCut.commit}) under the cut's URL`
+          );
+        } finally {
+          await baseProxy.close();
+        }
+        expectFailure(
+          (
+            await run(
+              inCut(
+                rows,
+                plexFace(CUT_URL, "400 600", 'local("IBM Plex Sans"), ')
+              ),
+              [row]
+            )
+          ).failures,
+          {
+            property: `font ${PLEX} 400 600`,
+            expected: signed,
+            actual: "a local() source: whatever font the machine has",
+          },
+          "a local() source"
+        );
+        expectFailure(
+          (await run(inCut(rows, plexFace("/cut/missing.woff2")), [row]))
+            .failures,
+          {
+            property: `font ${PLEX} 400 600`,
+            expected: signed,
+            actual: "failed to load missing.woff2",
+          },
+          "a failed font request"
+        );
+        // An inline font first and the cut second, with the cut fetched on
+        // its own: the face loads the inline bytes, so the cut's response
+        // does not make it the signed file.
+        const inline = `url(data:font/woff2;base64,${alt.toString("base64")}) format("woff2"), `;
+        expectFailure(
+          (
+            await run(
+              {
+                ...inCut(rows, plexFace(CUT_URL, "400 600", inline)),
+                js: `void fetch(${JSON.stringify(CUT_URL)});`,
+              },
+              [row]
+            )
+          ).failures,
+          {
+            property: `font ${PLEX} 400 600`,
+            expected: signed,
+            actual: `2 sources: an inline font, ${path.basename(CUT_URL)}`,
+          },
+          "an inline font with the cut fetched apart"
+        );
+
+        // Each run of the row: the weight it uses, its first family and the
+        // font that paints its glyphs.
+        const heading = "We build fixtures.";
+        const line = "A page made to be measured, with one of";
+        expectFailure(
+          (await run(inCut(rows, plexFace(CUT_URL, "400 500")), [row]))
+            .failures,
+          {
+            section: "fx/opener",
+            property: `font ${PLEX} 600`,
+            expected: "a loaded face of the signed file at 600 normal",
+            actual: `no loaded face: the text falls back: "${heading}"`,
+          },
+          "a used weight outside the face"
+        );
+        expectFailure(
+          (await run(inCut(rows, ""), [row])).failures,
+          {
+            section: "fx/opener",
+            property: `font ${PLEX} 400`,
+            expected: "a loaded face of the signed file at 400 normal",
+            actual: `no loaded face: the text falls back: "${line}"`,
+          },
+          "only the fallback face"
+        );
+        // One inline run, outside the text selectors, at a weight the face
+        // lacks; and a control's placeholder at that weight.
+        const bold = `const p = document.querySelector('[data-board-section="fx/opener"] p'); p.innerHTML = p.innerHTML.replace("measured", '<span style="font-weight: 700">measured</span>');`;
+        expectFailure(
+          (await run({ ...inCut(rows), js: bold }, [row])).failures,
+          {
+            section: "fx/opener",
+            property: `font ${PLEX} 700`,
+            expected: "a loaded face of the signed file at 700 normal",
+            actual: `no loaded face: the text falls back: "measured"`,
+          },
+          "an inline run at a weight outside the face"
+        );
+        // The same run in an element with display: contents, which has no
+        // box of its own: its text still renders, and is still checked.
+        const contents = bold.replace(
+          'style="font-weight: 700"',
+          'style="display: contents; font-weight: 700"'
+        );
+        expect(contents).toContain("display: contents");
+        expectFailure(
+          (await run({ ...inCut(rows), js: contents }, [row])).failures,
+          {
+            section: "fx/opener",
+            property: `font ${PLEX} 700`,
+            expected: "a loaded face of the signed file at 700 normal",
+            actual: `no loaded face: the text falls back: "measured"`,
+          },
+          "a display: contents run at a weight outside the face"
+        );
+        const field = `document.querySelector('[data-board-section="fx/opener"] h1').insertAdjacentHTML("afterend", '<input placeholder="Search the work" style="font-weight: 700">');`;
+        expectFailure(
+          (await run({ ...inCut(rows), js: field }, [row])).failures,
+          {
+            section: "fx/opener",
+            property: `font ${PLEX} 700`,
+            expected: "a loaded face of the signed file at 700 normal",
+            actual: `no loaded face: the text falls back: "Search the work"`,
+          },
+          "a placeholder at a weight outside the face"
+        );
+        // next/font's fallback face as the computed first family: the
+        // harness reads its name as the built family, and the text fails.
+        const fallbackName = `__${PLEX_BUILT}_Fallback_abcdef`;
+        expectFailure(
+          (
+            await run(
+              {
+                css: [
+                  plexFace(CUT_URL),
+                  `@font-face { font-family: ${fallbackName}; src: local(Arial); size-adjust: 101.13%; }`,
+                  setIn(`${fallbackName}, ${PLEX_BUILT}`, rows),
+                ].join("\n"),
+              },
+              [row]
+            )
+          ).failures,
+          {
+            section: "fx/opener",
+            property: `font ${PLEX} 400`,
+            expected: `the ${PLEX} face first`,
+            actual: `the fallback face ${fallbackName} first: "${line}"`,
+          },
+          "the fallback face first"
+        );
+        // A glyph the face leaves out (its unicode-range skips W) is painted
+        // by another font, though the cut loads for the rest.
+        const noW = plexFace(CUT_URL).replace(
+          "font-display: swap;",
+          "font-display: swap; unicode-range: U+0-56, U+58-10FFFF;"
+        );
+        expect(noW).toContain("unicode-range");
+        expect((await run(inCut(rows, noW), [row])).failures).toContainEqual(
+          expect.objectContaining({
+            section: "fx/opener",
+            property: expect.stringMatching(/^font ibm plex sans \d+$/),
+            expected: `painted by the signed file (${PLEX_NAME})`,
+            actual: expect.stringMatching(
+              new RegExp(
+                `^painted by (${PLEX_NAME}, .+|.+, ${PLEX_NAME}): "${heading.replace(".", "\\.")}"$`
+              )
+            ),
+          })
+        );
+        // A child element set in another family inside a run: its glyphs are
+        // its own run's, not the parent's, so the parent's text, painted by
+        // the cut, passes.
+        const manropeFace = `@font-face { font-family: __Manrope_8c2def02; font-style: normal; font-weight: 400 800; src: url(/cut/other.woff2) format("woff2"); }`;
+        const child = `const p = document.querySelector('[data-board-section="fx/opener"] p'); p.innerHTML = p.innerHTML.replace("measured", '<span style="font-family: __Manrope_8c2def02 !important">measured</span>');`;
+        const mixed = await run(
+          { css: `${inCut(rows).css}\n${manropeFace}`, js: child },
+          [row]
+        );
+        expect(
+          mixed.failures
+            .filter((f) => f.property.startsWith(`font ${PLEX} `))
+            .map(describeFailure)
+        ).toEqual([]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+        await proxy.close();
+      }
+    });
+
+    test("font rows change only their own family", async ({ browser }) => {
+      chromiumOnly();
+      test.setTimeout(20 * 60_000);
+      const own = (file: string) => readFileSync(path.join(ROOT, file));
+      const manrope = own("app/fonts/manrope/manrope-latin.woff2");
+      const mono = own("app/fonts/jetbrains-mono/jetbrains-mono-latin.woff2");
+      const proxy = await withFiles(server.url, {
+        [CUT_URL]: own(PLEX_CUT),
+        "/cut/manrope.woff2": manrope,
+        "/cut/mono.woff2": mono,
+      });
+      // fx/opener is the row D16's fixture copy names; fx/footer, on the same
+      // page and also drawn in IBM Plex Sans, is not. fx/list is set in
+      // Manrope and fx/contact in JetBrains Mono, each pinned in the copy of
+      // the canvas, and the rest of the page in Red Hat Text.
+      const plexRows = ["fx/opener", "fx/footer"];
+      const rows = [...plexRows, "fx/list", "fx/contact"];
+      const faces = (manropeSrc: string, monoSrc: string) =>
+        [
+          `@font-face { font-family: __Manrope_8c2def02; font-style: normal; font-weight: 400 800; src: url(${manropeSrc}) format("woff2"); }`,
+          `@font-face { font-family: __JetBrains_Mono_14425ba9; font-style: normal; font-weight: 400 700; src: url(${monoSrc}) format("woff2"); }`,
+          setIn("__Manrope_8c2def02, sans-serif", ["fx/list"]),
+          setIn("__JetBrains_Mono_14425ba9, monospace", ["fx/contact"]),
+        ].join("\n");
+      // Served wrong, each other family loads another family's file: Manrope
+      // and JetBrains Mono each other's, Red Hat Text the fixture's other
+      // font, as fonts-wrong.css serves it.
+      const served = (wrong: boolean): Drift => ({
+        css: [
+          inCut(plexRows).css,
+          wrong
+            ? faces("/cut/mono.woff2", "/cut/manrope.woff2")
+            : faces("/cut/manrope.woff2", "/cut/mono.woff2"),
+          wrong
+            ? `@font-face { font-family: 'Red Hat Text'; font-style: normal; font-weight: 400 700; src: url(/alt-font.woff2) format('woff2'); }`
+            : "",
+        ].join("\n"),
+      });
+      const dir = await plexCanvas(
+        browser,
+        server,
+        proxy.url,
+        served(false),
+        rows,
+        {
+          "fixture-manrope.woff2": {
+            family: "Manrope",
+            weight: "400 800",
+            sha256: sha256(manrope),
+          },
+          "fixture-mono.woff2": {
+            family: "JetBrains Mono",
+            weight: "400 700",
+            sha256: sha256(mono),
+          },
+        }
+      );
+      try {
+        const run = (
+          deviations: Deviation[],
+          merged: string[] = [],
+          drift = served(false)
+        ) =>
+          plexRun(
+            browser,
+            server,
+            proxy.url,
+            dir,
+            drift,
+            rows,
+            deviations,
+            merged
+          );
+        const plex = (r: { failures: Failure[] }) =>
+          plexFailures(r.failures).map(describeFailure);
+        const row = fixtureD16();
+        const none = await run([]);
+        for (const id of plexRows)
+          expect(
+            plexFailures(none.failures).filter((f) => f.section === id).length,
+            `${id} without D16`
+          ).toBeGreaterThan(0);
+
+        // In force for fx/opener: its IBM Plex Sans failures go, and fx/footer
+        // on the same page keeps exactly the failures it has without D16.
+        const applied = await run([row]);
+        expect(plex(applied)).toEqual(
+          plexFailures(none.failures)
+            .filter((f) => f.section !== "fx/opener")
+            .map(describeFailure)
+        );
+
+        // One field at a time that does not match the run: nothing changes.
+        const fields: [string, Partial<Deviation>][] = [
+          ["section", { section: ["fx/gallery"] }],
+          ["state", { state: ["tab-2"] }],
+          ["width", { width: ["390"] }],
+          ["theme", { theme: ["dark"] }],
+        ];
+        for (const [field, change] of fields)
+          expect(
+            plex(await run([{ ...row, ...change }])),
+            `another ${field}`
+          ).toEqual(plex(none));
+
+        // Unsigned: the family mismatch returns.
+        const unsigned = await run([{ ...row, accepted: "" }]);
+        expect(plex(unsigned)).toEqual(plex(none));
+        expectFailure(
+          unsigned.failures,
+          {
+            section: "fx/opener",
+            property: /^key \S+ font-family$/,
+            expected: PLEX,
+            actual: PLEX_BUILT.toLowerCase(),
+          },
+          "unsigned"
+        );
+
+        // Expiry: in force until its ticket is in the merged list.
+        const expiring = { ...row, expires: "PRV-60" };
+        expect(plex(await run([expiring]))).toEqual(plex(applied));
+        const expired = await run([expiring], ["PRV-60"]);
+        expect(plex(expired)).toEqual(plex(none));
+        expectFailure(
+          expired.failures,
+          {
+            section: "fx/opener",
+            property: /^key \S+ font-family$/,
+            expected: PLEX,
+            actual: PLEX_BUILT.toLowerCase(),
+          },
+          "expired"
+        );
+
+        // The selected reference draws the row in Red Hat Text (the committed
+        // fixture canvas): D16 does not apply there, to the family or the pin,
+        // so other bytes under the built family fail no pin, as without D16.
+        const fontsOf = (r: { failures: Failure[] }) =>
+          r.failures
+            .filter((f) => /^font |font-family$/.test(f.property))
+            .map(describeFailure);
+        const opener = ["fx/opener"];
+        const otherBytes = inCut(opener, plexFace("/cut/manrope.woff2"));
+        const plain = await plexRun(
+          browser,
+          server,
+          proxy.url,
+          CANVAS,
+          otherBytes,
+          opener,
+          []
+        );
+        expect(
+          fontsOf(plain).length,
+          "the cut under Red Hat Text"
+        ).toBeGreaterThan(0);
+        expect(
+          fontsOf(
+            await plexRun(
+              browser,
+              server,
+              proxy.url,
+              CANVAS,
+              otherBytes,
+              opener,
+              [row]
+            )
+          )
+        ).toEqual(fontsOf(plain));
+
+        // A font row whose built family is one the boards pin is not
+        // applied: fx/opener set in Manrope's name keeps its family mismatch,
+        // and Manrope's own text in fx/list, on the same page, keeps
+        // Manrope's pins. Every failure is the same as without the row,
+        // whether the row signs the cut served under Manrope's name or the
+        // file the boards already pin for Manrope.
+        const inManrope = (src: string): Drift => ({
+          css: [
+            `@font-face { font-family: __Manrope_8c2def02; font-style: normal; font-weight: 400 800; src: url(${src}) format("woff2"); }`,
+            `@font-face { font-family: __JetBrains_Mono_14425ba9; font-style: normal; font-weight: 400 700; src: url(/cut/mono.woff2) format("woff2"); }`,
+            setIn("__Manrope_8c2def02, sans-serif", ["fx/opener", "fx/list"]),
+            setIn("__JetBrains_Mono_14425ba9, monospace", ["fx/contact"]),
+            inCut(["fx/footer"]).css,
+          ].join("\n"),
+        });
+        const signing = (bytes: Buffer): Deviation => ({
+          ...row,
+          built: `__Manrope_8c2def02 sha256:${sha256(bytes)}`,
+        });
+        const manropePins = (r: { failures: Failure[] }) =>
+          r.failures
+            .filter((f) => f.property.startsWith("font manrope "))
+            .map(describeFailure);
+        const cutNone = await run([], [], inManrope(CUT_URL));
+        const cutSigned = await run(
+          [signing(own(PLEX_CUT))],
+          [],
+          inManrope(CUT_URL)
+        );
+        expect(manropePins(cutNone).length).toBeGreaterThan(0);
+        expect(cutSigned.failures.map(describeFailure)).toEqual(
+          cutNone.failures.map(describeFailure)
+        );
+        const pinNone = await run([], [], inManrope("/cut/manrope.woff2"));
+        const pinSigned = await run(
+          [signing(manrope)],
+          [],
+          inManrope("/cut/manrope.woff2")
+        );
+        expectFailure(
+          pinSigned.failures,
+          {
+            section: "fx/opener",
+            property: /^key \S+ font-family$/,
+            expected: PLEX,
+            actual: "manrope",
+          },
+          "a row signing Manrope's pinned file"
+        );
+        expect(pinSigned.failures.map(describeFailure)).toEqual(
+          pinNone.failures.map(describeFailure)
+        );
+
+        // Red Hat Text, Manrope and JetBrains Mono: every failure that is not
+        // IBM Plex Sans's is the same as without D16, served right or wrong.
+        const others = (r: { failures: Failure[] }) => {
+          const p = new Set(plexFailures(r.failures));
+          return r.failures.filter((f) => !p.has(f)).map(describeFailure);
+        };
+        expect(others(applied)).toEqual(others(none));
+        expect(
+          none.failures
+            .filter((f) =>
+              /^font (red hat text|manrope|jetbrains mono) /.test(f.property)
+            )
+            .map(describeFailure),
+          "the other families served right"
+        ).toEqual([]);
+        const wrongNone = await run([], [], served(true));
+        const wrongApplied = await run([row], [], served(true));
+        expect(others(wrongApplied)).toEqual(others(wrongNone));
+        for (const family of ["red hat text", "manrope", "jetbrains mono"])
+          expect(
+            wrongNone.failures.filter((f) =>
+              f.property.startsWith(`font ${family} `)
+            ).length,
+            `${family} served wrong`
+          ).toBeGreaterThan(0);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+        await proxy.close();
+      }
+    });
   });
 
   test("hidden header links leave no gap", async () => {
     chromiumOnly();
     const runtime = pinnedRuntime();
     test.skip(!runtime, NO_RUNTIME);
-    test.setTimeout(40 * 60_000);
+    test.setTimeout(90 * 60_000);
     const inputs = inputsAt(null);
     const d9 = inputs.register.deviations.find((d) => d.id === "D9")!;
     test.skip(inputs.register.merged.includes(d9.expires!), "D9 has expired");
@@ -2553,6 +3235,7 @@ test.describe("fidelity harness", () => {
     const dirs: string[] = [];
     try {
       let checked = 0;
+      const covered = new Set<string>();
       for (const width of d9.width as Width[])
         for (const theme of d9.theme as Theme[]) {
           const board = row.sources[width]![theme].board;
@@ -2560,10 +3243,14 @@ test.describe("fidelity harness", () => {
             (b) => b.theme === theme
           )!;
           const plans = plannedCaptures(inputs.sections, bt, inputs.register);
+          // Every D9 variant: today's, and each expiry stage's (PRV-30).
           const partial = plans.filter((p) => p.pending.includes("D9"));
           const states = partial.map((p) => stateName(p.state, { rm: p.rm }));
           const listed = [...d9.state].sort();
-          expect(states.sort(), `${board} ${theme}`).toEqual(listed);
+          expect([...new Set(states)].sort(), `${board} ${theme}`).toEqual(
+            listed
+          );
+          for (const s of states) covered.add(`${width} ${theme} ${s}`);
           // The control: the same board with the Seth and Christine list
           // items left out of its source. The phone header draws neither.
           const html = readFileSync(path.join(BOARDS, board), "utf8");
@@ -2635,7 +3322,8 @@ test.describe("fidelity harness", () => {
           }
         }
       const cases = d9.width.length * d9.theme.length * d9.state.length;
-      expect(checked).toBe(cases);
+      expect(covered.size).toBe(cases);
+      expect(checked).toBeGreaterThanOrEqual(cases);
     } finally {
       await browser.close();
       for (const d of dirs) rmSync(d, { recursive: true, force: true });
@@ -2646,7 +3334,7 @@ test.describe("fidelity harness", () => {
     chromiumOnly();
     const runtime = pinnedRuntime();
     test.skip(!runtime, NO_RUNTIME);
-    test.setTimeout(60 * 60_000);
+    test.setTimeout(90 * 60_000);
     const inputs = inputsAt(null);
     const d5 = inputs.register.deviations.find((d) => d.id === "D5")!;
     test.skip(inputs.register.merged.includes(d5.expires!), "D5 has expired");
@@ -2787,11 +3475,22 @@ test.describe("fidelity harness", () => {
 
   test("regenerates the affected board references exactly", async () => {
     chromiumOnly();
-    const runtime = pinnedRuntime();
-    test.skip(!runtime, NO_RUNTIME);
     const range = prRange();
-    test.skip(!range || existsAt(range.base, PRV27_TICKET), PRV27_ONLY);
+    // On PRV-27's PR, and on PRV-28's and PRV-30's (each extends it).
+    test.skip(
+      !range ||
+        (existsAt(range.base, PRV27_TICKET) &&
+          !onPrv28(range) &&
+          !onPrv30(range)),
+      `${PRV27_ONLY}; ${PRV28_ONLY}; ${PRV30_ONLY}`
+    );
     test.setTimeout(60 * 60_000);
+    if (onPrv30(range)) {
+      test.setTimeout(RANGE_BOARDS.length * 45 * 60_000);
+      await prv30RegeneratesExactly(range!);
+      return;
+    }
+    const prv28 = onPrv28(range);
     const fork = forkOf(range!);
     const base = inputsAt(fork);
     const head = inputsAt(range!.head);
@@ -2802,7 +3501,8 @@ test.describe("fidelity harness", () => {
     const headText = git(["show", `${range!.head}:docs/boards/spec.json`]);
     const [first] = affected;
     const extra = repacked(headText, first, (b) => {
-      b.captures[changed[first][0]].extra = true;
+      const k = changed[first].find((c) => c in b.captures)!;
+      b.captures[k].extra = true;
     });
     expect(() => specOf(extra, "mutation")).toThrow(/canonical/);
     // Committed: every capture whose plan is unchanged, and its reference
@@ -2834,16 +3534,44 @@ test.describe("fidelity harness", () => {
       const kept = Object.keys(now).filter((k) => !keys.includes(k));
       const keptSince = Object.keys(was).filter((k) => !keys.includes(k));
       expect(kept.sort(), board).toEqual(keptSince.sort());
+      // The paths changed captures held at the base.
+      const displaced = new Set(shots(base.spec, board, keys));
       for (const k of kept) {
+        if (prv28) {
+          // PRV-28: an unchanged plan renders as at the base, but where its
+          // shot is filed may move. Regen files each digest once, at the
+          // first capture's path, so a shot moves only when the path it was
+          // filed at belonged to a changed capture and no longer holds those
+          // bytes. The file it names holds them.
+          expect(withoutPaths(now[k]), `${board} ${k}`).toBe(
+            withoutPaths(was[k])
+          );
+          for (const [id, row] of Object.entries(now[k].rows)) {
+            if (!row?.shot) continue;
+            const at = `${board} ${k} ${id}`;
+            expect(sha256(blobAt(range!.head, row.shot)), at).toBe(row.shotSha);
+            const from = was[k].rows[id]!.shot!;
+            if (row.shot === from) continue;
+            expect(displaced.has(from), `${at} moved off ${from}`).toBe(true);
+            expect(headBlobs.get(from), `${at} moved off ${from}`).not.toBe(
+              baseBlobs.get(from)
+            );
+          }
+          continue;
+        }
         const entry = JSON.stringify(now[k]);
         expect(entry, `${board} ${k}`).toBe(JSON.stringify(was[k]));
         for (const f of shots(head.spec, board, [k]))
           expect(headBlobs.get(f), `${board} ${k} ${f}`).toBe(baseBlobs.get(f));
       }
-      // Reference files that differ from the base belong to changed captures.
+      // Reference files that differ from the base belong to changed captures
+      // (on PRV-28, or to the moved shots of unchanged ones).
       const mine = new Set([
         ...shots(head.spec, board, keys),
         ...shots(base.spec, board, keys),
+        ...(prv28
+          ? [...shots(head.spec, board, kept), ...shots(base.spec, board, kept)]
+          : []),
       ]);
       const prefix = `ref/${board.replace(/\.dc\.html$/, "")}/`;
       const moved = [...new Set([...baseBlobs.keys(), ...headBlobs.keys()])]
@@ -2854,8 +3582,47 @@ test.describe("fidelity harness", () => {
         board
       ).toEqual([]);
     }
+    // Every unaffected board: its spec.json entry and its reference files
+    // as at the base.
+    for (const board of Object.keys(head.manifest.boards)) {
+      if (affected.includes(board)) continue;
+      const prefix = `ref/${board.replace(/\.dc\.html$/, "")}/`;
+      expect(JSON.stringify(head.spec.boards[board]), board).toBe(
+        JSON.stringify(base.spec.boards[board])
+      );
+      for (const f of new Set([...baseBlobs.keys(), ...headBlobs.keys()]))
+        if (f.startsWith(prefix))
+          expect(headBlobs.get(f), f).toBe(baseBlobs.get(f));
+    }
+    // PRV-28: every opener tab-sites capture of the range boards keeps its
+    // base path and digest (owner, 2026-11-27), whatever else moves.
+    if (prv28) {
+      let tabSites = 0;
+      for (const board of RANGE_BOARDS)
+        for (const [k, cap] of Object.entries(
+          base.spec.boards[board].captures
+        )) {
+          if (!/^(light|dark)\/tab-sites(\+pre-[^-]+)?(-rm)?$/.test(k))
+            continue;
+          const was = cap.rows["home/opener"];
+          if (!was?.shot) continue;
+          const now = head.spec.boards[board].captures[k]?.rows["home/opener"];
+          const at = `${board} ${k} home/opener`;
+          expect(now?.shot, at).toBe(was.shot);
+          expect(now?.shotSha, at).toBe(was.shotSha);
+          expect(headBlobs.get(was.shot), at).toBe(baseBlobs.get(was.shot));
+          tabSites++;
+        }
+      expect(tabSites).toBeGreaterThan(0);
+    }
     // Regenerated from the committed tree with the pinned runtime: every
     // changed capture's entry, reference paths and bytes are the committed ones.
+    if (!pinnedRuntime()) {
+      test
+        .info()
+        .annotations.push({ type: "partial", description: NO_RUNTIME });
+      return;
+    }
     const dir = tmp("fidelity-prv27-");
     try {
       const archive = spawnSync(
@@ -2884,8 +3651,14 @@ test.describe("fidelity harness", () => {
         "the regenerated tree"
       );
       const fresh = snapshot(work);
+      // On PRV-28, the whole regenerated tree (spec.json's bytes, every
+      // reference file, nothing extra) is the committed one.
+      if (prv28) expect(fresh).toEqual(committed);
+      // On PRV-28, every capture of an affected board (moved shots too).
       for (const board of affected)
-        for (const k of changed[board]) {
+        for (const k of prv28
+          ? Object.keys(head.spec.boards[board].captures)
+          : changed[board]) {
           const at = `${board} ${k}`;
           const entry = JSON.stringify(made.boards[board].captures[k]);
           const want = JSON.stringify(head.spec.boards[board].captures[k]);
@@ -3002,7 +3775,2079 @@ test.describe("fidelity harness", () => {
       expect(files(range!.head, board), board).toBe(files(fork, board));
     }
   });
+
+  test("font rows are exact and signed", () => {
+    chromiumOnly();
+    // The register as PRV-31 leaves it: later tickets may sign rows of their
+    // own and change D16 (PRV-32), so this runs on PRV-31's PR, and on
+    // PRV-32's for the one cell it changes.
+    const range = prRange();
+    const prv32 =
+      !!range &&
+      existsAt(range.base, PRV31_TICKET) &&
+      !existsAt(range.base, PRV32_TICKET);
+    test.skip(
+      !range || (existsAt(range.base, PRV31_TICKET) && !prv32),
+      `${PRV31_ONLY}, or PRV-32's`
+    );
+    const register = loadBoards(BOARDS).deviations;
+    if (prv32) {
+      // PRV-32: D16 binds the rebuilt cut alone. The register at the head is
+      // the register at the event's PR base, character for character, with
+      // only D16's Built digest changed from the base cut's to the head's.
+      const baseText = git([
+        "show",
+        `${range!.base}:docs/boards/deviations.md`,
+      ]);
+      const headText = git([
+        "show",
+        `${range!.head}:docs/boards/deviations.md`,
+      ]);
+      const baseCut = gitBuffer(["show", `${range!.base}:${PLEX_CUT}`]);
+      const headCut = gitBuffer(["show", `${range!.head}:${PLEX_CUT}`]);
+      expect(
+        sha256(headCut),
+        "the head's cut differs from the base's"
+      ).not.toBe(sha256(baseCut));
+      const authorised = d16Rebuilt(baseText, sha256(baseCut), sha256(headCut));
+      expect(headText, "the register: only D16's Built digest changes").toBe(
+        authorised
+      );
+      const head16 = parseDeviations(headText).find((d) => d.id === "D16");
+      expect(head16?.built).toBe(`${PLEX_BUILT} sha256:${sha256(headCut)}`);
+      expect(isAccepted(head16!)).toBe(true);
+      // Controls: any other change to the register's text fails, even one
+      // the parser reads as the same (an expiry of "-" written "none"), and
+      // a base whose digest is not only in D16's Built cell has no
+      // authorised edit.
+      const row = (text: string, id: string) =>
+        text
+          .split("\n")
+          .find((l) => new RegExp(`^\\|\\s*${id}\\s*\\|`).test(l))!;
+      const d1 = row(authorised, "D1");
+      expect(d1, "D1 never expires").toMatch(/\| - \|$/);
+      const relabelled = authorised.replace(
+        d1,
+        d1.replace(/\| - \|$/, "| none |")
+      );
+      expect(parseDeviations(relabelled)).toEqual(parseDeviations(authorised));
+      expect(relabelled).not.toBe(authorised);
+      const d16Row = row(baseText, "D16");
+      expect(() =>
+        d16Rebuilt(
+          baseText.replace(
+            d16Row,
+            d16Row.replace(
+              /(\| )([^|`]+\(owner ruling)/,
+              `$1${sha256(baseCut)} $2`
+            )
+          ),
+          sha256(baseCut),
+          sha256(headCut)
+        )
+      ).toThrow(/once/);
+      expect(() =>
+        d16Rebuilt(
+          baseText.replace(`${PLEX_BUILT} sha256:`, "otherFont sha256:"),
+          sha256(baseCut),
+          sha256(headCut)
+        )
+      ).toThrow(/Built cell/);
+      return;
+    }
+    const fonts = register.filter((d) => d.property === "font");
+    expect(fonts.map((d) => d.id)).toEqual(["D16"]);
+    expect(fonts[0]).toEqual({
+      id: "D16",
+      section: ["home/plate-finance-interior", "home/plate-ai-interior"],
+      state: [
+        "tab-finance",
+        "tab-finance-rm",
+        "plate-next",
+        "plate-next-rm",
+        "tab-ai",
+        "tab-ai-rm",
+      ],
+      width: ["1440", "390"],
+      theme: ["light", "dark"],
+      property: "font",
+      board: "IBM Plex Sans",
+      built: `${PLEX_BUILT} sha256:${sha256(readFileSync(path.join(ROOT, PLEX_CUT)))}`,
+      from: "the cut keeps the fragment font under the 40 KiB gate with the peso sign (owner ruling 2026-11-27)",
+      accepted: "owner, 2026-11-27",
+      expires: null,
+    });
+    expect(isAccepted(fonts[0])).toBe(true);
+    // The register's prose describes the kind.
+    const prose = readFileSync(path.join(BOARDS, "deviations.md"), "utf8")
+      .split("\n")
+      .filter((l) => !l.trim().startsWith("|"))
+      .join("\n");
+    expect(prose).toMatch(
+      /^- `font` rows let a built family stand for a board family\./m
+    );
+    for (const part of [
+      "`<family> sha256:<hex>`",
+      "the selected\n  reference draws that section's text in the board family",
+      "`font-family`",
+      "`local()`",
+      "A `font` row suppresses no failure",
+    ])
+      expect(prose, part).toContain(part);
+    // Every row the PR base has is unchanged; D16 is the one row added.
+    const before = parseDeviations(
+      git(["show", `${forkOf(range!)}:docs/boards/deviations.md`])
+    );
+    for (const d of before)
+      expect(
+        register.find((x) => x.id === d.id),
+        d.id
+      ).toEqual(d);
+    expect(
+      register
+        .filter((d) => !before.some((b) => b.id === d.id))
+        .map((d) => d.id)
+    ).toEqual(["D16"]);
+  });
+
+  test("PRV-31 changes only scoped paths", async ({ baseURL }) => {
+    chromiumOnly();
+    test.setTimeout(10 * 60_000);
+    const range = prRange();
+    test.skip(!range || existsAt(range.base, PRV31_TICKET), PRV31_ONLY);
+    const fork = forkOf(range!);
+    const head = range!.head;
+    const changed = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${range!.base}...${head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    expect(changed).toContain(PRV31_TICKET);
+    expect(changed.filter((f) => !PRV31_SCOPE.includes(f))).toEqual([]);
+    // The tolerances, spec.json, ref/, sections.json and manifest.json are
+    // as at the base.
+    const object = (sha: string, p: string) =>
+      git(["rev-parse", `${sha}:${p}`]).trim();
+    for (const p of [
+      "docs/boards/spec.json",
+      "docs/boards/ref",
+      "docs/boards/sections.json",
+      "docs/boards/manifest.json",
+    ])
+      expect(object(head, p), p).toBe(object(fork, p));
+    const tolerances = (text: string) =>
+      /export const TOLERANCE = \{[^}]*\} as const;/.exec(text)?.[0];
+    const before = tolerances(
+      git(["show", `${fork}:scripts/boards/compare.ts`])
+    );
+    expect(before, "TOLERANCE at the base").toBeDefined();
+    expect(tolerances(git(["show", `${head}:scripts/boards/compare.ts`]))).toBe(
+      before
+    );
+    // PRV-2's "one superfamily, within size", run on its own against the
+    // build under test, still passes.
+    const out = tmp("prv31-prv2-");
+    try {
+      const config = path.join(out, "playwright.config.ts");
+      writeFileSync(
+        config,
+        [
+          `import { defineConfig, devices } from ${JSON.stringify(createRequire(__filename).resolve("@playwright/test"))};`,
+          "export default defineConfig({",
+          `  testDir: ${JSON.stringify(path.join(ROOT, "e2e"))},`,
+          `  outputDir: ${JSON.stringify(path.join(out, "results"))},`,
+          '  reporter: "line",',
+          "  retries: 0,",
+          `  use: { baseURL: ${JSON.stringify(baseURL)} },`,
+          '  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],',
+          "});",
+        ].join("\n")
+      );
+      const run = spawnSync(
+        path.join(ROOT, "node_modules/.bin/playwright"),
+        [
+          "test",
+          "--config",
+          config,
+          "--workers=1",
+          "e2e/design-tokens.spec.ts",
+          "-g",
+          "one superfamily, within size",
+        ],
+        { cwd: ROOT, env: childEnv(), encoding: "utf8", timeout: 8 * 60_000 }
+      );
+      const output = `${run.stdout}${run.stderr}`;
+      expect(run.status, output).toBe(0);
+      expect(output).toMatch(/\b1 passed\b/);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  test("dark opener expects the light board's load motion", async () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv28(range), PRV28_ONLY);
+    test.setTimeout(30 * 60_000);
+    const base = inputsAt(forkOf(range!));
+    const head = inputsAt(range!.head);
+    const caps = (inputs: BoardInputs, board: string) =>
+      inputs.spec.boards[board].captures;
+    const loadRows = head.sections.rows.filter((r) => LOAD_ROWS.includes(r.id));
+    // The ruling is applied where it was given: the dark 1440 source of the
+    // opener and the range names the light desktop board, and nothing else
+    // does.
+    for (const row of head.sections.rows)
+      for (const w of WIDTHS)
+        for (const t of THEMES) {
+          const want =
+            w === "1440" && t === "dark" && LOAD_ROWS.includes(row.id)
+              ? RANGE_LIGHT
+              : undefined;
+          expect(row.sources[w]?.[t].loadMotion, `${row.id} ${w} ${t}`).toBe(
+            want
+          );
+        }
+    // Every capture of the three range boards is a capture of the base once
+    // D15 is taken out of its pending list.
+    for (const board of RANGE_BOARDS) {
+      const now = Object.keys(caps(head, board)).map((k) =>
+        keyWithout(k, "D15")
+      );
+      expect(now.sort(), board).toEqual(Object.keys(caps(base, board)).sort());
+    }
+    // The light desktop and phone boards' motion, load motion included, is
+    // the base's in every capture.
+    for (const board of [RANGE_LIGHT, RANGE_PHONE])
+      for (const [k, cap] of Object.entries(caps(head, board)))
+        expect(cap.motion, `${board} ${k}`).toEqual(
+          caps(base, board)[keyWithout(k, "D15")].motion
+        );
+    // Dark against light, capture by capture: the opener's and the range's
+    // motion is the light board's (names, targets and directions exactly,
+    // durations within tolerance), in every state the light board records
+    // its load motion and every other.
+    let loads = 0;
+    for (const [k, light] of Object.entries(caps(head, RANGE_LIGHT))) {
+      const dk = k.replace(/^light\//, "dark/");
+      const dark = caps(head, RANGE_DARK)[dk];
+      expect(dark, dk).toBeDefined();
+      const where = { state: dk, width: "1440", theme: "dark" };
+      const named = (m: Motion[]) =>
+        m.map((x) => `${x.key}|${x.name}|${x.direction}`).sort();
+      for (const row of loadRows) {
+        const l = rowMotion(light.motion, row);
+        const d = rowMotion(dark.motion, row);
+        expect(named(d), `${dk} ${row.id}`).toEqual(named(l));
+        expect(
+          compareMotion(row.id, where, l, d).map(describeFailure),
+          `${dk} ${row.id}`
+        ).toEqual([]);
+      }
+      const names = light.motion
+        .filter((m) => LOAD_ROWS.includes(m.row ?? ""))
+        .map((m) => m.name);
+      if (LOAD_NAMES.some((n) => names.includes(n))) {
+        loads++;
+        expect(k, "load motion with reduced motion").not.toMatch(/-rm$/);
+        for (const n of LOAD_NAMES) expect(names, `${k} ${n}`).toContain(n);
+      }
+    }
+    // The full board and its partial build, before and after D15.
+    expect(loads).toBeGreaterThanOrEqual(2);
+    const darkKeys = Object.keys(caps(head, RANGE_DARK));
+    expect(darkKeys).toContain("dark/default");
+    expect(
+      darkKeys.filter((k) => /^dark\/default\+pre-\S*D15/.test(k)).length
+    ).toBeGreaterThan(0);
+    // Dark desktop, every capture (both D15 variants of each default):
+    // reduced motion still runs nothing, and the motion an interaction
+    // records is the base's. A default capture's motion is its load motion:
+    // what is not the opener's or the range's is the base's too.
+    for (const [k, cap] of Object.entries(caps(head, RANGE_DARK))) {
+      const was = caps(base, RANGE_DARK)[keyWithout(k, "D15")];
+      if (k.endsWith("-rm")) expect(cap.motion, k).toEqual([]);
+      const loading = /^dark\/default(\+pre-[^-]+)?$/.test(k);
+      const strip = (m: Motion[]) =>
+        loading ? m.filter((x) => !LOAD_ROWS.includes(x.row ?? "")) : m;
+      expect(strip(cap.motion), k).toEqual(strip(was.motion));
+      if (loading) expect(strip(was.motion).length, k).toBe(was.motion.length);
+    }
+
+    // With the pinned runtime: a fixture that plays the opening animation in
+    // dark (the dark board, not held as a still frame) passes the dark
+    // references' load motion, and one that skips it (the dark board as
+    // drawn) fails with "does not run". Fixtures render as a site does,
+    // with their own load motion.
+    const runtime = pinnedRuntime();
+    if (!runtime) {
+      test
+        .info()
+        .annotations.push({ type: "partial", description: NO_RUNTIME });
+      return;
+    }
+    const own = structuredClone(head);
+    for (const row of own.sections.rows)
+      for (const w of WIDTHS)
+        for (const t of THEMES) delete row.sources[w]?.[t].loadMotion;
+    const html = readFileSync(path.join(BOARDS, RANGE_DARK), "utf8");
+    const still = "const seen = !!st.seen || true;";
+    expect(html.split(still).length - 1).toBe(1);
+    const playing = boardsWith(
+      RANGE_DARK,
+      html.replace(still, "const seen = !!st.seen || false;")
+    );
+    const browser = await chromium.launch({ args: RASTER_ARGS });
+    try {
+      const bt = boardThemes(own.sections, RANGE_DARK, "1440").find(
+        (b) => b.theme === "dark"
+      )!;
+      const plans = plannedCaptures(own.sections, bt, own.register).filter(
+        (p) => p.state === "default" && !p.rm
+      );
+      expect(plans.length).toBeGreaterThanOrEqual(2);
+      const none = async () => null;
+      for (const plan of plans) {
+        const ref = caps(head, RANGE_DARK)[plan.key];
+        const where = { state: "default", width: "1440", theme: "dark" };
+        const args = [own, runtime, RANGE_DARK, bt, plan, plan.hide] as const;
+        const plays = await renderPlan(browser, playing, ...args, none);
+        const skips = await renderPlan(browser, BOARDS, ...args, none);
+        for (const row of loadRows) {
+          const want = rowMotion(ref.motion, row);
+          expect(want.length, `${plan.key} ${row.id}`).toBeGreaterThan(0);
+          const pass = compareMotion(
+            row.id,
+            where,
+            want,
+            rowMotion(plays.capture.motion, row)
+          );
+          expect(pass.map(describeFailure), `${plan.key} ${row.id}`).toEqual(
+            []
+          );
+          const fail = compareMotion(
+            row.id,
+            where,
+            want,
+            rowMotion(skips.capture.motion, row)
+          );
+          expect(
+            fail.map((f) => [f.property, f.actual]),
+            `${plan.key} ${row.id}`
+          ).toEqual(
+            [...want]
+              .sort((a, b) =>
+                `${a.key}|${a.direction}`.localeCompare(
+                  `${b.key}|${b.direction}`
+                )
+              )
+              .map((m) => [`motion ${m.key} ${m.name}`, "does not run"])
+          );
+        }
+      }
+    } finally {
+      await browser.close();
+      rmSync(playing, { recursive: true, force: true });
+    }
+  });
+
+  test("credit links deferred until PRV-8", async () => {
+    chromiumOnly();
+    test.setTimeout(40 * 60_000);
+    const head = inputsAt(null);
+    const { deviations, merged } = head.register;
+    // D15 as signed, its expiry included, before anything can skip: a D15
+    // expiring with a ticket already merged fails here rather than skipping.
+    expect(d15Problems(deviations), "D15 as signed").toEqual([]);
+    // The control expires D15 with a merged ticket other than its own.
+    const other = merged.find((t) => t !== D15_SIGNED.expires);
+    expect(
+      other,
+      `a merged ticket other than ${D15_SIGNED.expires} for the control`
+    ).toBeDefined();
+    const early = deviations.map((d) =>
+      d.id === "D15" ? { ...d, expires: other! } : d
+    );
+    expect(d15Problems(early), "D15 expiring with a merged ticket").toEqual([
+      `D15 expires: expected "PRV-8", got ${JSON.stringify(other)}`,
+    ]);
+    const d15 = deviations.find((d) => d.id === "D15")!;
+    test.skip(merged.includes(d15.expires!), "PRV-8 has merged: D15 expired");
+    const row = head.sections.rows.find((r) => r.id === DASHBOARDS)!;
+    expect(row.later).toEqual([
+      { ticket: "PRV-8", hide: [{ selector: CREDIT_LINKS, mode: "unwrap" }] },
+    ]);
+    const active = activeDeviations(deviations, merged);
+    const after: BoardInputs = {
+      ...head,
+      register: { deviations, merged: [...merged, "PRV-8"] },
+    };
+    const activeAfter = activeDeviations(deviations, after.register.merged);
+    const controls = (r: RowMeasure) =>
+      r.keys.filter((k) => k.key.startsWith("control:")).map((k) => k.label);
+    interface Case {
+      board: string;
+      bt: BoardTheme;
+      where: { state: string; width: Width; theme: Theme };
+      plan: PlannedCapture;
+      later: PlannedCapture;
+      ref: RowMeasure;
+    }
+    const cases: Case[] = [];
+    // Every drawn width, theme and state, reduced motion included, as the
+    // check reads it: the credit is plain text, neither name a control. The
+    // board as drawn (the full-board capture) still links both.
+    for (const width of WIDTHS) {
+      const src = row.sources[width];
+      if (!src) continue;
+      for (const theme of THEMES) {
+        const board = src[theme].board;
+        const bt = boardThemes(head.sections, board, width).find(
+          (b) => b.theme === theme
+        )!;
+        for (const state of rowStates(head.sections, row, width))
+          for (const rm of [false, true]) {
+            const where = { state: stateName(state, { rm }), width, theme };
+            const at = `${board} ${theme} ${where.state}`;
+            const pending = laterFor(active, merged, bt.rows, where);
+            expect(pending, at).toContain("D15");
+            const key = `${theme}/${stateName(state, { rm, pending })}`;
+            const plan = plannedCaptures(head.sections, bt, head.register).find(
+              (p) => p.key === key
+            )!;
+            expect(plan, `${at} plan`).toBeDefined();
+            const ref = head.spec.boards[board].captures[key]?.rows[row.id];
+            expect(ref, `${at} reference`).toBeTruthy();
+            expect(ref!.copy, at).toContain(CREDIT);
+            expect(controls(ref!), at).not.toContain("Seth");
+            expect(controls(ref!), at).not.toContain("Christine");
+            expect(
+              ref!.keys.map((k) => k.label),
+              at
+            ).toContain(CREDIT);
+            const drawn =
+              head.spec.boards[board].captures[
+                `${theme}/${stateName(state, { rm })}`
+              ].rows[row.id]!;
+            expect(controls(drawn), at).toEqual(
+              expect.arrayContaining(["Seth", "Christine"])
+            );
+            // With PRV-8 merged, the capture the check reads hides
+            // everything it hid before but the links.
+            const pendingAfter = laterFor(
+              activeAfter,
+              after.register.merged,
+              bt.rows,
+              where
+            );
+            expect(pendingAfter, at).toEqual(
+              pending.filter((d) => d !== "D15")
+            );
+            const later = plannedCaptures(
+              head.sections,
+              bt,
+              after.register
+            ).find(
+              (p) =>
+                p.key ===
+                `${theme}/${stateName(state, { rm, pending: pendingAfter })}`
+            )!;
+            expect(later.hide, at).toEqual(
+              plan.hide.filter((h) => h.mode !== "unwrap")
+            );
+            cases.push({ board, bt, where, plan, later, ref: ref! });
+          }
+      }
+    }
+    expect(cases.length).toBe(
+      d15.width.length * d15.theme.length * d15.state.length
+    );
+
+    // With the pinned runtime, against fixture plates rendered as regen
+    // renders the board, with every other hide the capture makes.
+    const runtime = pinnedRuntime();
+    if (!runtime) {
+      test
+        .info()
+        .annotations.push({ type: "partial", description: NO_RUNTIME });
+      return;
+    }
+    const linked =
+      /Built by <a href="#seth">Seth<\/a> · Tested by <a href="#christine">Christine<\/a>/g;
+    const credit = new RegExp(`\\s*<p [^>]*>${linked.source}</p>`, "g");
+    const dirs = new Map<string, { plain: string; omitted: string }>();
+    for (const board of new Set(cases.map((c) => c.board))) {
+      const html = readFileSync(path.join(BOARDS, board), "utf8");
+      expect(html.match(linked)?.length ?? 0, board).toBeGreaterThan(0);
+      expect(html.match(credit)?.length, board).toBe(
+        html.match(linked)?.length
+      );
+      dirs.set(board, {
+        plain: boardsWith(board, html.replace(linked, CREDIT)),
+        omitted: boardsWith(board, html.replace(credit, "")),
+      });
+    }
+    const browser = await chromium.launch({ args: RASTER_ARGS });
+    try {
+      const none = async () => null;
+      for (const c of cases) {
+        const at = `${c.board} ${c.where.theme} ${c.where.state}`;
+        const { plain, omitted } = dirs.get(c.board)!;
+        const render = async (dir: string, inputs: BoardInputs) =>
+          (
+            await renderPlan(
+              browser,
+              dir,
+              inputs,
+              runtime,
+              c.board,
+              c.bt,
+              c.plan,
+              c.later.hide,
+              none
+            )
+          ).capture.rows[row.id] ?? null;
+        const fxPlain = await render(plain, head);
+        const fxLinked = await render(BOARDS, head);
+        const fxOmitted = await render(omitted, head);
+        // Before PRV-8: the committed reference, as the check applies it.
+        const ref = applyToReference(c.ref, row.id, c.where, active);
+        const vs = (r: RowMeasure, fx: RowMeasure | null) =>
+          compareRow(row.id, c.where, r, fx).map(describeFailure);
+        expect(vs(ref, fxPlain), `${at} plain`).toEqual([]);
+        expect(vs(ref, fxLinked).length, `${at} linked`).toBeGreaterThan(0);
+        expect(vs(ref, fxOmitted).length, `${at} omitted`).toBeGreaterThan(0);
+        // After PRV-8: the reference regen renders for that register (the
+        // board's links in place) wants the links.
+        const made = await renderPlan(
+          browser,
+          BOARDS,
+          after,
+          runtime,
+          c.board,
+          c.bt,
+          c.later,
+          c.later.hide,
+          none
+        );
+        const refAfter = applyToReference(
+          made.capture.rows[row.id]!,
+          row.id,
+          c.where,
+          activeAfter
+        );
+        expect(controls(refAfter), at).toEqual(
+          expect.arrayContaining(["Seth", "Christine"])
+        );
+        expect(vs(refAfter, fxLinked), `${at} linked after`).toEqual([]);
+        expect(
+          vs(refAfter, fxPlain).length,
+          `${at} plain after`
+        ).toBeGreaterThan(0);
+      }
+    } finally {
+      await browser.close();
+      for (const d of dirs.values())
+        for (const dir of Object.values(d))
+          rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("unsourced Christine lines leave no row", async () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv28(range), PRV28_ONLY);
+    test.setTimeout(120 * 60_000);
+    const base = inputsAt(forkOf(range!));
+    const head = inputsAt(range!.head);
+    const { deviations, merged } = head.register;
+    const byId = (inputs: BoardInputs, id: string) =>
+      inputs.register.deviations.find((d) => d.id === id)!;
+    // The rows keep their base cells; D7 and D8 now expire with PRV-6.
+    for (const id of OMITTED) {
+      const was = byId(base, id);
+      const now = byId(head, id);
+      expect(now, id).toEqual({
+        ...was,
+        expires: id === "D7" || id === "D8" ? "PRV-6" : was.expires,
+      });
+      expect([now.property, now.built], id).toEqual(["copy", ""]);
+      // Each section the row names leaves the row's text out as a whole.
+      for (const section of now.section) {
+        const row = head.sections.rows.find((r) => r.id === section)!;
+        expect(row.omit, `${id} ${section}`).toContainEqual({
+          text: now.board,
+        });
+      }
+    }
+    // No other row is applied that way: every omit entry is one of these.
+    const listed = head.sections.rows.flatMap((r) =>
+      (r.omit ?? []).map((o) => `${r.id} ${o.text}`)
+    );
+    const want = OMITTED.flatMap((id) => {
+      const d = byId(head, id);
+      return d.section.map((s) => `${s} ${d.board}`);
+    });
+    expect(listed.sort()).toEqual(want.sort());
+
+    interface Case {
+      board: string;
+      bt: BoardTheme;
+      where: { state: string; width: Width; theme: Theme };
+      plan: PlannedCapture;
+      targets: { row: Row; text: string }[];
+    }
+    const targetsOf = (
+      inputs: BoardInputs,
+      bt: BoardTheme,
+      where: { state: string; width: string; theme: string }
+    ) => {
+      const active = activeDeviations(
+        inputs.register.deviations,
+        inputs.register.merged
+      );
+      return omittedFor(active, bt.rows, where).map((h) => ({
+        row: bt.rows.find((r) => r.board === h.selector)!,
+        text: h.text!,
+      }));
+    };
+    const parse = (label: string) => ({
+      state: label.replace(/-rm$/, ""),
+      rm: label.endsWith("-rm"),
+    });
+    // sections.json is the base's but for what PRV-28 adds (the omit lists,
+    // the dark opener's and range's load motion, D15's entry), so no state,
+    // width or source a case below rests on has been taken away.
+    expect(
+      withoutPrv28(head.sections),
+      "sections.json against the base"
+    ).toEqual(base.sections);
+    // Every drawn combination the rows list at the base, read from the base
+    // sections and references: each capture the base draws the section in
+    // exists at the head, draws it, and has no element, key or text of the
+    // line; for a Christine line, the plate is shorter than at the base.
+    const cases = new Map<string, Case>();
+    let seen = 0;
+    for (const id of OMITTED) {
+      const d = byId(base, id);
+      for (const section of d.section) {
+        const was = base.sections.rows.find((r) => r.id === section);
+        expect(was, `${id} ${section} at the base`).toBeDefined();
+        for (const width of d.width as Width[]) {
+          const src = was!.sources[width];
+          if (!src) continue;
+          for (const theme of d.theme as Theme[]) {
+            const board = src[theme].board;
+            const baseBt = boardThemes(base.sections, board, width).find(
+              (b) => b.theme === theme
+            )!;
+            const bt = boardThemes(head.sections, board, width).find(
+              (b) => b.theme === theme
+            )!;
+            expect(bt, `${id} ${board} ${theme} at the head`).toBeDefined();
+            const headPlans = plannedCaptures(head.sections, bt, head.register);
+            for (const label of d.state) {
+              const { state, rm } = parse(label);
+              if (!rowStates(base.sections, was!, width).includes(state))
+                continue;
+              const where = { state: label, width, theme };
+              const basePlans = plannedCaptures(
+                base.sections,
+                baseBt,
+                base.register
+              ).filter((p) => p.state === state && p.rm === rm);
+              const plans = headPlans.filter(
+                (p) => p.state === state && p.rm === rm
+              );
+              let drawn = 0;
+              for (const bp of basePlans) {
+                const before =
+                  base.spec.boards[board].captures[bp.key]?.rows[section];
+                if (!before) continue;
+                drawn++;
+                const at = `${id} ${board} ${bp.key} ${section}`;
+                const plan = plans.find(
+                  (p) => keyWithout(p.key, "D15") === bp.key
+                );
+                expect(plan, `${at} planned at the head`).toBeDefined();
+                const ref =
+                  head.spec.boards[board].captures[plan!.key]?.rows[section];
+                expect(ref, `${at} drawn at the head`).toBeTruthy();
+                expect(
+                  targetsOf(head, bt, where).map(
+                    (t) => `${t.row.id} ${t.text}`
+                  ),
+                  at
+                ).toContain(`${section} ${d.board}`);
+                expect(ref!.copy, at).not.toContain(d.board);
+                expect(
+                  ref!.keys.map((k) => k.label),
+                  at
+                ).not.toContain(d.board.slice(0, 40));
+                if (d.board.startsWith("Checked by Christine.")) {
+                  expect(before.copy, at).toContain(d.board);
+                  expect(
+                    before.box[3] - ref!.box[3],
+                    at
+                  ).toBeGreaterThanOrEqual(20);
+                }
+              }
+              expect(
+                drawn,
+                `${id} ${board} ${label} ${section}`
+              ).toBeGreaterThan(0);
+              seen++;
+              // The capture the check reads, or the full board where that
+              // one hides the row.
+              const pending = laterFor(
+                activeDeviations(deviations, merged),
+                merged,
+                bt.rows,
+                where
+              );
+              const read = `${theme}/${stateName(state, { rm, pending })}`;
+              const full = `${theme}/${stateName(state, { rm })}`;
+              const key = head.spec.boards[board].captures[read].rows[section]
+                ? read
+                : full;
+              const plan = plans.find((p) => p.key === key)!;
+              const ck = `${board} ${key}`;
+              const targets = targetsOf(head, bt, where).filter(
+                (t) => head.spec.boards[board].captures[key].rows[t.row.id]
+              );
+              cases.set(ck, { board, bt, where, plan, targets });
+            }
+          }
+        }
+      }
+    }
+    expect(seen).toBeGreaterThan(0);
+
+    // With the pinned runtime: a fixture plate without the line (its board
+    // source without it) matches the reference within tolerance; a fixture
+    // that renders it fails. Fixtures render with every other hide the
+    // capture makes. Then with PRV-6 merged, for D7 and D8: the reference
+    // regen renders draws the line, the fixture with the line matches and
+    // the one without it fails.
+    const runtime = pinnedRuntime();
+    if (!runtime) {
+      test
+        .info()
+        .annotations.push({ type: "partial", description: NO_RUNTIME });
+      return;
+    }
+    const texts = OMITTED.map((id) => byId(head, id).board);
+    const fixtures = new Map<string, string>();
+    const fixture = (board: string, keep: string[]) => {
+      const k = `${board} ${keep.join("|")}`;
+      if (!fixtures.has(k))
+        fixtures.set(
+          k,
+          boardsWith(
+            board,
+            withoutTexts(
+              readFileSync(path.join(BOARDS, board), "utf8"),
+              texts.filter((t) => !keep.includes(t)),
+              board
+            )
+          )
+        );
+      return fixtures.get(k)!;
+    };
+    const browser = await chromium.launch({ args: RASTER_ARGS });
+    const none = async () => null;
+    const render = async (
+      dir: string,
+      inputs: BoardInputs,
+      c: Pick<Case, "board" | "bt">,
+      plan: PlannedCapture,
+      hide: Hide[]
+    ) =>
+      (
+        await renderPlan(
+          browser,
+          dir,
+          inputs,
+          runtime,
+          c.board,
+          c.bt,
+          plan,
+          hide,
+          none
+        )
+      ).capture;
+    const site = (h: Hide[]) => h.filter((x) => x.mode !== "omit");
+    try {
+      const active = activeDeviations(deviations, merged);
+      for (const [ck, c] of cases) {
+        const cap = head.spec.boards[c.board].captures[c.plan.key];
+        const clean = await render(
+          fixture(c.board, []),
+          head,
+          c,
+          c.plan,
+          site(c.plan.hide)
+        );
+        for (const t of c.targets) {
+          const at = `${ck} ${t.row.id}`;
+          const ref = applyToReference(
+            cap.rows[t.row.id]!,
+            t.row.id,
+            c.where,
+            active
+          );
+          const fx = clean.rows[t.row.id] ?? null;
+          expect(
+            compareRow(t.row.id, c.where, ref, fx).map(describeFailure),
+            `${at} without`
+          ).toEqual([]);
+          expect(Math.abs(ref.box[3] - fx!.box[3]), at).toBeLessThanOrEqual(
+            TOLERANCE.sectionHeight
+          );
+          for (const [i, k] of ref.keys.entries())
+            expect(keyDrift(k, fx!.keys[i]), `${at} ${k.key}`).toEqual([]);
+        }
+        for (const text of new Set(c.targets.map((t) => t.text))) {
+          const shown = await render(
+            fixture(c.board, [text]),
+            head,
+            c,
+            c.plan,
+            site(c.plan.hide)
+          );
+          for (const t of c.targets.filter((x) => x.text === text)) {
+            const ref = applyToReference(
+              cap.rows[t.row.id]!,
+              t.row.id,
+              c.where,
+              active
+            );
+            expect(
+              compareRow(t.row.id, c.where, ref, shown.rows[t.row.id] ?? null)
+                .length,
+              `${ck} ${t.row.id} with ${JSON.stringify(text)}`
+            ).toBeGreaterThan(0);
+          }
+        }
+      }
+      // PRV-6 sources the Finance and Testing lines.
+      const after: BoardInputs = {
+        ...head,
+        register: { deviations, merged: [...merged, "PRV-6"] },
+      };
+      const activeAfter = activeDeviations(deviations, after.register.merged);
+      let sourced = 0;
+      for (const id of ["D7", "D8"]) {
+        const d = byId(head, id);
+        expect(d.expires).toBe("PRV-6");
+        const row = head.sections.rows.find((r) => r.id === d.section[0])!;
+        for (const width of d.width as Width[])
+          for (const theme of d.theme as Theme[]) {
+            const board = row.sources[width]![theme].board;
+            const bt = boardThemes(head.sections, board, width).find(
+              (b) => b.theme === theme
+            )!;
+            for (const label of d.state) {
+              const { state, rm } = parse(label);
+              const where = { state: label, width, theme };
+              const pending = laterFor(
+                activeAfter,
+                after.register.merged,
+                bt.rows,
+                where
+              );
+              const key = `${theme}/${stateName(state, { rm, pending })}`;
+              const plan = plannedCaptures(
+                head.sections,
+                bt,
+                after.register
+              ).find((p) => p.key === key)!;
+              const at = `${id} ${board} ${key} PRV-6 merged`;
+              expect(plan, at).toBeDefined();
+              expect(
+                plan.hide.filter((h) => h.mode === "omit").map((h) => h.text),
+                at
+              ).not.toContain(d.board);
+              const c = { board, bt };
+              const made = await render(BOARDS, after, c, plan, plan.hide);
+              const ref = applyToReference(
+                made.rows[row.id]!,
+                row.id,
+                where,
+                activeAfter
+              );
+              expect(ref.copy, at).toContain(d.board);
+              const withLine = await render(
+                fixture(board, [d.board]),
+                after,
+                c,
+                plan,
+                site(plan.hide)
+              );
+              const without = await render(
+                fixture(board, []),
+                after,
+                c,
+                plan,
+                site(plan.hide)
+              );
+              expect(
+                compareRow(
+                  row.id,
+                  where,
+                  ref,
+                  withLine.rows[row.id] ?? null
+                ).map(describeFailure),
+                `${at} with the line`
+              ).toEqual([]);
+              expect(
+                compareRow(row.id, where, ref, without.rows[row.id] ?? null)
+                  .length,
+                `${at} without the line`
+              ).toBeGreaterThan(0);
+              sourced++;
+            }
+          }
+      }
+      expect(sourced).toBe(2 * 2 * 2 * 4);
+    } finally {
+      await browser.close();
+      for (const dir of fixtures.values())
+        rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("PRV-28 cases hold through the site check", async ({ browser }) => {
+    chromiumOnly();
+    test.skip(!onPrv28(prRange()), PRV28_ONLY);
+    test.setTimeout(60 * 60_000);
+    // One case per outcome through checkSite, the site-mode path: a board
+    // variant served as a site page, its row's site selector the board's,
+    // the check picking the reference. For D15's expiry, a copy of the
+    // boards with PRV-8 added to merged.json is regenerated and read.
+    const runtime = pinnedRuntime();
+    if (!runtime) {
+      test
+        .info()
+        .annotations.push({ type: "partial", description: NO_RUNTIME });
+      return;
+    }
+    const head = inputsAt(null);
+    const texts = OMITTED.map(
+      (id) => head.register.deviations.find((d) => d.id === id)!.board
+    );
+    const source = (board: string) =>
+      readFileSync(path.join(BOARDS, board), "utf8");
+    const run = async (
+      dir: string,
+      board: string,
+      html: string,
+      row: string,
+      width: Width,
+      theme: Theme
+    ) => {
+      const site = await boardSite(html, runtime);
+      try {
+        return await checkSite({
+          dir,
+          baseURL: site.url,
+          browser,
+          only: {
+            rows: [row],
+            states: ["default"],
+            widths: [width],
+            themes: [theme],
+            rm: false,
+          },
+          boards: { sections: servedSections(head.sections, row) },
+        });
+      } finally {
+        await site.close();
+      }
+    };
+    const summary = (r: { failures: Failure[] }) =>
+      r.failures.map(describeFailure);
+    // The credit's links counted as controls, or missing as controls: the
+    // plate's control keys differ (keys are numbered, so by position).
+    const controlsDiffer = (r: { failures: Failure[] }) =>
+      r.failures.some(
+        (f) => f.section === DASHBOARDS && /^key control:/.test(f.property)
+      );
+
+    // AC1: the dark opener plays the light board's load motion.
+    const dark = source(RANGE_DARK);
+    const still = "const seen = !!st.seen || true;";
+    const playing = dark.replace(still, "const seen = !!st.seen || false;");
+    expect(playing).not.toBe(dark);
+    const plays = await run(
+      BOARDS,
+      RANGE_DARK,
+      playing,
+      "home/opener",
+      "1440",
+      "dark"
+    );
+    expect(plays.checked).toEqual(["home/opener default 1440 dark"]);
+    expect(summary(plays), "dark opener that plays").toEqual([]);
+    const skips = await run(
+      BOARDS,
+      RANGE_DARK,
+      dark,
+      "home/opener",
+      "1440",
+      "dark"
+    );
+    const notRun = skips.failures.filter((f) => f.actual === "does not run");
+    expect(notRun.length, summary(skips).join("\n")).toBeGreaterThan(0);
+    expect(
+      notRun.map((f) => f.property.split(" ").pop()).sort(),
+      "dark opener held still"
+    ).toEqual(expect.arrayContaining(["fade-in", "rise"]));
+
+    // AC2: the Dashboards credit as plain text before PRV-8, linked after.
+    const light = source(RANGE_LIGHT);
+    const linked =
+      /Built by <a href="#seth">Seth<\/a> · Tested by <a href="#christine">Christine<\/a>/g;
+    const bare = withoutTexts(light, texts, RANGE_LIGHT);
+    const plain = bare.replace(linked, CREDIT);
+    expect(plain).not.toBe(bare);
+    const plainBefore = await run(
+      BOARDS,
+      RANGE_LIGHT,
+      plain,
+      DASHBOARDS,
+      "1440",
+      "light"
+    );
+    expect(plainBefore.checked).toEqual([`${DASHBOARDS} default 1440 light`]);
+    expect(summary(plainBefore), "plain credit before PRV-8").toEqual([]);
+    const linkedBefore = await run(
+      BOARDS,
+      RANGE_LIGHT,
+      bare,
+      DASHBOARDS,
+      "1440",
+      "light"
+    );
+    expect(
+      controlsDiffer(linkedBefore),
+      `linked credit before PRV-8:\n${summary(linkedBefore).join("\n")}`
+    ).toBe(true);
+    const after = tmp("fidelity-prv8-");
+    try {
+      cpSync(BOARDS, after, { recursive: true });
+      const merged = readJson<string[]>(path.join(after, "merged.json"));
+      writeFileSync(
+        path.join(after, "merged.json"),
+        `${JSON.stringify([...merged, "PRV-8"])}\n`
+      );
+      const made = await regen(after, { BOARDS_CACHE: runtimeCache() }, [
+        "--board",
+        RANGE_LIGHT,
+      ]);
+      expect(made.status, made.stderr).toBe(0);
+      const linkedAfter = await run(
+        after,
+        RANGE_LIGHT,
+        bare,
+        DASHBOARDS,
+        "1440",
+        "light"
+      );
+      expect(summary(linkedAfter), "linked credit after PRV-8").toEqual([]);
+      const plainAfter = await run(
+        after,
+        RANGE_LIGHT,
+        plain,
+        DASHBOARDS,
+        "1440",
+        "light"
+      );
+      expect(
+        controlsDiffer(plainAfter),
+        `plain credit after PRV-8:\n${summary(plainAfter).join("\n")}`
+      ).toBe(true);
+    } finally {
+      rmSync(after, { recursive: true, force: true });
+    }
+
+    // AC3: the work list without the "Sample" badge, and with it.
+    const work = "pages-work-desktop.dc.html";
+    const list = source(work);
+    const clean = withoutTexts(list, ["Sample"], work);
+    expect(clean).not.toBe(list);
+    const without = await run(
+      BOARDS,
+      work,
+      clean,
+      "work/list",
+      "1440",
+      "light"
+    );
+    expect(without.checked).toEqual(["work/list default 1440 light"]);
+    expect(summary(without), "work list without the badge").toEqual([]);
+    const shown = await run(BOARDS, work, list, "work/list", "1440", "light");
+    expect(summary(shown).length, "work list with the badge").toBeGreaterThan(
+      0
+    );
+  });
+
+  test("PRV-28 changes only scoped paths", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv28(range), PRV28_ONLY);
+    const fork = forkOf(range!);
+    const base = inputsAt(fork);
+    const head = inputsAt(range!.head);
+    const affected = affectedBoards(base, head);
+    expect(affected).toEqual([...PRV28_BOARDS].sort());
+    const refDir = (board: string) =>
+      `docs/boards/ref/${board.replace(/\.dc\.html$/, "")}/`;
+    const changed = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${range!.base}...${range!.head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    const inScope = (f: string) =>
+      f.startsWith("scripts/boards/") ||
+      PRV28_SCOPE.includes(f) ||
+      affected.some((b) => f.startsWith(refDir(b)));
+    expect(changed).toContain(PRV28_TICKET);
+    expect(changed.filter((f) => !inScope(f))).toEqual([]);
+    // The manifest, merged.json and every tolerance as at the base.
+    const object = (sha: string, p: string) =>
+      git(["rev-parse", `${sha}:${p}`]).trim();
+    for (const p of ["docs/boards/manifest.json", "docs/boards/merged.json"])
+      expect(object(range!.head, p), p).toBe(object(fork, p));
+    const tolerances = (text: string) =>
+      /export const TOLERANCE = \{[^}]*\} as const;/.exec(text)?.[0];
+    const before = tolerances(
+      git(["show", `${fork}:scripts/boards/compare.ts`])
+    );
+    expect(before, "TOLERANCE at the base").toBeDefined();
+    expect(
+      tolerances(git(["show", `${range!.head}:scripts/boards/compare.ts`]))
+    ).toBe(before);
+    // Every pre-existing row but D6–D8 as at the base, D15 the one row
+    // added; D7 and D8 change only their expiry (D6 none).
+    const was = base.register.deviations;
+    const now = head.register.deviations;
+    expect(now.map((d) => d.id).sort()).toEqual(
+      [...was.map((d) => d.id), "D15"].sort()
+    );
+    for (const d of was) {
+      const n = now.find((x) => x.id === d.id)!;
+      const expiry = d.id === "D7" || d.id === "D8" ? "PRV-6" : d.expires;
+      expect(n, d.id).toEqual({ ...d, expires: expiry });
+    }
+    // Every unaffected board: its spec.json entry and its reference files'
+    // paths and bytes as at the base.
+    const files = (sha: string, board: string) =>
+      git(["ls-tree", "-r", sha, "--", refDir(board)]);
+    const boards = Object.keys(head.manifest.boards).sort();
+    expect(boards).toEqual(Object.keys(base.manifest.boards).sort());
+    for (const board of boards.filter((b) => !affected.includes(b))) {
+      const entry = JSON.stringify(head.spec.boards[board]);
+      expect(entry, board).toBe(JSON.stringify(base.spec.boards[board]));
+      expect(files(range!.head, board), board).toBe(files(fork, board));
+    }
+  });
+
+  test("every expiry stage resolves its reference", () => {
+    chromiumOnly();
+    // Every set of merged expiring tickets (read from the register's later
+    // rows), every row, width, theme and state the check compares: the key
+    // the check's own lookup asks for is committed, with its shots.
+    const boards = loadBoards(BOARDS);
+    const tickets = laterTickets(boards.deviations, boards.merged);
+    const stages = mergeStages(boards.deviations, boards.merged);
+    expect(stages.length).toBe(2 ** tickets.length);
+    const requests = stageRequests(boards);
+    for (const s of stages)
+      expect(
+        requests.filter((r) => r.stage.join("+") === s.tickets.join("+"))
+          .length,
+        `[${s.tickets.join(", ")}]`
+      ).toBeGreaterThan(0);
+    test.info().annotations.push({
+      type: "expiry stages",
+      description: `${tickets.join(", ")}: ${stages.length} stages, ${new Set(requests.map((r) => `${r.board} ${r.key}`)).size} references`,
+    });
+    expect(unresolved(boards.spec, requests, BOARDS)).toEqual([]);
+    // The scenario sees a gap: a variant only a later stage reads, taken
+    // out of a copy of the spec, is reported missing, and a shot whose
+    // recorded digest is off is reported.
+    const today = new Set(
+      requests.filter((r) => !r.stage.length).map((r) => `${r.board} ${r.key}`)
+    );
+    const later = requests.find(
+      (r) => r.stage.length && !today.has(`${r.board} ${r.key}`)
+    );
+    if (later) {
+      const gap = structuredClone(boards.spec);
+      delete gap.boards[later.board].captures[later.key];
+      expect(unresolved(gap, requests, BOARDS)).toContainEqual(
+        expect.stringContaining(`${later.board} ${later.key}: missing`)
+      );
+      const off = structuredClone(boards.spec);
+      const row = Object.values(
+        off.boards[later.board].captures[later.key].rows
+      ).find((r) => r?.shot)!;
+      row.shotSha = "0".repeat(64);
+      expect(unresolved(off, requests, BOARDS)).toContainEqual(
+        expect.stringContaining("holds other bytes")
+      );
+      // A drawn row whose shot path and digest are gone is reported too.
+      const bare = structuredClone(boards.spec);
+      const [id, drawnRow] = Object.entries(
+        bare.boards[later.board].captures[later.key].rows
+      ).find(([, r]) => r?.shot)!;
+      delete drawnRow!.shot;
+      delete drawnRow!.shotSha;
+      expect(unresolved(bare, requests, BOARDS)).toContainEqual(
+        `[${later.stage.join(", ")}] ${later.board} ${later.key}: ${id} has no shot`
+      );
+    }
+  });
+
+  test("expiry-stage variants hide only pending rows", () => {
+    chromiumOnly();
+    const boards = loadBoards(BOARDS);
+    const { sections, spec, deviations } = boards;
+    const tickets = laterTickets(deviations, boards.merged);
+    const byId = (id: string) => deviations.find((d) => d.id === id)!;
+    const { problems, reveals, pairs } = expiryVariantChecks(boards);
+    expect(problems).toEqual([]);
+    expect(pairs).toBeGreaterThan(0);
+    // The same references once any one expiring ticket merges, before they
+    // are regenerated: fewer stages, so a merge may be read at one stage
+    // only, and every check still holds.
+    for (const t of tickets)
+      expect(
+        expiryVariantChecks({ ...boards, merged: [...boards.merged, t] })
+          .problems,
+        `with ${t} merged`
+      ).toEqual([]);
+    // A planted wrong-stage shot (Sol's case): light/tab-finance+pre-D14
+    // given the home/range shot of light/tab-finance+pre-D11+D13+D14, read
+    // before any expiring ticket merges.
+    const preExpiry = { ...boards, merged: PRV30_PRE_EXPIRY_MERGED };
+    expect(laterTickets(deviations, preExpiry.merged)).toEqual([
+      "PRV-10",
+      "PRV-19",
+      "PRV-6",
+      "PRV-7",
+      "PRV-8",
+    ]);
+    const wrong = structuredClone(preExpiry);
+    const caps = wrong.spec.boards[RANGE_LIGHT].captures;
+    const early = caps["light/tab-finance+pre-D11+D13+D14"].rows["home/range"]!;
+    Object.assign(caps["light/tab-finance+pre-D14"].rows["home/range"]!, {
+      shot: early.shot,
+      shotSha: early.shotSha,
+    });
+    expect(expiryVariantChecks(wrong).problems).toContainEqual(
+      expect.stringContaining(
+        `${RANGE_DARK} + ${RANGE_LIGHT} tab-finance +PRV-6 [D11+D13+D7] home/range: its controls disagree`
+      )
+    );
+    // And on the dark board, where every merge still changes the shot:
+    // dark/tab-finance+pre-D14 given the home/range shot of
+    // dark/tab-finance+pre-D11+D13, a variant with other deviations naming
+    // home/range in force.
+    const wrongDark = structuredClone(preExpiry);
+    const dark = wrongDark.spec.boards[RANGE_DARK].captures;
+    const earlyDark = dark["dark/tab-finance+pre-D11+D13"].rows["home/range"]!;
+    Object.assign(dark["dark/tab-finance+pre-D14"].rows["home/range"]!, {
+      shot: earlyDark.shot,
+      shotSha: earlyDark.shotSha,
+    });
+    expect(expiryVariantChecks(wrongDark).problems).toContainEqual(
+      `${RANGE_DARK} dark tab-finance home/range: one shot for [D13] (dark/tab-finance+pre-D11+D13) and [D14] (dark/tab-finance+pre-D14)`
+    );
+    // Every expiring deviation, lifted, draws more somewhere.
+    const expiring = deviations
+      .filter(
+        (d) =>
+          isAccepted(d) &&
+          d.expires &&
+          tickets.includes(d.expires) &&
+          (d.property === "later" || (d.property === "copy" && d.built === ""))
+      )
+      .map((d) => d.id);
+    expect(expiring.filter((id) => !reveals.get(id))).toEqual([]);
+
+    // The ticket's case: with D9 expired and D5 pending, chrome/header
+    // shows the Seth and Christine list items (as the board draws them with
+    // nothing pending) and home/people omits the CV links (as today); with
+    // D5 expired as well, both are drawn.
+    const d9 = byId("D9");
+    const d5 = byId("D5");
+    const header = sections.rows.find((r) => r.id === "chrome/header")!;
+    const exact = (row: RowMeasure | null | undefined) =>
+      row ? JSON.stringify({ copy: row.copy, keys: row.keys }) : "absent";
+    let named = 0;
+    /** The phone's D9-and-D5-expired variants planted missing. */
+    const dropped: string[] = [];
+    for (const width of d9.width as Width[])
+      for (const theme of d9.theme as Theme[]) {
+        if (boards.merged.includes(d9.expires!)) break;
+        if (boards.merged.includes(d5.expires!)) break;
+        const board = header.sources[width]![theme].board;
+        const bt = boardThemes(sections, board, width).find(
+          (b) => b.theme === theme
+        )!;
+        expect(
+          bt.rows.some((r) => r.id === "home/people"),
+          `${board} ${theme}`
+        ).toBe(true);
+        const plans = new Map(
+          plannedCaptures(sections, bt, boards).map((p) => [p.key, p])
+        );
+        for (const rm of [false, true]) {
+          const where = { state: stateName("default", { rm }), width, theme };
+          const key = (merged: string[]) =>
+            `${theme}/${stateName("default", {
+              rm,
+              pending: pendingFor({ ...boards, merged }, bt.rows, where),
+            })}`;
+          const now = boards.merged;
+          const k9 = key([...now, d9.expires!]);
+          const k95 = key([...now, d9.expires!, d5.expires!]);
+          const kNow = key(now);
+          const kAll = key([...now, ...tickets]);
+          const at = `${board} ${k9}`;
+          expect(k9, at).toMatch(/\+pre-.*D5/);
+          expect(k9, at).not.toMatch(/D9/);
+          expect(k95, at).not.toMatch(/D5|D9/);
+          const caps = spec.boards[board].captures;
+          const row = (k: string, id: string) => caps[k]?.rows[id];
+          // The header as the board draws it with D9 expired.
+          expect(exact(row(k9, header.id)), at).toBe(
+            exact(row(kAll, header.id))
+          );
+          expect(exact(row(k95, header.id)), at).toBe(
+            exact(row(kAll, header.id))
+          );
+          if (width === "1440") {
+            const labels = row(k9, header.id)!.keys.map((k) => k.label);
+            expect(labels, at).toEqual(
+              expect.arrayContaining(["Seth", "Christine"])
+            );
+            expect(
+              row(kNow, header.id)!.keys.map((k) => k.label),
+              at
+            ).not.toContain("Seth");
+          } else {
+            // The phone header draws no Seth or Christine list item
+            // (amendment 2026-12-01): D9's expiry removes its hide
+            // directives and keeps the board's default header.
+            const d9Hides = hiddenFor(deviations, now, bt.rows, where, [d9.id]);
+            const keys = { now: kNow, d9: k9, d95: k95, all: kAll };
+            expect(d9HeaderKept(plans, caps, d9Hides, keys, header.id)).toEqual(
+              []
+            );
+            // Planted: the D9-expired plan still hiding D9's items, and its
+            // header drawn from another shot.
+            const stillHides = new Map(plans);
+            stillHides.set(k9, {
+              ...plans.get(k9)!,
+              hide: [...plans.get(k9)!.hide, ...d9Hides],
+            });
+            expect(
+              d9HeaderKept(stillHides, caps, d9Hides, keys, header.id)
+            ).toContainEqual(expect.stringContaining(`${k9}: still hides`));
+            const otherShot = structuredClone(caps);
+            otherShot[k9].rows[header.id]!.shotSha = "0".repeat(64);
+            expect(
+              d9HeaderKept(plans, otherShot, d9Hides, keys, header.id)
+            ).toContainEqual(`${k9}: ${header.id} differs from ${kAll}`);
+            // Planted: the plan with D9 and D5 expired missing (Sol's case
+            // is light/default+pre-D15).
+            const unplanned = new Map(plans);
+            unplanned.delete(k95);
+            expect(
+              d9HeaderKept(unplanned, caps, d9Hides, keys, header.id)
+            ).toContainEqual(`${k95}: not planned`);
+            dropped.push(k95);
+          }
+          // The CV links: omitted while D5 is pending, drawn once it expires.
+          const cv = (k: string) => row(k, "home/people")!.copy.includes("CV");
+          expect(cv(kAll), `${board} ${kAll}`).toBe(true);
+          expect(cv(kNow), `${board} ${kNow}`).toBe(false);
+          expect(cv(k9), at).toBe(false);
+          expect(cv(k95), `${board} ${k95}`).toBe(true);
+          expect(drawn(row(k9, "home/people")), at).toBe(
+            drawn(row(kNow, "home/people"))
+          );
+          expect(drawn(row(k95, "home/people")), `${board} ${k95}`).toBe(
+            drawn(row(kAll, "home/people"))
+          );
+          named++;
+        }
+      }
+    if (
+      !boards.merged.includes(d9.expires!) &&
+      !boards.merged.includes(d5.expires!)
+    ) {
+      expect(named).toBe(d9.width.length * d9.theme.length * 2);
+      expect(dropped).toContain("light/default+pre-D15");
+    }
+  });
+
+  test("PRV-30 changes only scoped paths", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv30(range), PRV30_ONLY);
+    const fork = forkOf(range!);
+    const changed = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${range!.base}...${range!.head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    expect(changed).toContain(PRV30_TICKET);
+    // The paths the scenario allows are the ticket's own AC4 list.
+    const ticket = git(["show", `${range!.head}:${PRV30_TICKET}`]);
+    expect(ac4Paths(ticket)).toEqual([...PRV30_SCOPE, PRV30_REF].sort());
+    expect(
+      changed.filter(
+        (f) => !PRV30_SCOPE.includes(f) && !f.startsWith(PRV30_REF)
+      )
+    ).toEqual([]);
+    // The manifest, the register, the sections, merged.json and the
+    // comparison (every tolerance in it) as at the base.
+    const object = (sha: string, p: string) =>
+      git(["rev-parse", `${sha}:${p}`]).trim();
+    for (const p of [
+      "docs/boards/manifest.json",
+      "docs/boards/deviations.md",
+      "docs/boards/sections.json",
+      "docs/boards/merged.json",
+      "scripts/boards/compare.ts",
+    ])
+      expect(object(range!.head, p), p).toBe(object(fork, p));
+    // Every pre-existing spec.json entry and reference file as at the base,
+    // judged with each side's planner; only the expiry-stage variants are
+    // added, on the boards whose plans change.
+    const { affected, added, replanned, problems } = prv30Changes(range!);
+    expect(problems).toEqual([]);
+    expect(affected).toEqual([...RANGE_BOARDS].sort());
+    // Planted defects in a copy of the head's spec, each reported: a row
+    // the named re-render does not list changes; a listed row changes a
+    // field it does not name; the named moved shot is filed elsewhere, with
+    // the same bytes.
+    const planted = (
+      plant: (spec: SpecFile, blobs: Map<string, string>) => void
+    ) => prv30Changes(range!, plant).problems;
+    const key = "light/plate-next";
+    const listed = PRV30_RERENDERED[RANGE_LIGHT][key]
+      .split(" ")
+      .map((c) => c.split(":")[0]);
+    expect(
+      planted((spec) => {
+        const rows = spec.boards[RANGE_LIGHT].captures[key].rows;
+        const id = Object.keys(rows).find(
+          (r) => rows[r] && !listed.includes(r)
+        )!;
+        rows[id]!.box = [
+          rows[id]!.box[0],
+          rows[id]!.box[1] + 1,
+          rows[id]!.box[2],
+          rows[id]!.box[3],
+        ];
+      })
+    ).toContainEqual(
+      expect.stringContaining(`${RANGE_LIGHT} ${key}: changes [`)
+    );
+    expect(
+      planted((spec) => {
+        spec.boards[RANGE_LIGHT].captures[key].rows[listed[0]]!.copy += "!";
+      })
+    ).toContainEqual(
+      expect.stringContaining(`${RANGE_LIGHT} ${key}: changes [`)
+    );
+    const m = PRV30_MOVED[0];
+    expect(
+      planted((spec, blobs) => {
+        const row = spec.boards[m.board].captures[m.key].rows[m.row]!;
+        const elsewhere = `${path.dirname(m.to)}/planted.webp`;
+        blobs.set(elsewhere, blobs.get(row.shot!)!);
+        row.shot = elsewhere;
+      })
+    ).toContainEqual(
+      expect.stringContaining(
+        `${m.board} ${m.key} ${m.row}: not moved as named`
+      )
+    );
+    for (const board of affected) {
+      expect(added[board].length, board).toBeGreaterThan(0);
+      test.info().annotations.push({
+        type: board,
+        description: `${added[board].length} variants added; re-planned (an expiring copy row no longer leaves its text out): ${replanned[board].join(", ") || "none"}`,
+      });
+    }
+  });
 });
+
+/**
+ * PRV-29: regenerating the real boards gives the same output however fast
+ * the host is. These need the pinned canvas runtime in .cache/boards/, which
+ * CI does not have; the root-cause record and the scope check run anywhere.
+ */
+test.describe("real-board regeneration across host speeds", () => {
+  /** The pinned runtime, or null when .cache/boards/ lacks it. */
+  const pinnedRuntime = (): Buffer | null => {
+    const file = path.join(ROOT, ".cache/boards/support.js");
+    if (!existsSync(file)) return null;
+    const bytes = readFileSync(file);
+    const pin = readJson<Manifest>(path.join(BOARDS, "manifest.json")).runtime
+      .sha256;
+    return sha256(bytes) === pin ? bytes : null;
+  };
+  const NO_RUNTIME = "the pinned canvas runtime is not in .cache/boards/";
+
+  test("real-board regeneration does not depend on host speed", async () => {
+    chromiumOnly();
+    // The opener case regenerates its board four times.
+    test.setTimeout(90 * 60_000);
+
+    // AC1: one root-cause record per capture PRV-27 saw change, and every
+    // case cited by a record that names the case's row.
+    const doc = readFileSync(path.join(ROOT, TICKET_29), "utf8");
+    const at = doc.indexOf("\n## Root cause\n");
+    expect(at, "a Root cause section").toBeGreaterThan(0);
+    const records = doc
+      .slice(at)
+      .split(/\n## (?!Root cause)/)[0]
+      .split("\n### ")
+      .slice(1);
+    for (const row of ["home/holly", "home/opener"])
+      expect(
+        records.some((r) => r.startsWith(`\`${row}\``)),
+        `a root-cause record for ${row}`
+      ).toBe(true);
+    for (const c of HOST_SPEED_CASES) {
+      const record = records.find((r) => r.includes(`\`${c.id}\``));
+      expect(record, `a root-cause record cites ${c.id}`).toBeDefined();
+      expect(record, `${c.id}'s record names ${c.row}`).toContain(
+        `\`${c.row}\``
+      );
+    }
+
+    // AC2: the same two conditions, at the base and at the head.
+    const runtime = pinnedRuntime();
+    test.skip(!runtime, NO_RUNTIME);
+    const manifest = readJson<Manifest>(path.join(BOARDS, "manifest.json"));
+    const sections = readJson<Sections>(path.join(BOARDS, "sections.json"));
+    const register = {
+      deviations: parseDeviations(
+        readFileSync(path.join(BOARDS, "deviations.md"), "utf8")
+      ),
+      merged: readJson<string[]>(path.join(BOARDS, "merged.json")),
+    };
+    const old = tmp("fidelity-pre-prv29-");
+    const hosts = tmp("fidelity-hosts-");
+    const slow = path.join(hosts, "slow-host.cjs");
+    writeFileSync(slow, SLOW_HOST);
+    const browser = await chromium.launch({ args: RASTER_ARGS });
+    try {
+      const archive = spawnSync(
+        "git",
+        [
+          "archive",
+          "--format=tar",
+          PRE_PRV29,
+          "scripts/boards",
+          "scripts/boards-regen.ts",
+        ],
+        { cwd: ROOT, env: cleanEnv(), maxBuffer: 1 << 28 }
+      );
+      expect(archive.status).toBe(0);
+      const untar = spawnSync("tar", ["-x", "-C", old], {
+        input: archive.stdout,
+      });
+      expect(untar.status).toBe(0);
+      symlinkSync(
+        path.join(ROOT, "node_modules"),
+        path.join(old, "node_modules")
+      );
+      const base = createRequire(__filename)(
+        path.join(old, "scripts/boards/capture.ts")
+      ) as CaptureCode;
+      const head: CaptureCode = {
+        boardContext,
+        load,
+        captureState,
+        rowQueries,
+        shoot,
+      };
+
+      /** What one capture of a case records under one condition. */
+      const observeKey = async (
+        code: CaptureCode,
+        c: HostSpeedCase,
+        key: string,
+        condition: "normal" | "reproduced"
+      ) => {
+        const width = manifest.boards[c.board].width;
+        const bt = boardThemes(sections, c.board, width).find(
+          (t) => t.theme === c.theme
+        )!;
+        const plan = plannedCaptures(sections, bt, register).find(
+          (p) => p.key === key
+        )!;
+        const row = sections.rows.find((r) => r.id === c.row)!;
+        const ctx = await code.boardContext(
+          browser,
+          sections,
+          BOARDS,
+          manifest,
+          runtime!,
+          { width, reducedMotion: false }
+        );
+        const page = await ctx.newPage();
+        const locator = Object.getPrototypeOf(page.locator("html")) as {
+          click: Locator["click"];
+        };
+        const click = locator.click;
+        try {
+          if (c.kind === "steps" && condition === "normal") {
+            // A host that is never behind: the deck has not moved when the
+            // next click lands.
+            const cdp = await ctx.newCDPSession(page);
+            await cdp.send("Animation.enable");
+            await cdp.send("Animation.setPlaybackRate", {
+              playbackRate: 0.01,
+            });
+          }
+          if (c.kind === "steps" && condition === "reproduced")
+            // A slow driver: each click lands after the last slide ended.
+            locator.click = async function (this: Locator, ...args) {
+              await new Promise((r) => setTimeout(r, SLOW_CLICK_MS));
+              return click.apply(this, args);
+            };
+          await code.load(page, `${BOARD_ORIGIN}/${c.board}`, sections.clock);
+          const capture = await code.captureState(
+            page,
+            sections,
+            code.rowQueries([row], sections.rows, "board"),
+            { state: plan.state, theme: bt.theme, toggle: bt.toggle },
+            "board",
+            { hide: plan.hide }
+          );
+          return JSON.stringify(capture.motion.filter((m) => m.row === c.row));
+        } finally {
+          locator.click = click;
+          await ctx.close();
+        }
+      };
+
+      /** A shot case's two captures in a spec: each one's file and digest. */
+      const filedIn = (spec: SpecFile, c: ShotCase) =>
+        JSON.stringify(
+          [c.key, c.twin].map((key) => {
+            const row = spec.boards[c.board].captures[key].rows[c.row];
+            return { shot: row?.shot, shotSha: row?.shotSha };
+          })
+        );
+
+      /**
+       * What regeneration files a shot case's two captures under, at one
+       * revision, under one condition: its board regenerated on its own by
+       * that revision's boards:regen, each capture's reference file and WebP
+       * digest read from the spec.json it writes. Normal is a plain run;
+       * reproduced preloads SLOW_HOST.
+       */
+      const filed = async (
+        script: string,
+        c: ShotCase,
+        condition: "normal" | "reproduced"
+      ) => {
+        const work = tmp("fidelity-host-speed-shot-");
+        try {
+          cpSync(BOARDS, work, {
+            recursive: true,
+            filter: (f) =>
+              !["ref", "spec.json"].includes(path.relative(BOARDS, f)),
+          });
+          const run = await regen(
+            work,
+            {
+              BOARDS_CACHE: path.join(ROOT, ".cache/boards"),
+              ...(condition === "reproduced"
+                ? { NODE_OPTIONS: `--require ${slow}`, SLOW_HOST_ROOT: ROOT }
+                : {}),
+            },
+            ["--board", c.board],
+            script
+          );
+          expect(run.status, `${c.board}, ${condition}: ${run.stderr}`).toBe(0);
+          return filedIn(readSpec(path.join(work, "spec.json")), c);
+        } finally {
+          rmSync(work, { recursive: true, force: true });
+        }
+      };
+
+      for (const c of HOST_SPEED_CASES)
+        await test.step(c.id, async () => {
+          if (c.kind === "steps") {
+            const baseNormal = await observeKey(base, c, c.key, "normal");
+            const baseReproduced = await observeKey(
+              base,
+              c,
+              c.key,
+              "reproduced"
+            );
+            const headNormal = await observeKey(head, c, c.key, "normal");
+            const headReproduced = await observeKey(
+              head,
+              c,
+              c.key,
+              "reproduced"
+            );
+            expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
+            expect(headReproduced, `${c.id} at the head`).toBe(headNormal);
+            return;
+          }
+          const committed = filedIn(
+            readSpec(path.join(BOARDS, "spec.json")),
+            c
+          );
+          const shared = (JSON.parse(committed) as { shot: string }[]).map(
+            (r) => r.shot
+          );
+          expect(new Set(shared).size, `${c.id}: one reference file`).toBe(1);
+          const oldScript = path.join(old, "scripts/boards-regen.ts");
+          const headScript = path.join(ROOT, "scripts/boards-regen.ts");
+          const baseNormal = await filed(oldScript, c, "normal");
+          const baseReproduced = await filed(oldScript, c, "reproduced");
+          const headNormal = await filed(headScript, c, "normal");
+          const headReproduced = await filed(headScript, c, "reproduced");
+          expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
+          expect(headNormal, `${c.id} at the head, normal`).toBe(committed);
+          expect(headReproduced, `${c.id} at the head, reproduced`).toBe(
+            committed
+          );
+        });
+    } finally {
+      await browser.close();
+      rmSync(old, { recursive: true, force: true });
+      rmSync(hosts, { recursive: true, force: true });
+    }
+  });
+
+  test("pinned-runtime regeneration matches committed outputs across host speeds", async () => {
+    chromiumOnly();
+    const runtime = pinnedRuntime();
+    test.skip(!runtime, NO_RUNTIME);
+    const manifest = readJson<Manifest>(path.join(BOARDS, "manifest.json"));
+    const boards = Object.keys(manifest.boards).sort();
+    // One board per run, twice each: one regen can take minutes.
+    test.setTimeout(boards.length * 2 * 15 * 60_000);
+    const spec = sha256(readFileSync(path.join(BOARDS, "spec.json")));
+    const refs = snapshot(path.join(BOARDS, "ref"));
+    const dir = tmp("fidelity-host-speed-");
+    const preload = path.join(dir, "slow-host.cjs");
+    writeFileSync(preload, SLOW_HOST);
+    const conditions: [string, Record<string, string>][] = [
+      ["normal", {}],
+      [
+        "slow host",
+        { NODE_OPTIONS: `--require ${preload}`, SLOW_HOST_ROOT: ROOT },
+      ],
+    ];
+    try {
+      for (const [label, extra] of conditions) {
+        // One output tree per condition, every board regenerated into it
+        // from nothing, one board per run.
+        const work = path.join(dir, label.replace(/\W+/g, "-"));
+        cpSync(BOARDS, work, {
+          recursive: true,
+          filter: (f) =>
+            !["ref", "spec.json"].includes(path.relative(BOARDS, f)),
+        });
+        for (const board of boards) {
+          const run = await regen(
+            work,
+            { BOARDS_CACHE: path.join(ROOT, ".cache/boards"), ...extra },
+            ["--board", board]
+          );
+          expect(run.status, `${board}, ${label}: ${run.stderr}`).toBe(0);
+        }
+        expect(
+          sha256(readFileSync(path.join(work, "spec.json"))),
+          `${label}: spec.json`
+        ).toBe(spec);
+        expect(snapshot(path.join(work, "ref")), `${label}: ref/`).toEqual(
+          refs
+        );
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("PRV-29 changes only scoped paths", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!range, "a build without PR_HEAD_SHA has no PR to judge");
+    const { base, head } = range!;
+    test.skip(
+      existsAt(base, TICKET_29),
+      `${base} already holds ${TICKET_29}: PRV-29's scope is checked on its own PR`
+    );
+    expect(existsAt(head, TICKET_29), "the PR adds its ticket").toBe(true);
+    const changed = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${base}...${head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    const scope =
+      /^(scripts\/boards\/|e2e\/fidelity-harness\.spec\.ts$|docs\/boards\/spec\.json$|docs\/boards\/ref\/|docs\/tickets\/PRV-29\.md$)/;
+    expect(
+      changed.filter((f) => !scope.test(f)),
+      "outside Scope"
+    ).toEqual([]);
+
+    // Tolerances (compare.ts), row definitions (sections.json), the
+    // deviations register and the manifest equal the base.
+    for (const f of [
+      "scripts/boards/compare.ts",
+      "docs/boards/sections.json",
+      "docs/boards/deviations.md",
+      "docs/boards/manifest.json",
+    ])
+      expect(git(["rev-parse", `${head}:${f}`]), f).toBe(
+        git(["rev-parse", `${base}:${f}`])
+      );
+
+    // No reference file changes. In spec.json only the recorded motion of
+    // the rows and states the root-cause record lists may change; every
+    // other field, frame metadata and the spec's version included, equals
+    // the base.
+    expect(
+      changed.filter((f) => f.startsWith("docs/boards/ref/")),
+      "reference files"
+    ).toEqual([]);
+    const record = git(["show", `${head}:${TICKET_29}`]);
+    for (const [row, states] of Object.entries(RECORDED_CHANGES))
+      expect(record, `the root-cause record lists ${row}`).toContain(
+        `\`${row}\`: ${states.map((st) => `\`${st}\``).join(", ")}.`
+      );
+    const recorded = (row: string | null, key: string) => {
+      const state = key
+        .slice(key.indexOf("/") + 1)
+        .replace(/-rm$/, "")
+        .split("+")[0];
+      return row !== null && !!RECORDED_CHANGES[row]?.includes(state);
+    };
+    const rest = (capture: Capture, key: string) =>
+      JSON.stringify({
+        ...capture,
+        motion: capture.motion.filter((m) => !recorded(m.row, key)),
+      });
+    // Unpacking drops what it does not know (an unknown field, an unused
+    // table entry): each side must pack back to its own bytes, so nothing
+    // the comparison below cannot see is in either file.
+    const specAt = (sha: string) => {
+      const text = git(["show", `${sha}:docs/boards/spec.json`]);
+      const spec = unpackSpec(text);
+      expect(packSpec(spec), `${sha}: spec.json packs back to its bytes`).toBe(
+        text
+      );
+      return spec;
+    };
+    {
+      const was = specAt(base);
+      const now = specAt(head);
+      const { boards: wasBoards, ...wasTop } = was;
+      const { boards: nowBoards, ...nowTop } = now;
+      expect(JSON.stringify(nowTop), "the spec's top level").toBe(
+        JSON.stringify(wasTop)
+      );
+      expect(Object.keys(nowBoards)).toEqual(Object.keys(wasBoards));
+      const stray: string[] = [];
+      for (const [board, b] of Object.entries(nowBoards)) {
+        const { captures: ca, ...restA } = wasBoards[board];
+        const { captures: cb, ...restB } = b;
+        if (JSON.stringify(restA) !== JSON.stringify(restB)) stray.push(board);
+        expect(Object.keys(cb), board).toEqual(Object.keys(ca));
+        for (const [key, capture] of Object.entries(cb))
+          if (rest(capture, key) !== rest(ca[key], key))
+            stray.push(`${board} ${key}`);
+      }
+      expect(stray, "spec.json changes outside the recorded captures").toEqual(
+        []
+      );
+    }
+  });
+});
+
+/** PRV-29's ticket, with the root-cause records. */
+const TICKET_29 = "docs/tickets/PRV-29.md";
+
+/** The capture code PRV-29 starts from: its PR base on main (PRV-4). */
+const PRE_PRV29 = "2473f216fb51a6598b5492e6dd0fdc07bc0254e8";
+
+/**
+ * The captures the PRV-29 fix changes, row by row, as the root-cause record
+ * lists them: their recorded motion is all that changes in spec.json.
+ */
+const RECORDED_CHANGES: Record<string, readonly string[]> = {
+  "home/holly": ["holly-3", "holly-4", "holly-5", "holly-6"],
+  "seth/photos": ["gallery-3", "gallery-4"],
+  "christine/photos": ["gallery-3", "gallery-4"],
+  "post-life/gallery": ["gallery-3", "gallery-4", "gallery-5", "gallery-6"],
+};
+
+/** The capture code one revision exports: what the host-speed cases run. */
+type CaptureCode = {
+  boardContext: typeof boardContext;
+  load: typeof load;
+  captureState: typeof captureState;
+  rowQueries: typeof rowQueries;
+  shoot: typeof shoot;
+};
+
+/**
+ * The two captures PRV-27 saw change between runs, each with the case that
+ * reproduces it: the holly deck's recorded start direction after three
+ * "Next photo" clicks, and the opener's shot once "Sites" is chosen. A
+ * gallery's two-click state records its fades the way the holly deck
+ * records its slides, so the holly fix changes it too: it has a case of its
+ * own. A "steps" case compares the row's recorded motion. A "shot" case
+ * regenerates the board and compares the reference file and WebP digest
+ * regeneration records for the row in two captures that share one file
+ * when both are drawn alike.
+ */
+const HOST_SPEED_CASES = [
+  {
+    id: "holly-start-direction",
+    kind: "steps",
+    row: "home/holly",
+    board: "range-light-desktop.dc.html",
+    theme: "light",
+    key: "light/holly-4",
+  },
+  {
+    id: "gallery-click-mid-fade",
+    kind: "steps",
+    row: "seth/photos",
+    board: "range-profile-seth-desktop.dc.html",
+    theme: "light",
+    key: "light/gallery-3",
+  },
+  {
+    id: "opener-tab-sites-shot",
+    kind: "shot",
+    row: "home/opener",
+    board: "range-dark-desktop.dc.html",
+    theme: "dark",
+    key: "dark/tab-sites",
+    twin: "dark/tab-sites+pre-D11+D13+D14",
+  },
+] as const;
+type HostSpeedCase = (typeof HOST_SPEED_CASES)[number];
+type ShotCase = Extract<HostSpeedCase, { kind: "shot" }>;
+
+/** Longer than the holly deck's 220 ms slide and 300 ms tuck, and a
+ * gallery's 200 ms fade. */
+const SLOW_CLICK_MS = 600;
+/** Long enough for the page's own late rendering to land first. */
+const SLOW_SHOT_MS = 800;
+
+/**
+ * The slow host for boards:regen, preloaded into the child with
+ * NODE_OPTIONS: the page draws frames all the time, every click waits
+ * SLOW_CLICK_MS, the first shot after the capture's in-page work waits
+ * SLOW_SHOT_MS, and so does the first request for a full-page shot after a
+ * read of the viewport comes back. Its state is shared by the whole run, and
+ * its waits do not keep shot requests in order: fixRendering()'s one-pixel
+ * full-page request reaches Chromium while its viewport read still waits.
+ * That order is kept on purpose (PRV-29, Known gaps): with the two requests
+ * in order, a loaded host can give the opener its late rendering.
+ */
+const SLOW_HOST = `"use strict";
+const { createRequire } = require("node:module");
+const pw = createRequire(process.env.SLOW_HOST_ROOT + "/package.json")("@playwright/test");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// The capture's in-page work has run, and no shot has been asked for since.
+let captured = false;
+// A read of the viewport has come back, and no full-page shot has followed.
+let read = false;
+const slowShot = async (fullPage) => {
+  if (captured) {
+    captured = false;
+    await sleep(${SLOW_SHOT_MS});
+  }
+  if (fullPage && read) {
+    read = false;
+    await sleep(${SLOW_SHOT_MS});
+  }
+};
+const wrap = (obj, name, make) => {
+  const proto = Object.getPrototypeOf(obj);
+  const mark = "__slowHost_" + name;
+  if (proto[mark]) return;
+  proto[mark] = true;
+  proto[name] = make(proto[name]);
+};
+wrap(pw.chromium, "launch", (launch) => async function (...a) {
+  const browser = await launch.apply(this, a);
+  wrap(browser, "newContext", (newContext) => async function (...b) {
+    const ctx = await newContext.apply(this, b);
+    wrap(ctx, "newCDPSession", (newCDPSession) => async function (...c) {
+      const session = await newCDPSession.apply(this, c);
+      wrap(session, "send", (send) => async function (method, params) {
+        const shot = method === "Page.captureScreenshot";
+        const beyond = shot && !!params && params.captureBeyondViewport === true;
+        if (shot) await slowShot(beyond);
+        const result = await send.call(this, method, params);
+        if (shot && !beyond) read = true;
+        return result;
+      });
+      return session;
+    });
+    wrap(ctx, "newPage", (newPage) => async function (...c) {
+      const page = await newPage.apply(this, c);
+      await page.addInitScript(() => {
+        const loop = () => requestAnimationFrame(loop);
+        loop();
+      });
+      wrap(page, "evaluate", (evaluate) => function (fn, ...d) {
+        if (String(fn).includes("__fidelity")) captured = true;
+        return evaluate.call(this, fn, ...d);
+      });
+      wrap(page, "screenshot", (screenshot) => async function (opts) {
+        const fullPage = !!opts && opts.fullPage === true;
+        await slowShot(fullPage);
+        const result = await screenshot.call(this, opts);
+        if (!fullPage) read = true;
+        return result;
+      });
+      wrap(page.locator("html"), "click", (click) => async function (...d) {
+        await sleep(${SLOW_CLICK_MS});
+        return click.apply(this, d);
+      });
+      return page;
+    });
+    return ctx;
+  });
+  return browser;
+});
+`;
 
 /** The fidelity harness before PRV-25: PRV-22's merge commit on main. */
 const PRE_FIX = "f0f08ab405cad5a5acf45f9a8e8e8f63b7485f56";
@@ -3078,6 +5923,273 @@ const NO_VIEW_TRANSITION =
 
 type Want = Partial<Omit<Failure, "property">> & { property: string | RegExp };
 type CheckOptionsBoards = Parameters<typeof checkSite>[0]["boards"];
+
+/** PRV-31's ticket. */
+const PRV31_TICKET = "docs/tickets/PRV-31.md";
+/** PRV-32's ticket: it rebuilt the cut, so D16's built hash changed. */
+const PRV32_TICKET = "docs/tickets/PRV-32.md";
+/** The site's IBM Plex Sans cut (lib/fonts.ts), and the family the build serves it under. */
+const PLEX_CUT = "app/fonts/ibm-plex-sans/ibm-plex-sans-latin-peso.woff2";
+const PLEX_BUILT = "ibmPlexSans";
+/** The family name inside the cut, as Chromium names the font it paints. */
+const PLEX_NAME = "SSC Fragment Sans";
+/** IBM Plex Sans as the harness reads the boards' family. */
+const PLEX = "ibm plex sans";
+const FIXTURE_SITE = path.join(ROOT, "e2e/fixtures/fidelity/site");
+/** Where the proxy in front of the fixture site serves the cut. */
+const CUT_URL = "/cut/ibm-plex-sans-latin-peso.woff2";
+
+/**
+ * The register PRV-32 authorises from `text`, the PR base's: `text` with D16's
+ * Built digest, `from`, written `to`, and nothing else changed. `from` must
+ * occur once in the text, as D16's whole Built cell.
+ */
+function d16Rebuilt(text: string, from: string, to: string): string {
+  if (text.split(from).length !== 2) {
+    throw new Error(`the base cut's digest is not in the register once`);
+  }
+  const d16 = parseDeviations(text).find((d) => d.id === "D16");
+  if (d16?.built !== `${PLEX_BUILT} sha256:${from}`) {
+    throw new Error(`D16's Built cell does not name the base cut`);
+  }
+  return text.replace(from, to);
+}
+
+/**
+ * The cut from before PRV-32: on PRV-32's own PR the event's base; on any
+ * later build the parent of the commit that added PRV-32's ticket, the base
+ * PRV-32 was judged against. Its D16 there names its bytes.
+ */
+function prv32BaseCut(): { commit: string; bytes: Buffer } {
+  const range = prRange();
+  let commit: string;
+  if (range && !existsAt(range.base, PRV32_TICKET)) {
+    commit = range.base;
+  } else {
+    const head = range?.head ?? git(["rev-parse", "HEAD"]).trim();
+    const added = git([
+      "log",
+      "--diff-filter=A",
+      "--format=%H",
+      head,
+      "--",
+      PRV32_TICKET,
+    ])
+      .split("\n")
+      .filter(Boolean)
+      .at(-1);
+    if (!added)
+      throw new Error(`no commit before ${head} adds ${PRV32_TICKET}`);
+    commit = git(["rev-parse", "--verify", `${added}^1`]).trim();
+  }
+  const bytes = gitBuffer(["show", `${commit}:${PLEX_CUT}`]);
+  const d16 = parseDeviations(
+    git(["show", `${commit}:docs/boards/deviations.md`])
+  ).find((d) => d.id === "D16");
+  expect(d16?.built, `${commit}: D16 names its cut`).toBe(
+    `${PLEX_BUILT} sha256:${sha256(bytes)}`
+  );
+  return { commit, bytes };
+}
+
+/** A face under the built family, as next/font/local declares the cut. */
+const plexFace = (url: string, weight = "400 600", before = "") =>
+  `@font-face { font-family: ${PLEX_BUILT}; font-style: normal; font-weight: ${weight}; font-display: swap; src: ${before}url(${url}) format("woff2"); }`;
+/** next/font's size-adjusted fallback for the cut, as the build declares it. */
+const PLEX_FALLBACK = `@font-face { font-family: "${PLEX_BUILT} Fallback"; src: local(Arial); ascent-override: 101.35%; descent-override: 27.19%; line-gap-override: 0%; size-adjust: 101.13%; }`;
+/** Sets every element of the rows in `family`. */
+const setIn = (family: string, rows: string[]) =>
+  `${rows.map((r) => `[data-board-section="${r}"], [data-board-section="${r}"] *`).join(", ")} { font-family: ${family} !important; }`;
+/** The rows set in the cut, as the site sets a fragment: `faces`, then the fallback. */
+const inCut = (rows: string[], faces = plexFace(CUT_URL)): Drift => ({
+  css: [
+    faces,
+    PLEX_FALLBACK,
+    setIn(`${PLEX_BUILT}, "${PLEX_BUILT} Fallback"`, rows),
+  ].join("\n"),
+});
+
+/** D16, copied onto the fixture: fx/opener in its default state, 1440, light. */
+const fixtureD16 = (): Deviation => {
+  const d16 = loadBoards(BOARDS).deviations.find((d) => d.id === "D16");
+  expect(d16, "D16 in the committed register").toBeDefined();
+  return {
+    ...d16!,
+    section: ["fx/opener"],
+    state: ["default"],
+    width: ["1440"],
+    theme: ["light"],
+  };
+};
+
+/**
+ * A board IBM Plex Sans key the site sets in another family, and every
+ * font-pin failure for the family.
+ */
+const plexFailures = (failures: Failure[]) =>
+  failures.filter(
+    (f) =>
+      f.property.startsWith(`font ${PLEX} `) ||
+      (f.property.endsWith(" font-family") && String(f.expected) === PLEX)
+  );
+
+/**
+ * A proxy in front of the fixture site that answers each path in `files`
+ * with its bytes (as a font) and passes every other request through.
+ */
+async function withFiles(
+  target: string,
+  files: Record<string, Buffer>
+): Promise<{ url: string; close: () => Promise<void> }> {
+  const server = http.createServer((req, res) => {
+    void (async () => {
+      const own = files[req.url ?? ""];
+      if (own) {
+        res.writeHead(200, {
+          "content-type": "font/woff2",
+          "cache-control": "no-store",
+        });
+        res.end(own);
+        return;
+      }
+      const upstream = await fetch(new URL(req.url ?? "/", target));
+      const body = Buffer.from(await upstream.arrayBuffer());
+      const headers: Record<string, string> = {};
+      upstream.headers.forEach((value, key) => {
+        if (!/^(content-encoding|content-length|transfer-encoding)$/i.test(key))
+          headers[key] = value;
+      });
+      res.writeHead(upstream.status, headers);
+      res.end(body);
+    })().catch(() => {
+      res.writeHead(502);
+      res.end();
+    });
+  });
+  const port = await freePort();
+  await new Promise<void>((resolve) =>
+    server.listen(port, "127.0.0.1", resolve)
+  );
+  return {
+    url: `http://127.0.0.1:${port}`,
+    close: () => new Promise((resolve) => server.close(() => resolve())),
+  };
+}
+
+/**
+ * A copy of the fixture canvas whose 1440 light default references for
+ * `rows` are the fixture site's own capture under `drift`, with the cut's
+ * family recorded as IBM Plex Sans: the board draws those rows in IBM Plex
+ * Sans, and every other measure is the site's. `pins` adds fonts to the
+ * copy's google.css and manifest, by file name.
+ */
+async function plexCanvas(
+  browser: Browser,
+  fixture: FixtureServer,
+  url: string,
+  drift: Drift,
+  rows: string[],
+  pins: Record<string, { family: string; weight: string; sha256: string }> = {}
+): Promise<string> {
+  const dir = boardsCopy(CANVAS, "plex-canvas-");
+  const manifest = readJson<Manifest>(path.join(dir, "manifest.json"));
+  const css = path.join(dir, "fonts", manifest.fontCss);
+  for (const [file, pin] of Object.entries(pins)) {
+    manifest.fonts[file] = { sha256: pin.sha256 };
+    writeFileSync(
+      css,
+      `${readFileSync(css, "utf8")}@font-face {\n  font-family: '${pin.family}';\n  font-style: normal;\n  font-weight: ${pin.weight};\n  src: url(https://fonts.gstatic.com/s/fixture/${file}) format('woff2');\n}\n`
+    );
+  }
+  writeFileSync(path.join(dir, "manifest.json"), stableJson(manifest, 2));
+  const fx = loadBoards(dir);
+  const ref = fx.spec.boards["fx-desktop.dc.html"].captures["light/default"];
+  fixture.setDrift(drift);
+  const ctx = await siteContext(browser, fx.sections, url, {
+    width: "1440",
+    reducedMotion: false,
+  });
+  try {
+    const page = await ctx.newPage();
+    await load(page, "/", fx.sections.clock);
+    const capture = await captureState(
+      page,
+      fx.sections,
+      rowQueries(
+        fx.sections.rows.filter((r) => rows.includes(r.id)),
+        fx.sections.rows,
+        "site"
+      ),
+      { state: "default", theme: "light", toggle: false },
+      "site",
+      { tokenNames: Object.keys(ref.tokens) }
+    );
+    for (const id of rows) {
+      const site = capture.rows[id];
+      const board = ref.rows[id];
+      expect(site, `${id} on the fixture site`).toBeTruthy();
+      expect(board, `${id} on the fixture board`).toBeTruthy();
+      ref.rows[id] = {
+        ...board!,
+        box: site!.box,
+        copy: site!.copy,
+        shows: site!.shows,
+        keys: site!.keys.map((k) =>
+          k.type?.family === PLEX_BUILT.toLowerCase()
+            ? { ...k, type: { ...k.type, family: PLEX } }
+            : k
+        ),
+      };
+    }
+  } finally {
+    await ctx.close();
+    fixture.setDrift(null);
+  }
+  writeFileSync(path.join(dir, "spec.json"), packSpec(fx.spec));
+  return dir;
+}
+
+/** The fidelity check of `rows` on the fixture site, at 1440 in light, default state. */
+async function plexRun(
+  browser: Browser,
+  fixture: FixtureServer,
+  url: string,
+  dir: string,
+  drift: Drift,
+  rows: string[],
+  deviations: Deviation[],
+  merged: string[] = []
+) {
+  fixture.setDrift(drift);
+  try {
+    return await checkSite({
+      dir,
+      baseURL: url,
+      browser,
+      only: {
+        rows,
+        widths: ["1440"],
+        themes: ["light"],
+        states: ["default"],
+        rm: false,
+      },
+      boards: { deviations, merged },
+    });
+  } finally {
+    fixture.setDrift(null);
+  }
+}
+const PRV31_ONLY = "PRV-31's checks run on the PR that adds its ticket";
+/** The paths PRV-31's PR may change. */
+const PRV31_SCOPE = [
+  "scripts/boards/check.ts",
+  "scripts/boards/inpage.js",
+  "docs/boards/deviations.md",
+  "lib/fonts.ts",
+  "e2e/fidelity-harness.spec.ts",
+  "e2e/design-tokens.spec.ts",
+  PRV31_TICKET,
+];
 
 /** PRV-27's ticket: its PR-boundary checks run on the PR that adds it. */
 const PRV27_TICKET = "docs/tickets/PRV-27.md";
@@ -3342,3 +6454,1232 @@ const keyDrift = (a: KeyMeasure, b: KeyMeasure) =>
   (["x", "y", "width", "height"] as const).filter(
     (_, i) => Math.abs(a.box[i] - b.box[i]) > TOLERANCE.key
   );
+
+/**
+ * D15 as the owner signed it (2026-11-26) and kept it (2026-11-30): every
+ * cell, its expiry included.
+ */
+const D15_SIGNED: Deviation = {
+  id: "D15",
+  section: ["home/plate-dashboards"],
+  state: ["default", "default-rm"],
+  width: ["1440", "390"],
+  theme: ["light", "dark"],
+  property: "later",
+  board: 'a[href="#seth"], a[href="#christine"]',
+  built: "text",
+  from: 'the credit line "Built by Seth · Tested by Christine" ships as plain text until PRV-8 links the names',
+  accepted: "owner, 2026-11-26",
+  expires: "PRV-8",
+};
+
+/** How a register's D15 differs from the signed row, one line per cell. */
+function d15Problems(deviations: Deviation[]): string[] {
+  const d = deviations.find((x) => x.id === "D15");
+  if (!d) return ["D15 is not in the register"];
+  return (Object.keys(D15_SIGNED) as (keyof Deviation)[])
+    .filter((k) => JSON.stringify(d[k]) !== JSON.stringify(D15_SIGNED[k]))
+    .map(
+      (k) =>
+        `D15 ${k}: expected ${JSON.stringify(D15_SIGNED[k])}, got ${JSON.stringify(d[k])}`
+    );
+}
+
+/**
+ * Sections as they were before PRV-28: without its omit lists, the dark
+ * opener's and range's load-motion source, and D15's entry in the
+ * Dashboards plate's later list.
+ */
+function withoutPrv28(sections: Sections): Sections {
+  const out = structuredClone(sections);
+  for (const row of out.rows) {
+    delete row.omit;
+    if (LOAD_ROWS.includes(row.id)) delete row.sources["1440"]?.dark.loadMotion;
+    if (row.id === DASHBOARDS && row.later) {
+      row.later = row.later.filter((l) => l.ticket !== "PRV-8");
+      if (!row.later.length) delete row.later;
+    }
+  }
+  return out;
+}
+
+/**
+ * Sections for serving a board as the site: only `id` is built, at `/`;
+ * every row's site selectors are its board ones, the site's palette is read
+ * where the board's is, the theme needs no toggle (the page is the board of
+ * that theme), and the row opens no views.
+ */
+function servedSections(sections: Sections, id: string): Sections {
+  const out = structuredClone(sections);
+  out.rows = out.rows.map((r) => ({
+    ...r,
+    built: r.id === id,
+    route: r.id === id ? "/" : r.route,
+    site: r.board,
+    keys: r.keys
+      ? Object.fromEntries(
+          Object.entries(r.keys).map(([n, k]) => [n, { ...k, site: k.board }])
+        )
+      : undefined,
+    links: r.id === id ? undefined : r.links,
+  }));
+  out.tokens = { ...out.tokens, site: out.tokens.board };
+  out.theme = { light: [], dark: [] };
+  return out;
+}
+
+/**
+ * A board page served as a site: `html` at `/`, the pinned runtime, the
+ * board photos and the committed fonts, all from the one origin.
+ */
+async function boardSite(
+  html: string,
+  runtime: Buffer
+): Promise<{ url: string; close: () => Promise<void> }> {
+  const fonts = path.join(BOARDS, "fonts");
+  const manifest = readJson<Manifest>(path.join(BOARDS, "manifest.json"));
+  const page = html.replace(
+    /href="https:\/\/fonts\.googleapis\.com\/css2\?[^"]*"/,
+    'href="/fonts.css"'
+  );
+  expect(page, "the board's font stylesheet").not.toBe(html);
+  const css = readFileSync(path.join(fonts, manifest.fontCss), "utf8").replace(
+    /https:\/\/fonts\.gstatic\.com\/s\/[^)]*\/([^/)]+\.woff2)/g,
+    "/fonts/$1"
+  );
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://site.local");
+    const send = (body: Buffer | string, type: string) => {
+      res.writeHead(200, { "content-type": type, "cache-control": "no-store" });
+      res.end(body);
+    };
+    const rel = decodeURIComponent(url.pathname);
+    if (rel === "/") return send(page, contentType("x.html"));
+    if (rel === "/fonts.css") return send(css, contentType("x.css"));
+    if (rel === "/support.js") return send(runtime, contentType("x.js"));
+    const font = /^\/fonts\/([^/]+\.woff2)$/.exec(rel)?.[1];
+    if (font && font in manifest.fonts)
+      return send(readFileSync(path.join(fonts, font)), contentType(font));
+    const img = /^\/img\/([^/]+)$/.exec(rel)?.[1];
+    if (img && img in manifest.images)
+      return send(
+        readFileSync(path.join(BOARDS, "img", img)),
+        contentType(img)
+      );
+    res.writeHead(404);
+    res.end();
+  });
+  const port = await freePort();
+  await new Promise<void>((resolve) =>
+    server.listen(port, "127.0.0.1", resolve)
+  );
+  return {
+    url: `http://127.0.0.1:${port}`,
+    close: () => new Promise((resolve) => server.close(() => resolve())),
+  };
+}
+
+/** PRV-28's ticket: its PR-boundary checks run on the PR that adds it. */
+const PRV28_TICKET = "docs/tickets/PRV-28.md";
+const PRV28_ONLY = "PRV-28's checks run on the PR that adds its ticket";
+/** The paths PRV-28's PR may change, beside scripts/boards/ and ref/. */
+const PRV28_SCOPE = [
+  "docs/boards/deviations.md",
+  "docs/boards/sections.json",
+  "docs/boards/spec.json",
+  "e2e/fidelity-harness.spec.ts",
+  PRV28_TICKET,
+];
+const RANGE_LIGHT = "range-light-desktop.dc.html";
+const RANGE_DARK = "range-dark-desktop.dc.html";
+const RANGE_PHONE = "range-phone.dc.html";
+const RANGE_BOARDS = [RANGE_LIGHT, RANGE_DARK, RANGE_PHONE];
+/**
+ * The merged list AC2's planted cases read: PRV-30's, before any expiring
+ * ticket merges. Every stage is then read, so the variants they plant into
+ * stay read whatever merged.json says later.
+ */
+const PRV30_PRE_EXPIRY_MERGED = ["PRV-4"];
+/** The boards PRV-28 regenerates: the range boards and the work boards. */
+const PRV28_BOARDS = [
+  ...RANGE_BOARDS,
+  "pages-work-desktop.dc.html",
+  "pages-work-phone.dc.html",
+];
+/** The rows whose dark desktop load motion is the light board's. */
+const LOAD_ROWS = ["home/opener", "home/range"];
+/** The opening animation's motions. */
+const LOAD_NAMES = ["rise", "fade-in", "stage-in"];
+const DASHBOARDS = "home/plate-dashboards";
+const CREDIT = "Built by Seth · Tested by Christine";
+const CREDIT_LINKS = 'a[href="#seth"], a[href="#christine"]';
+/** The signed copy rows that leave their whole element out. */
+const OMITTED = ["D3", "D4", "D6", "D7", "D8"];
+
+/** Whether the run is PRV-28's PR: its head adds the ticket. */
+const onPrv28 = (range: PrRange | null) =>
+  !!range &&
+  !existsAt(range.base, PRV28_TICKET) &&
+  existsAt(range.head, PRV28_TICKET);
+
+/** A capture key with one later deviation taken out of its pending list. */
+function keyWithout(key: string, id: string): string {
+  const m = /^([^/]+)\/(.+?)(?:\+pre-([^-]+))?(-rm)?$/.exec(key);
+  if (!m) throw new Error(`not a capture key: ${key}`);
+  const pending = (m[3]?.split("+") ?? []).filter((d) => d !== id);
+  return `${m[1]}/${stateName(m[2], { rm: !!m[4], pending })}`;
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * A board's source without the given marker and Christine-line texts, as a
+ * build that never ships them: the "Sample" badge (its data flag off), the
+ * "Illustrative wording" marker's span, and a Christine line's whole footer
+ * (its icon, its paragraph and any marker in it). Each text the board draws
+ * is found exactly as often as expected, or the fixture fails.
+ */
+function withoutTexts(html: string, texts: string[], board: string): string {
+  let out = html;
+  const swap = (re: RegExp, by: string, text: string) => {
+    const n = out.match(re)?.length ?? 0;
+    expect(n, `${board} ${text}`).toBeGreaterThan(0);
+    out = out.replace(re, by);
+  };
+  const marker = /\s*<span [^>]*>Illustrative wording<\/span>/g;
+  const lines = texts.filter((t) => t.startsWith("Checked by Christine. "));
+  for (const text of texts) {
+    if (text === "Sample") {
+      if (/sample: p\.sample\b/.test(out))
+        swap(/sample: p\.sample\b/g, "sample: false", text);
+    } else if (text === "Illustrative wording") {
+      if (out.includes(text)) swap(marker, "", text);
+    }
+  }
+  // A line whose marker stays (a fixture that shows only the marker) loses
+  // its text but keeps its footer; otherwise the whole footer goes.
+  const keepsMarker =
+    !texts.includes("Illustrative wording") &&
+    out.includes("Illustrative wording");
+  for (const text of lines) {
+    const tail = text.slice("Checked by Christine. ".length);
+    if (!out.includes(tail)) continue;
+    const line = `<strong style="font-weight: 600;">Checked by Christine\\.</strong> ${escapeRe(tail)}`;
+    const footer = new RegExp(
+      `\\s*<div style="[^"]*">\\s*<svg aria-hidden="true"(?:(?!</svg>)[\\s\\S])*</svg>\\s*<p style="margin: 0;">${line}(?:<span [^>]*>Illustrative wording</span>)?</p>(?:\\s*<span [^>]*>Illustrative wording</span>)?\\s*</div>`,
+      "g"
+    );
+    expect(out.match(footer)?.length ?? 0, `${board} ${text}`).toBe(1);
+    const own = out.match(footer)![0];
+    out = out.replace(footer, () =>
+      keepsMarker && own.includes("Illustrative wording")
+        ? own.replace(new RegExp(line), "")
+        : ""
+    );
+  }
+  return out;
+}
+
+/** A capture's entry with its shot paths left out (their digests stay). */
+const withoutPaths = (capture: Capture) =>
+  JSON.stringify(capture, (k, v: unknown) => (k === "shot" ? undefined : v));
+
+/** A committed file under docs/boards/ at a commit, as bytes. */
+function blobAt(sha: string, rel: string): Buffer {
+  const out = spawnSync("git", ["show", `${sha}:docs/boards/${rel}`], {
+    cwd: ROOT,
+    env: cleanEnv(),
+    maxBuffer: 1 << 28,
+  });
+  expect(out.status, rel).toBe(0);
+  return out.stdout;
+}
+
+const PRV30_TICKET = "docs/tickets/PRV-30.md";
+const PRV30_ONLY = "PRV-30's checks run on the PR that adds its ticket";
+/** Where AC4 lets PRV-30's PR change files: any path under it. */
+const PRV30_REF = "docs/boards/ref/";
+/**
+ * The paths PRV-30's PR may change, beside docs/boards/ref/: AC4's list as
+ * the 2026-12-01 amendment corrects it (`scripts/boards/plan.ts`, not
+ * `scripts/boards/regen.ts`).
+ */
+const PRV30_SCOPE = [
+  "scripts/boards/check.ts",
+  "scripts/boards/capture.ts",
+  "scripts/boards/inpage.js",
+  "scripts/boards/plan.ts",
+  "docs/boards/spec.json",
+  "e2e/fidelity-harness.spec.ts",
+  PRV30_TICKET,
+];
+
+/**
+ * The paths AC4 lists in a ticket's text, sorted, with each amendment that
+ * reads "the allowed paths are `<new>` ..., not `<old>`" applied.
+ */
+function ac4Paths(ticket: string): string[] {
+  const ac = ticket.split("\n").find((l) => /^\s*4\. /.test(l)) ?? "";
+  const list = /lists only (.*?)\. The /.exec(ac)?.[1] ?? "";
+  let paths = [...list.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+  for (const [, now, was] of ticket.matchAll(
+    /the allowed paths are `([^`]+)`[^`\n]*, not `([^`]+)`/g
+  ))
+    paths = paths.map((p) => (p === was ? now : p));
+  return [...new Set(paths)].sort();
+}
+
+/** Whether the run is PRV-30's PR: its head adds the ticket. */
+const onPrv30 = (range: PrRange | null) =>
+  !!range &&
+  !existsAt(range.base, PRV30_TICKET) &&
+  existsAt(range.head, PRV30_TICKET);
+
+/**
+ * The expiring tickets: the unmerged tickets named in the `expires` cells
+ * of the register's `later` rows, read from the register.
+ */
+const laterTickets = (deviations: Deviation[], merged: string[]) =>
+  [
+    ...new Set(
+      deviations
+        .filter((d) => d.property === "later" && d.expires)
+        .map((d) => d.expires!)
+        .filter((t) => !merged.includes(t))
+    ),
+  ].sort();
+
+/**
+ * Every expiry stage: each set of the expiring tickets that may have
+ * merged, the empty set first, as the tickets and the merged list the check
+ * then reads.
+ */
+function mergeStages(deviations: Deviation[], merged: string[]) {
+  const tickets = laterTickets(deviations, merged);
+  const out: { tickets: string[]; merged: string[] }[] = [];
+  for (let mask = 0; mask < 1 << tickets.length; mask++) {
+    const set = tickets.filter((_, i) => mask & (1 << i));
+    out.push({ tickets: set, merged: [...merged, ...set] });
+  }
+  return out;
+}
+
+/** One reference the fidelity check asks for at one expiry stage. */
+interface StageRequest {
+  stage: string[];
+  board: string;
+  width: Width;
+  theme: Theme;
+  state: string;
+  rm: boolean;
+  /** The rows that compare against it. */
+  rows: string[];
+  key: string;
+}
+
+/**
+ * Every reference the check asks for at every expiry stage: for each row
+ * (as if built, since a later ticket builds it), width and theme the
+ * sections map, each state the check runs for it with motion on and
+ * reduced, the key checkSite looks up (the production pendingFor over every
+ * row the board draws there).
+ */
+function stageRequests(boards: BoardsDir): StageRequest[] {
+  const { sections } = boards;
+  const out = new Map<string, StageRequest>();
+  for (const stage of mergeStages(boards.deviations, boards.merged)) {
+    const at: BoardsDir = { ...boards, merged: stage.merged };
+    for (const width of WIDTHS)
+      for (const theme of THEMES)
+        for (const row of sections.rows) {
+          const src = row.sources[width];
+          if (!src) continue;
+          const board = src[theme].board;
+          const onBoard = sections.rows.filter(
+            (r) => r.sources[width]?.[theme].board === board
+          );
+          const states = new Set([
+            "default",
+            ...rowStates(sections, row, width),
+          ]);
+          for (const state of states)
+            for (const rm of [false, true]) {
+              const where = { state: stateName(state, { rm }), width, theme };
+              const pending = pendingFor(at, onBoard, where);
+              const key = `${theme}/${stateName(state, { rm, pending })}`;
+              const id = `${stage.tickets.join("+")}|${board}|${key}`;
+              const had = out.get(id);
+              if (had) had.rows.push(row.id);
+              else
+                out.set(id, {
+                  stage: stage.tickets,
+                  board,
+                  width,
+                  theme,
+                  state,
+                  rm,
+                  rows: [row.id],
+                  key,
+                });
+            }
+        }
+  }
+  return [...out.values()];
+}
+
+/**
+ * The named D9 case on a board that draws no Seth or Christine list item
+ * (the phone, per the 2026-12-01 amendment): the plan with D9 expired, and
+ * with D5 expired as well, no longer carries D9's hide directives, which
+ * today's plan does, and both draw the header as the board draws it with
+ * nothing pending (its text, keys and shot). Each named variant must be
+ * planned and captured first.
+ */
+function d9HeaderKept(
+  plans: Map<string, PlannedCapture>,
+  caps: Record<string, Capture>,
+  d9Hides: Hide[],
+  keys: { now: string; d9: string; d95: string; all: string },
+  header: string
+): string[] {
+  const problems: string[] = [];
+  for (const k of new Set([keys.now, keys.d9, keys.d95, keys.all])) {
+    if (!plans.has(k)) problems.push(`${k}: not planned`);
+    if (!caps[k]) problems.push(`${k}: not captured`);
+  }
+  if (problems.length) return problems;
+  const hides = (k: string, h: Hide) =>
+    plans.get(k)!.hide.some((x) => JSON.stringify(x) === JSON.stringify(h));
+  if (!d9Hides.length) problems.push("D9 hides nothing here");
+  for (const h of d9Hides) {
+    if (!hides(keys.now, h))
+      problems.push(`${keys.now}: does not hide ${h.selector}`);
+    for (const k of [keys.d9, keys.d95])
+      if (hides(k, h)) problems.push(`${k}: still hides ${h.selector}`);
+  }
+  const look = (k: string) => {
+    const r = caps[k]?.rows[header];
+    return r
+      ? JSON.stringify({ copy: r.copy, keys: r.keys, shotSha: r.shotSha })
+      : "absent";
+  };
+  for (const k of [keys.d9, keys.d95])
+    if (look(k) !== look(keys.all))
+      problems.push(`${k}: ${header} differs from ${keys.all}`);
+  return problems;
+}
+
+/**
+ * AC2 over a boards directory: every variant the check reads, per board,
+ * theme, state and motion setting, judged against the register and against
+ * its controls. Returns the problems, the deviations each merge reveals and
+ * the merges judged.
+ */
+function expiryVariantChecks(boards: BoardsDir) {
+  const { sections, spec, deviations } = boards;
+  const tickets = laterTickets(deviations, boards.merged);
+  const byId = (id: string) => deviations.find((d) => d.id === id)!;
+  const problems: string[] = [];
+  /** Per deviation, the variants in which lifting it draws more. */
+  const reveals = new Map<string, number>();
+  /**
+   * The boards that draw the same rows at one width, in either theme (the
+   * light and dark desktop boards, or one board drawing both themes), by
+   * width and rows.
+   */
+  const family = (bt: { width: Width; rows: { id: string }[] }) =>
+    `${bt.width} ${bt.rows
+      .map((r) => r.id)
+      .sort()
+      .join(",")}`;
+  const families = new Map<string, string[]>();
+  for (const [board, pin] of Object.entries(boards.manifest.boards))
+    for (const bt of boardThemes(sections, board, pin.width))
+      families.set(
+        family(bt),
+        [...new Set([...(families.get(family(bt)) ?? []), board])].sort()
+      );
+  /**
+   * Per board family, state with its motion setting, merged ticket, lifted
+   * rows and target row: whether each merge that lifts them, in either
+   * theme, changes that row's shot.
+   */
+  const controls = new Map<
+    string,
+    {
+      /** The family, state and target row whose shots the merge judges. */
+      scope: string;
+      /** The merge, named after the family's boards. */
+      label: string;
+      lifted: string[];
+      merges: { from: string; changes: boolean }[];
+    }
+  >();
+  /**
+   * Per board, theme, state with its motion setting and row: each variant
+   * read, the deviations in force there that name the row itself, and the
+   * row's shot.
+   */
+  const shots = new Map<
+    string,
+    { scope: string; key: string; own: string[]; shot: string }[]
+  >();
+  let pairs = 0;
+  // Every variant the check reads, per board, theme, state and motion
+  // setting: its pending later rows and the expiring copy rows in force.
+  for (const [board, pin] of Object.entries(boards.manifest.boards))
+    for (const bt of boardThemes(sections, board, pin.width)) {
+      const states = new Set([
+        "default",
+        ...bt.rows.flatMap((r) => rowStates(sections, r, bt.width)),
+      ]);
+      const onBoard = (s: string) => bt.rows.some((r) => r.id === s);
+      for (const state of states)
+        for (const rm of [false, true]) {
+          const where = {
+            state: stateName(state, { rm }),
+            width: bt.width,
+            theme: bt.theme,
+          };
+          /** The expiring copy rows in force here at a stage. */
+          const copiesAt = (merged: string[]) =>
+            activeDeviations(deviations, merged)
+              .filter(
+                (d) =>
+                  d.property === "copy" &&
+                  d.built === "" &&
+                  !!d.expires &&
+                  d.section.some(onBoard) &&
+                  d.state.includes(where.state) &&
+                  d.width.includes(where.width) &&
+                  d.theme.includes(where.theme)
+              )
+              .map((d) => d.id);
+          const variantAt = (merged: string[]) => {
+            const pending = pendingFor({ ...boards, merged }, bt.rows, where);
+            return {
+              pending,
+              copies: copiesAt(merged),
+              key: `${bt.theme}/${stateName(state, { rm, pending })}`,
+            };
+          };
+          const variants = mergeStages(deviations, boards.merged).map(
+            (stage) => ({ stage, ...variantAt(stage.merged) })
+          );
+          for (const v of new Map(variants.map((x) => [x.key, x])).values())
+            for (const row of bt.rows) {
+              const shot =
+                spec.boards[board]?.captures[v.key]?.rows[row.id]?.shotSha;
+              if (!shot) continue;
+              const at = `${board} ${bt.theme} ${where.state} ${row.id}`;
+              shots.set(at, [
+                ...(shots.get(at) ?? []),
+                {
+                  scope: `${family(bt)} ${where.state} ${row.id}`,
+                  key: v.key,
+                  own: [...v.pending, ...v.copies]
+                    .filter((id) => byId(id).section.includes(row.id))
+                    .sort(),
+                  shot,
+                },
+              ]);
+            }
+          // Merging one more ticket: the key drops exactly the later rows
+          // that expire with it, the palette stays, and a copy row that
+          // expires with it is left out before and drawn after.
+          for (const v of variants)
+            for (const t of tickets.filter(
+              (x) => !v.stage.tickets.includes(x)
+            )) {
+              const a = v;
+              const b = variantAt([...v.stage.merged, t]);
+              const lifted = a.pending.filter((d) => !b.pending.includes(d));
+              const copies = a.copies.filter((d) => !b.copies.includes(d));
+              if (a.key === b.key && !copies.length) continue;
+              const at = `${board} [${v.stage.tickets.join(", ")}] ${a.key} +${t} ${b.key}`;
+              if (a.key === b.key) {
+                problems.push(`${at}: one key for two references`);
+                continue;
+              }
+              for (const d of b.pending)
+                if (!a.pending.includes(d))
+                  problems.push(`${at}: ${d} pending only after ${t}`);
+              for (const d of [...lifted, ...copies])
+                if (byId(d).expires !== t)
+                  problems.push(`${at}: ${d} lifted by ${t}`);
+              const ca = spec.boards[board]?.captures[a.key];
+              const cb = spec.boards[board]?.captures[b.key];
+              if (!ca || !cb) {
+                problems.push(`${at}: a reference is missing`);
+                continue;
+              }
+              // The control for this merge: the same merge at every other
+              // stage and in the other theme of this board and state. It
+              // changes each target row's shot at all of them or at none.
+              // A merge read at one stage in one theme has no control; the
+              // shot check below judges it by its own deviations.
+              for (const r of new Set(
+                [...lifted, ...copies].flatMap((id) =>
+                  byId(id).section.filter(onBoard)
+                )
+              )) {
+                const merge = `${where.state} +${t} [${[...lifted, ...copies].join("+")}] ${r}`;
+                const g = `${family(bt)} ${merge}`;
+                const c = controls.get(g) ?? {
+                  scope: `${family(bt)} ${where.state} ${r}`,
+                  label: `${families.get(family(bt))!.join(" + ")} ${merge}`,
+                  lifted: [...lifted, ...copies],
+                  merges: [],
+                };
+                c.merges.push({
+                  from: `${a.key} -> ${b.key}`,
+                  changes:
+                    (ca.rows[r]?.shotSha ?? null) !==
+                    (cb.rows[r]?.shotSha ?? null),
+                });
+                controls.set(g, c);
+              }
+              for (const id of lifted)
+                if (
+                  byId(id)
+                    .section.filter(onBoard)
+                    .some((s) => measured(ca.rows[s]) !== measured(cb.rows[s]))
+                )
+                  reveals.set(id, (reveals.get(id) ?? 0) + 1);
+              for (const id of copies) {
+                const d = byId(id);
+                const drawnIn = (c: Capture) =>
+                  d.section
+                    .filter(onBoard)
+                    .some((s) => !!c.rows[s]?.copy.includes(d.board));
+                if (drawnIn(ca))
+                  problems.push(`${at}: ${id}'s text drawn before ${t}`);
+                if (!drawnIn(cb))
+                  problems.push(`${at}: ${id}'s text not drawn after ${t}`);
+                else reveals.set(id, (reveals.get(id) ?? 0) + 1);
+              }
+              if (JSON.stringify(ca.tokens) !== JSON.stringify(cb.tokens))
+                problems.push(`${at}: the palette changes`);
+              pairs++;
+            }
+          // Each row draws only what its own deviations allow: two
+          // variants that agree on the deviations naming the row, its
+          // ancestors or its descendants draw it the same (its text and
+          // its keys), whatever else is pending.
+          const ids = [
+            ...new Set(variants.flatMap((v) => [...v.pending, ...v.copies])),
+          ];
+          for (const row of bt.rows) {
+            const own = ids.filter((id) =>
+              byId(id)
+                .section.filter(onBoard)
+                .some((s) => lineage(sections, s).has(row.id))
+            );
+            const seen = new Map<string, { key: string; drawn: string }>();
+            for (const v of variants) {
+              const cap = spec.boards[board]?.captures[v.key];
+              if (!cap) {
+                problems.push(`${board} ${v.key}: missing`);
+                continue;
+              }
+              const sig = [...v.pending, ...v.copies]
+                .filter((id) => own.includes(id))
+                .sort()
+                .join("+");
+              const now = drawn(cap.rows[row.id]);
+              const had = seen.get(sig);
+              if (!had) seen.set(sig, { key: v.key, drawn: now });
+              else if (had.drawn !== now)
+                problems.push(
+                  `${board} ${row.id}: ${had.key} and ${v.key} draw it differently with [${sig}] pending`
+                );
+            }
+          }
+        }
+    }
+  // A merge its controls contradict: a reference from the wrong stage, or
+  // a target drawn at one stage and not another. Deviations whose merge
+  // leaves a row's shot as it was at every control, and with at least one
+  // control, are inert there.
+  const inert = new Map<string, Set<string>>();
+  for (const { scope, label, lifted, merges } of controls.values()) {
+    if (
+      new Set(merges.map((m) => m.from)).size > 1 &&
+      merges.every((m) => !m.changes)
+    )
+      inert.set(scope, new Set([...(inert.get(scope) ?? []), ...lifted]));
+    if (new Set(merges.map((m) => m.changes)).size > 1)
+      problems.push(
+        `${label}: its controls disagree (${[...new Set(merges.map((m) => `${m.from}: ${m.changes ? "changes" : "same"}`))].join("; ")})`
+      );
+  }
+  // Each variant's own deviations decide the row's shot: two variants that
+  // draw a row with one shot have the same deviations naming that row in
+  // force, but for inert ones. A shot from another stage shares the shot
+  // of a variant with other deviations in force.
+  for (const [at, seen] of shots) {
+    const skip = inert.get(seen[0].scope) ?? new Set<string>();
+    const bySha = new Map<string, Map<string, string>>();
+    for (const v of seen) {
+      const own = v.own.filter((d) => !skip.has(d)).join("+");
+      bySha.set(v.shot, (bySha.get(v.shot) ?? new Map()).set(own, v.key));
+    }
+    for (const owns of bySha.values())
+      if (owns.size > 1)
+        problems.push(
+          `${at}: one shot for ${[...owns]
+            .sort()
+            .map(([own, key]) => `[${own}] (${key})`)
+            .join(" and ")}`
+        );
+  }
+  return { problems: [...new Set(problems)], reveals, pairs };
+}
+
+/**
+ * The requests a spec cannot answer: a capture missing, a row it does not
+ * measure, a drawn row without a shot path and digest, or a shot whose file
+ * is missing or holds other bytes.
+ */
+function unresolved(
+  spec: SpecFile,
+  requests: StageRequest[],
+  dir: string
+): string[] {
+  const problems: string[] = [];
+  const files = new Map<string, string | null>();
+  const digest = (rel: string) => {
+    if (!files.has(rel)) {
+      const f = path.join(dir, rel);
+      files.set(rel, existsSync(f) ? sha256(readFileSync(f)) : null);
+    }
+    return files.get(rel);
+  };
+  for (const r of requests) {
+    const at = `[${r.stage.join(", ")}] ${r.board} ${r.key}`;
+    const cap = spec.boards[r.board]?.captures[r.key];
+    if (!cap) {
+      problems.push(`${at}: missing (${r.rows.join(", ")})`);
+      continue;
+    }
+    for (const id of r.rows)
+      if (!(id in cap.rows)) problems.push(`${at}: ${id} not measured`);
+    for (const [id, row] of Object.entries(cap.rows)) {
+      if (!row) continue;
+      if (!row.shot || !row.shotSha) {
+        problems.push(`${at}: ${id} has no shot`);
+        continue;
+      }
+      const got = digest(row.shot);
+      if (got === null) problems.push(`${at}: ${id} ${row.shot} missing`);
+      else if (got !== row.shotSha)
+        problems.push(`${at}: ${id} ${row.shot} holds other bytes`);
+    }
+  }
+  return problems;
+}
+
+/** What a row draws, beside where it sits: its text and its keys' labels. */
+const drawn = (row: RowMeasure | null | undefined) =>
+  row
+    ? JSON.stringify({
+        copy: row.copy,
+        keys: row.keys.map((k) => `${k.key} ${k.label}`),
+      })
+    : "absent";
+
+/** Everything a row's measure holds but its place on the page. */
+const measured = (row: RowMeasure | null | undefined) =>
+  row
+    ? JSON.stringify({
+        copy: row.copy,
+        keys: row.keys,
+        shows: row.shows,
+        shotSha: row.shotSha,
+      })
+    : "absent";
+
+/** A row's ancestors and descendants in sections.json, and itself. */
+function lineage(sections: Sections, id: string): Set<string> {
+  const parent = new Map(sections.rows.map((r) => [r.id, r.parent]));
+  const up = (x: string) => {
+    const out: string[] = [];
+    for (let p = parent.get(x); p; p = parent.get(p)) out.push(p);
+    return out;
+  };
+  return new Set([
+    id,
+    ...up(id),
+    ...sections.rows.filter((r) => up(r.id).includes(id)).map((r) => r.id),
+  ]);
+}
+
+/**
+ * A runner that prints every board's capture plans, keyed by board and
+ * capture key, as the planner in a scripts/boards copy makes them from a
+ * boards directory.
+ */
+const PLANS_RUNNER = `const path = require("node:path");
+const { readFileSync } = require("node:fs");
+const [scripts, dir] = process.argv.slice(2);
+const plan = require(path.join(scripts, "plan.ts"));
+const model = require(path.join(scripts, "model.ts"));
+const manifest = model.readJson(path.join(dir, "manifest.json"));
+const sections = model.readJson(path.join(dir, "sections.json"));
+const register = {
+  deviations: model.parseDeviations(readFileSync(path.join(dir, "deviations.md"), "utf8")),
+  merged: model.readJson(path.join(dir, "merged.json")),
+};
+const out = {};
+for (const [board, pin] of Object.entries(manifest.boards)) {
+  out[board] = {};
+  for (const bt of plan.boardThemes(sections, board, pin.width))
+    for (const p of plan.plannedCaptures(sections, bt, register))
+      out[board][p.key] = JSON.stringify({ toggle: bt.toggle, plan: p });
+}
+process.stdout.write(JSON.stringify(out));
+`;
+
+/**
+ * Every board's capture plans at a commit, each made by that commit's own
+ * planner from that commit's board inputs: board → key → plan.
+ */
+function plansAt(sha: string): Record<string, Record<string, string>> {
+  const dir = tmp("fidelity-plans-");
+  try {
+    const archive = spawnSync(
+      "git",
+      [
+        "archive",
+        "--format=tar",
+        sha,
+        "scripts/boards",
+        ...[
+          "manifest.json",
+          "sections.json",
+          "deviations.md",
+          "merged.json",
+        ].map((f) => `docs/boards/${f}`),
+      ],
+      { cwd: ROOT, env: cleanEnv(), maxBuffer: 1 << 28 }
+    );
+    expect(archive.status, `git archive ${sha}`).toBe(0);
+    const untar = spawnSync("tar", ["-x", "-C", dir], {
+      input: archive.stdout,
+    });
+    expect(untar.status).toBe(0);
+    const runner = path.join(dir, "plans.ts");
+    writeFileSync(runner, PLANS_RUNNER);
+    const run = spawnSync(
+      path.join(ROOT, "node_modules/.bin/tsx"),
+      [runner, path.join(dir, "scripts/boards"), path.join(dir, "docs/boards")],
+      { cwd: ROOT, env: childEnv(), encoding: "utf8", maxBuffer: 1 << 28 }
+    );
+    expect(run.status, `plans at ${sha}: ${run.stderr}`).toBe(0);
+    return JSON.parse(run.stdout) as Record<string, Record<string, string>>;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** The blob of every committed file under docs/boards/ref/, by path. */
+const refBlobs = (sha: string) =>
+  new Map(
+    git(["ls-tree", "-r", sha, "--", "docs/boards/ref/"])
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => {
+        const [meta, file] = l.split("\t");
+        return [file.slice("docs/boards/".length), meta.split(" ")[2]];
+      })
+  );
+
+/**
+ * The pre-existing captures PRV-30 re-renders, the one class of exception
+ * the ticket's 2026-12-01 amendment names: bare keys (no deviation pending)
+ * that the check reads only once PRV-6 has merged, which the base drew with
+ * D7's or D8's text left out although D7 and D8 have expired there. Per
+ * board and key, each row whose entry may differ from the base, with the
+ * fields that differ (drawing the line moves the rows below it). Every
+ * other row of these captures, and every other pre-existing capture,
+ * equals the base.
+ */
+const PRV30_RERENDERED: Record<string, Record<string, string>> = {
+  [RANGE_LIGHT]: {
+    "light/plate-next":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "light/plate-next-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "light/plate-prev":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "light/plate-prev-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "light/tab-finance":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "light/tab-finance-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "light/tab-testing":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "light/tab-testing-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+  },
+  [RANGE_DARK]: {
+    "dark/plate-next":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "dark/plate-next-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "dark/plate-prev":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/plate-prev-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/tab-finance":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "dark/tab-finance-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box,shot,shotSha",
+    "dark/tab-testing":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/tab-testing-rm":
+      "chrome/footer:box home/contact:box home/holly:box,shotSha home/people:box home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+  },
+  [RANGE_PHONE]: {
+    "dark/plate-next":
+      "home/holly:box home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "dark/plate-next-rm":
+      "home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "dark/plate-prev":
+      "home/holly:box,shot,shotSha home/people:box,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/plate-prev-rm":
+      "home/holly:box,shotSha home/people:box,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/tab-finance":
+      "home/holly:box home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "dark/tab-finance-rm":
+      "home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "dark/tab-testing":
+      "home/holly:box,shot,shotSha home/people:box,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "dark/tab-testing-rm":
+      "home/holly:box,shotSha home/people:box,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box home/writing:box",
+    "light/plate-next":
+      "home/holly:box home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "light/plate-next-rm":
+      "home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "light/plate-prev":
+      "home/holly:box,shot,shotSha home/people:box,shot,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shot,shotSha home/writing:box",
+    "light/plate-prev-rm":
+      "home/holly:box,shotSha home/people:box,shot,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shot,shotSha home/writing:box",
+    "light/tab-finance":
+      "home/holly:box home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "light/tab-finance-rm":
+      "home/holly:box,shotSha home/people:box home/plate-finance:box,keys,shotSha home/plate-finance-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shotSha home/writing:box",
+    "light/tab-testing":
+      "home/holly:box,shot,shotSha home/people:box,shot,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shot,shotSha home/writing:box",
+    "light/tab-testing-rm":
+      "home/holly:box,shotSha home/people:box,shot,shotSha home/plate-testing:box,keys,shotSha home/plate-testing-interior:box,copy,keys,shotSha home/range:box,keys,shotSha home/three:box home/work:box,shot,shotSha home/writing:box",
+  },
+};
+
+/**
+ * The one pre-existing capture whose plan is unchanged but whose shot moved,
+ * named by the 2026-12-01 amendment: regen files a shot under the first
+ * capture in plan order that makes it, and the base's name for this one
+ * came from `light/plate-prev`, which now draws D8 and makes another shot.
+ * No capture labelled `plate-prev` makes these bytes any more, so the base
+ * path cannot be kept without regen remembering old paths. The digest and
+ * bytes are the base's.
+ */
+const PRV30_MOVED = [
+  {
+    board: RANGE_PHONE,
+    key: "dark/theme-reveal+pre-D5+D9-rm",
+    row: "home/work",
+    from: "ref/range-phone/home.work-plate-prev-390-light.webp",
+    to: "ref/range-phone/home.work-plate-next-390-light.webp",
+  },
+];
+
+/**
+ * How a capture's rows differ from another's: each differing row with the
+ * fields that differ, `row:field,field`, in row order.
+ */
+const rowChanges = (was: Capture, now: Capture) =>
+  [...new Set([...Object.keys(was.rows), ...Object.keys(now.rows)])]
+    .sort()
+    .flatMap((id) => {
+      const a = was.rows[id];
+      const b = now.rows[id];
+      if (JSON.stringify(a) === JSON.stringify(b)) return [];
+      if (!a || !b) return [`${id}:${a ? "gone" : "new"}`];
+      const fields = [...new Set([...Object.keys(a), ...Object.keys(b)])]
+        .sort()
+        .filter(
+          (f) =>
+            JSON.stringify(a[f as keyof RowMeasure]) !==
+            JSON.stringify(b[f as keyof RowMeasure])
+        );
+      return [`${id}:${fields.join(",")}`];
+    })
+    .join(" ");
+
+/** Each commit's capture plans, made once per run. */
+const plansMemo = new Map<string, Record<string, Record<string, string>>>();
+const plansOnce = (sha: string) => {
+  if (!plansMemo.has(sha)) plansMemo.set(sha, plansAt(sha));
+  return plansMemo.get(sha)!;
+};
+
+/**
+ * What PRV-30's PR changed in the committed references, judged with each
+ * side's own planner: the boards whose plans differ, the captures the head
+ * adds, the captures whose plan the head changes (re-planned), and every
+ * problem: a re-planned capture that is not one PRV30_RERENDERED names, is
+ * not a bare key, is read at a stage where the copy row it now draws is
+ * still in force, changes its plan beyond dropping that row's omission, or
+ * differs from the base in any row or field the table does not name; a
+ * pre-existing capture whose plan is unchanged but whose entry, shot path or
+ * reference bytes differ, beyond the shot PRV30_MOVED names; a capture the
+ * head drops; an unaffected board whose entry or files differ; and an opener
+ * `tab-sites` capture off its base path or digest. `plant` edits the head's
+ * spec and reference blobs first, for the scenarios' planted defects.
+ */
+function prv30Changes(
+  range: PrRange,
+  plant?: (spec: SpecFile, blobs: Map<string, string>) => void
+) {
+  const fork = forkOf(range);
+  const base = inputsAt(fork);
+  const head = inputsAt(range.head);
+  const before = plansOnce(fork);
+  const after = plansOnce(range.head);
+  const boards = Object.keys(head.manifest.boards).sort();
+  const affected = boards.filter(
+    (b) => JSON.stringify(before[b]) !== JSON.stringify(after[b])
+  );
+  const added: Record<string, string[]> = {};
+  const replanned: Record<string, string[]> = {};
+  const problems: string[] = [];
+  const baseBlobs = refBlobs(fork);
+  const headBlobs = refBlobs(range.head);
+  plant?.(head.spec, headBlobs);
+  const prefix = (board: string) => `ref/${board.replace(/\.dc\.html$/, "")}/`;
+  // The copy rows with an expiry that leave text out, by the text.
+  const expiringOmits = new Map(
+    head.register.deviations
+      .filter((d) => d.property === "copy" && d.built === "" && d.expires)
+      .map((d) => [d.board, d])
+  );
+  // What the check reads at every expiry stage, from the head's inputs.
+  const requests = stageRequests({
+    dir: BOARDS,
+    sections: head.sections,
+    manifest: head.manifest,
+    spec: head.spec,
+    deviations: head.register.deviations,
+    merged: head.register.merged,
+  });
+  const moved = new Map(
+    PRV30_MOVED.map((m) => [`${m.board} ${m.key} ${m.row}`, m])
+  );
+  const movedSeen = new Set<string>();
+  for (const board of boards) {
+    if (!affected.includes(board)) {
+      if (
+        JSON.stringify(head.spec.boards[board]) !==
+        JSON.stringify(base.spec.boards[board])
+      )
+        problems.push(`${board}: its spec.json entry differs from the base`);
+      for (const f of new Set([...baseBlobs.keys(), ...headBlobs.keys()]))
+        if (
+          f.startsWith(prefix(board)) &&
+          baseBlobs.get(f) !== headBlobs.get(f)
+        )
+          problems.push(`${f}: differs from the base`);
+      continue;
+    }
+    const { captures: was, ...wasMeta } = base.spec.boards[board];
+    const { captures: now, ...nowMeta } = head.spec.boards[board];
+    if (JSON.stringify(nowMeta) !== JSON.stringify(wasMeta))
+      problems.push(`${board}: its pins or photos differ from the base`);
+    added[board] = Object.keys(after[board]).filter(
+      (k) => !(k in before[board])
+    );
+    replanned[board] = Object.keys(before[board]).filter(
+      (k) => k in after[board] && after[board][k] !== before[board][k]
+    );
+    const named = PRV30_RERENDERED[board] ?? {};
+    if (
+      JSON.stringify([...replanned[board]].sort()) !==
+      JSON.stringify(Object.keys(named).sort())
+    )
+      problems.push(
+        `${board}: re-planned [${[...replanned[board]].sort().join(", ")}], named [${Object.keys(named).sort().join(", ")}]`
+      );
+    for (const k of Object.keys(before[board]))
+      if (!(k in after[board]))
+        problems.push(`${board} ${k}: no longer planned`);
+    for (const k of Object.keys(after[board]))
+      if (!now[k]) problems.push(`${board} ${k}: planned, not in spec.json`);
+    // The base files the base's captures of this board name, so a row that
+    // keeps its path is checked against the bytes it had.
+    const unchangedFile = (rel: string) =>
+      headBlobs.get(rel) === baseBlobs.get(rel);
+    for (const k of Object.keys(was)) {
+      if (!now[k]) {
+        problems.push(`${board} ${k}: dropped from spec.json`);
+        continue;
+      }
+      const { rows: wasRows, ...wasRest } = was[k];
+      const { rows: nowRows, ...nowRest } = now[k];
+      if (JSON.stringify(nowRest) !== JSON.stringify(wasRest))
+        problems.push(`${board} ${k}: its motion or palette differs`);
+      if (replanned[board].includes(k)) {
+        // A named re-render: a bare key, read only where the copy row whose
+        // omission it drops has expired, its plan otherwise the base's, and
+        // only the named rows and fields changed.
+        type Planned = { toggle: boolean; plan: PlannedCapture };
+        const a = JSON.parse(before[board][k]) as Planned;
+        const b = JSON.parse(after[board][k]) as Planned;
+        if (k.includes("+pre-"))
+          problems.push(`${board} ${k}: re-planned but not a bare key`);
+        const left = [...a.plan.hide.map((h) => JSON.stringify(h))];
+        for (const h of b.plan.hide) {
+          const i = left.indexOf(JSON.stringify(h));
+          if (i < 0)
+            problems.push(`${board} ${k}: adds the hide ${h.selector}`);
+          else left.splice(i, 1);
+        }
+        const dropped = left.map((s) => JSON.parse(s) as Hide);
+        if (!dropped.length)
+          problems.push(`${board} ${k}: re-planned without dropping a hide`);
+        const reads = requests.filter((r) => r.board === board && r.key === k);
+        if (!reads.length)
+          problems.push(`${board} ${k}: no expiry stage reads it`);
+        for (const h of dropped) {
+          const d = h.mode === "omit" ? expiringOmits.get(h.text ?? "") : null;
+          if (!d) {
+            problems.push(`${board} ${k}: drops the hide ${h.selector}`);
+            continue;
+          }
+          for (const r of reads)
+            if (!r.stage.includes(d.expires!))
+              problems.push(
+                `${board} ${k}: read at [${r.stage.join(", ")}] while ${d.id} is in force`
+              );
+        }
+        if (
+          JSON.stringify({ ...a, plan: { ...a.plan, hide: [] } }) !==
+          JSON.stringify({ ...b, plan: { ...b.plan, hide: [] } })
+        )
+          problems.push(`${board} ${k}: its plan changed beyond its hides`);
+        const changes = rowChanges(was[k], now[k]);
+        if (changes !== named[k])
+          problems.push(
+            `${board} ${k}: changes [${changes}], named [${named[k] ?? ""}]`
+          );
+        const listed = new Set(
+          (named[k] ?? "").split(" ").map((c) => c.split(":")[0])
+        );
+        for (const [id, row] of Object.entries(nowRows))
+          if (row?.shot && !listed.has(id) && !unchangedFile(row.shot))
+            problems.push(
+              `${board} ${k} ${id}: ${row.shot} differs from the base`
+            );
+        continue;
+      }
+      // A pre-existing variant whose plan is unchanged: its entry, shot
+      // paths included, and its reference files as at the base, beyond the
+      // one moved shot PRV30_MOVED names.
+      const asWas = { ...now[k], rows: { ...nowRows } };
+      for (const [id, row] of Object.entries(nowRows)) {
+        const m = moved.get(`${board} ${k} ${id}`);
+        if (!m || !row) continue;
+        movedSeen.add(`${board} ${k} ${id}`);
+        const old = wasRows[id];
+        if (
+          old?.shot !== m.from ||
+          row.shot !== m.to ||
+          row.shotSha !== old.shotSha ||
+          headBlobs.get(m.to) !== baseBlobs.get(m.from)
+        )
+          problems.push(
+            `${board} ${k} ${id}: not moved as named (${old?.shot} -> ${row.shot})`
+          );
+        asWas.rows[id] = { ...row, shot: old?.shot };
+      }
+      if (JSON.stringify(asWas) !== JSON.stringify(was[k]))
+        problems.push(`${board} ${k}: its entry differs from the base`);
+      for (const [id, row] of Object.entries(nowRows))
+        if (
+          row?.shot &&
+          !moved.has(`${board} ${k} ${id}`) &&
+          !unchangedFile(row.shot)
+        )
+          problems.push(
+            `${board} ${k} ${id}: ${row.shot} differs from the base`
+          );
+    }
+  }
+  for (const m of moved.keys())
+    if (!movedSeen.has(m)) problems.push(`${m}: the named move is not there`);
+  // Every opener tab-sites capture keeps its base path and digest (owner,
+  // 2026-11-27).
+  let tabSites = 0;
+  for (const board of RANGE_BOARDS)
+    for (const [k, cap] of Object.entries(base.spec.boards[board].captures)) {
+      if (!/^(light|dark)\/tab-sites(\+pre-[^-]+)?(-rm)?$/.test(k)) continue;
+      const was = cap.rows["home/opener"];
+      if (!was?.shot) continue;
+      const now = head.spec.boards[board].captures[k]?.rows["home/opener"];
+      if (
+        now?.shot !== was.shot ||
+        now?.shotSha !== was.shotSha ||
+        headBlobs.get(was.shot) !== baseBlobs.get(was.shot)
+      )
+        problems.push(`${board} ${k} home/opener: off its base path or digest`);
+      tabSites++;
+    }
+  if (!tabSites) problems.push("no opener tab-sites capture at the base");
+  return { fork, base, head, affected, added, replanned, problems };
+}
+
+/**
+ * PRV-30's part of "regenerates the affected board references exactly".
+ * Committed: every pre-existing capture whose plan is unchanged keeps its
+ * entry, shot paths and reference bytes, and every opener tab-sites capture
+ * its base path and digest. With the pinned runtime: regenerating the
+ * affected boards from the head's committed tree, one board per run,
+ * reproduces spec.json byte for byte and every reference path and byte,
+ * with nothing extra.
+ */
+async function prv30RegeneratesExactly(range: PrRange) {
+  const { affected, problems } = prv30Changes(range);
+  expect(problems).toEqual([]);
+  expect(affected.length).toBeGreaterThan(0);
+  if (!pinnedRuntime()) {
+    test.info().annotations.push({ type: "partial", description: NO_RUNTIME });
+    return;
+  }
+  const dir = tmp("fidelity-prv30-");
+  try {
+    const archive = spawnSync(
+      "git",
+      ["archive", "--format=tar", range.head, "docs/boards"],
+      { cwd: ROOT, env: cleanEnv(), maxBuffer: 1 << 30 }
+    );
+    expect(archive.status).toBe(0);
+    const untar = spawnSync("tar", ["-x", "-C", dir], {
+      input: archive.stdout,
+    });
+    expect(untar.status).toBe(0);
+    const work = path.join(dir, "docs/boards");
+    const committed = snapshot(work);
+    for (const board of affected) {
+      const run = await regen(work, { BOARDS_CACHE: runtimeCache() }, [
+        "--board",
+        board,
+      ]);
+      expect(run.status, `${board}: ${run.stderr}`).toBe(0);
+    }
+    expect(snapshot(work)).toEqual(committed);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
