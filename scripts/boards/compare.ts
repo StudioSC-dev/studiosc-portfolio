@@ -8,6 +8,7 @@ import type {
   Deviation,
   FrameMeasure,
   KeyMeasure,
+  ListRowMeasure,
   Motion,
   Row,
   RowMeasure,
@@ -1096,12 +1097,17 @@ export function compareFrames(
  */
 export function foldCapture(
   capture: Capture,
-  framed: { row: string; frames: Frame[]; holders?: string[] }[]
+  framed: {
+    row: string;
+    frames?: Frame[];
+    folds?: Fold[];
+    holders?: string[];
+  }[]
 ): Capture {
-  const folds = framed.flatMap(({ row, frames, holders }) => {
+  const folds = framed.flatMap(({ row, frames, folds, holders }) => {
     const at = capture.rows[row];
     if (!at) return [];
-    return rowFolds(frames).map((f) => ({
+    return [...rowFolds(frames ?? []), ...(folds ?? [])].map((f) => ({
       end: at.box[1] + f.frame[1] + f.frame[3],
       delta: f.delta,
       holders: holders ?? [row],
@@ -1128,5 +1134,411 @@ export function foldCapture(
         r ? { ...r, box: fold(id, r.box) } : r,
       ])
     ),
+  };
+}
+
+// --- rows deviations (PRV-35) -----------------------------------------------
+
+/**
+ * The `rows` deviations in force for a section here: accepted, unexpired
+ * deviations of property `rows` that name the section, state, width and
+ * theme exactly. Their board value is a row selector on the board, their
+ * built value one on the site, each scoped to the section.
+ */
+export const listRowsFor = (
+  active: Deviation[],
+  section: string,
+  where: Where
+) =>
+  active.filter(
+    (d) => d.property === "rows" && matchesWhere(d, section, where)
+  );
+
+/**
+ * Each post a board's own data links to, by title as a key's label reads
+ * it (its first 40 characters): the board's script holds its list rows as
+ * objects with a `title` and an `href` (the blog boards' `posts`). A label
+ * two titles share maps to both hrefs.
+ */
+export function boardTitles(html: string): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const str = (o: string, field: string) => {
+    const m = new RegExp(`"${field}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`).exec(o);
+    return m ? (JSON.parse(m[1]) as string) : null;
+  };
+  for (const [o] of html.matchAll(/\{[^{}]*\}/g)) {
+    const title = str(o, "title");
+    const href = str(o, "href");
+    if (title === null || href === null) continue;
+    // As a key's label reads it: the first 40 characters (inpage.js).
+    const label = norm(title).slice(0, 40);
+    out.set(label, [...(out.get(label) ?? []), href]);
+  }
+  return out;
+}
+
+/** A list's count line: "N posts", or "n of N posts" while filtered. */
+const COUNT = /^(\d+) posts$|^(\d+) of (\d+) posts$/;
+
+/** The vertical extent of a set of boxes, with their left and right edges. */
+const extent = (boxes: Box[]): Box | null => {
+  if (!boxes.length) return null;
+  const x = Math.min(...boxes.map((b) => b[0]));
+  const y = Math.min(...boxes.map((b) => b[1]));
+  const r = Math.max(...boxes.map((b) => b[0] + b[2]));
+  const bottom = Math.max(...boxes.map((b) => b[1] + b[3]));
+  return [round(x), round(y), round(r - x), round(bottom - y)];
+};
+
+/** A row's key elements by role: category and place in the row, `text 2`. */
+const rolesOf = (keys: KeyMeasure[]): Map<string, KeyMeasure> => {
+  const out = new Map<string, KeyMeasure>();
+  const count: Record<string, number> = {};
+  for (const k of keys) {
+    const cat = k.key.split(":")[0];
+    count[cat] = (count[cat] ?? 0) + 1;
+    out.set(`${cat} ${count[cat]}`, k);
+  }
+  return out;
+};
+
+/**
+ * Each role's top, less the bottom of the role above it in its column (the
+ * nearest role that ends at or above its top and shares some of its width),
+ * or less the row's top where none is: the spacing a wrapped line above it
+ * keeps.
+ */
+const spacings = (roles: Map<string, KeyMeasure>, top: number) => {
+  const out = new Map<string, { above: string | null; space: number }>();
+  for (const [name, k] of roles) {
+    let above: [string, KeyMeasure] | null = null;
+    for (const [other, o] of roles) {
+      if (other === name) continue;
+      const end = o.box[1] + o.box[3];
+      const shares =
+        o.box[0] < k.box[0] + k.box[2] && k.box[0] < o.box[0] + o.box[2];
+      if (!shares || end > k.box[1] + CONTAIN) continue;
+      if (!above || end > above[1].box[1] + above[1].box[3]) above = [other, o];
+    }
+    out.set(name, {
+      above: above ? above[0] : null,
+      space: round(
+        k.box[1] - (above ? above[1].box[1] + above[1].box[3] : top)
+      ),
+    });
+  }
+  return out;
+};
+
+/** A `rows` deviation applied to a section here (resolveRows). */
+export interface Listed {
+  /** The site's row with its extra rows taken out (withoutFrames). */
+  site: RowMeasure;
+  /** Each extra row's band plus one board row gap, in row coordinates. */
+  folds: Fold[];
+  siteNames: Map<string, string | null>;
+  /** The extra rows' elements, by page id, whose motion is left out. */
+  held: number[];
+}
+
+/**
+ * A `rows` deviation in a section here (PRV-35). The board's post rows are
+ * the reference's title links (a control inside a heading with its label),
+ * each resolved through the board's own data (`titles`, boardTitles) to the
+ * post it links to; the site's are the rows its built selector matches,
+ * each resolved by its title link's href (ListRowMeasure.href). The board
+ * selector must match a row in the committed board's markup
+ * (`boardMatches`). Each side's rows must resolve, once each; every board
+ * row must have its built row, in the board's order. A built row whose post
+ * the board does not draw is an extra row: it must look like a board row of
+ * the same roles (its left edge and width, each role's type, colour and
+ * edge, the left one unless the board's rows keep the right one alone, the
+ * spacing between roles, the board's row gap to its neighbours), and is
+ * then taken out of the site's row. Every edge below it
+ * moves up by its height plus one board row gap. The count line, where the
+ * reference has one, must count the rows shown and, filtered, the `total`
+ * (the rows of the list's default state measured in this run); its right
+ * edge is kept and it then reads as the board's. Any failure but an extra
+ * row's own leaves the section compared as if nothing were signed.
+ */
+export function resolveRows(
+  section: string,
+  where: Where,
+  d: Deviation,
+  ref: RowMeasure | null,
+  titles: Map<string, string[]>,
+  boardMatches: number,
+  site: RowMeasure | null,
+  total: number | null
+): { listed: Listed | null; failures: Failure[] } {
+  const failures: Failure[] = [];
+  const fail = (
+    what: string,
+    expected: string | number,
+    actual: string | number
+  ) =>
+    failures.push({
+      section,
+      ...where,
+      property: `rows ${d.id}${what ? ` ${what}` : ""}`,
+      expected,
+      actual,
+    });
+  if (!ref) fail("board", "the section on the board", "not drawn here");
+  if (!site) fail("built", "the section on the site", "missing");
+  if (!ref || !site) return { listed: null, failures };
+  if (boardMatches < 1)
+    fail("board", `a row matching ${d.board} in the committed board`, "none");
+  // The board's rows: its title links, in order, each through its data.
+  const headings = ref.keys.filter((k) => k.key.startsWith("heading:"));
+  const anchors = ref.keys.filter(
+    (k) =>
+      k.key.startsWith("control:") &&
+      headings.some(
+        (h) =>
+          h.label === k.label &&
+          encloses(h.box, [
+            k.box[0] + k.box[2] / 2,
+            k.box[1] + k.box[3] / 2,
+            0,
+            0,
+          ])
+      )
+  );
+  if (!anchors.length)
+    fail("board", "post rows (title links) in the reference", "none");
+  const boardIds: string[] = [];
+  for (const a of anchors) {
+    const hrefs = titles.get(a.label) ?? [];
+    if (hrefs.length !== 1)
+      fail(
+        "board",
+        "a title the board's data links to one post",
+        `${quote(a.label)} ${hrefs.length ? `links ${hrefs.length} posts` : "is not in the board's data"}`
+      );
+    else if (boardIds.includes(hrefs[0]))
+      fail("board", "each post once", `${hrefs[0]} twice`);
+    else boardIds.push(hrefs[0]);
+  }
+  const rows = site.lists?.[d.id] ?? [];
+  if (!rows.length) fail("built", `a row matching ${d.built}`, "none");
+  const siteIds: string[] = [];
+  rows.forEach((r, i) => {
+    if (r.href === null)
+      fail("built", "a title link on every row", `row ${i + 1} links nothing`);
+    else if (siteIds.includes(r.href))
+      fail("built", "each post once", `${r.href} twice`);
+    else siteIds.push(r.href);
+  });
+  if (failures.length) return { listed: null, failures };
+  for (const id of boardIds)
+    if (!siteIds.includes(id))
+      fail("", `${id}, as on the board`, "no built row");
+  const order = boardIds.filter((id) => siteIds.includes(id));
+  const built = siteIds.filter((id) => boardIds.includes(id));
+  if (order.join(" ") !== built.join(" "))
+    fail("order", order.join(", "), built.join(", "));
+  if (failures.length) return { listed: null, failures };
+
+  const extras = rows.filter((r) => !boardIds.includes(r.href!));
+  const matched = rows.filter((r) => boardIds.includes(r.href!));
+  const siteNames = frameRenames(
+    site.keys.map((k) => k.key),
+    extras.map((r) => ({ id: r.href!, key: null, inner: r.keys }))
+  );
+  const siteKey = new Map(site.keys.map((k) => [k.key, k]));
+  const refKey = new Map(ref.keys.map((k) => [k.key, k]));
+  const siteKeys = (r: ListRowMeasure) =>
+    r.keys.flatMap((k) => (siteKey.has(k) ? [siteKey.get(k)!] : []));
+  // Each matched row's keys on the board: the reference's keys under the
+  // names its site keys take once the extra rows are out.
+  const boardKeys = (r: ListRowMeasure) =>
+    r.keys.flatMap((k) => {
+      const name = siteNames.get(k) ?? k;
+      return refKey.has(name) ? [refKey.get(name)!] : [];
+    });
+  const bands = matched.map((r) => extent(boardKeys(r).map((k) => k.box)));
+  if (matched.length < 2 || !bands[0] || !bands[1]) {
+    fail(
+      "gap",
+      "two board rows or more, for the board's row gap",
+      matched.length
+    );
+    return { listed: null, failures };
+  }
+  const gap = round(bands[1][1] - (bands[0][1] + bands[0][3]));
+
+  // The count line: the rows shown and, filtered, the total.
+  let count: { key: string; label: string; box: Box } | null = null;
+  const refCount = ref.keys.find((k) => COUNT.test(k.label));
+  if (refCount) {
+    const found = site.keys.filter((k) => COUNT.test(k.label));
+    const m = COUNT.exec(refCount.label)!;
+    const expected =
+      m[1] !== undefined
+        ? `${rows.length} posts`
+        : total === null
+          ? null
+          : `${rows.length} of ${total} posts`;
+    if (found.length !== 1)
+      fail(
+        "count",
+        `one count line, like ${quote(refCount.label)}`,
+        `${found.length} count lines`
+      );
+    else if (expected === null)
+      fail(
+        "count",
+        "the total, from the list's default state in this run",
+        "not measured"
+      );
+    else if (found[0].label !== expected)
+      fail("count", expected, found[0].label);
+    else {
+      const right = refCount.box[0] + refCount.box[2];
+      const at = found[0].box[0] + found[0].box[2];
+      if (!within(right, at, TOLERANCE.key))
+        fail("count right edge", round(right), round(at));
+      else
+        count = {
+          key: found[0].key,
+          label: refCount.label,
+          box: [
+            refCount.box[0],
+            found[0].box[1],
+            refCount.box[2],
+            found[0].box[3],
+          ],
+        };
+    }
+  }
+
+  // Each extra row against a board row of the same roles.
+  const folds: Fold[] = [];
+  const siteBands = rows.map((r) => extent(siteKeys(r).map((k) => k.box)));
+  for (const r of extras) {
+    const at = rows.indexOf(r);
+    const band = siteBands[at];
+    const name = (what: string) => `extra ${r.href}${what ? ` ${what}` : ""}`;
+    if (!band) {
+      fail(name(""), "key elements, as a board row has", "none");
+      continue;
+    }
+    // Its band and the board's row gap above it (below it, for a first
+    // row): what follows moves up by both.
+    folds.push({
+      frame: [
+        band[0],
+        at > 0 ? band[1] - gap : band[1],
+        band[2],
+        band[3] + gap,
+      ],
+      delta: band[3] + gap,
+    });
+    const roles = rolesOf(siteKeys(r));
+    const sig = (m: Map<string, KeyMeasure>) => [...m.keys()].sort().join("|");
+    const candidates = matched.map((m) => rolesOf(boardKeys(m)));
+    const reference =
+      candidates.find((c) => sig(c) === sig(roles)) ??
+      candidates.reduce((a, c) => (c.size > a.size ? c : a));
+    const refBand = extent([...reference.values()].map((k) => k.box))!;
+    // The edge the board keeps for each role: its right edge where the
+    // board's rows hold that edge and not the left (a right-aligned label
+    // of any length), its left edge otherwise.
+    const edge = (role: string): "x" | "right edge" => {
+      const drawn = candidates.flatMap((c) =>
+        c.has(role) ? [c.get(role)!] : []
+      );
+      const same = (at: (k: KeyMeasure) => number) =>
+        drawn.every((k) => within(at(k), at(drawn[0]), TOLERANCE.key));
+      return !same((k) => k.box[0]) && same((k) => k.box[0] + k.box[2])
+        ? "right edge"
+        : "x";
+    };
+    if (!within(refBand[0], band[0], TOLERANCE.key))
+      fail(name("x"), refBand[0], band[0]);
+    if (!within(refBand[2], band[2], TOLERANCE.key))
+      fail(name("width"), refBand[2], band[2]);
+    const refSpace = spacings(reference, refBand[1]);
+    const space = spacings(roles, band[1]);
+    for (const [role, b] of reference) {
+      const s = roles.get(role);
+      if (!s) {
+        fail(
+          name(role),
+          `a ${role}, as the board row's ${quote(b.label)}`,
+          "none"
+        );
+        continue;
+      }
+      const at = edge(role);
+      const of = (k: KeyMeasure) =>
+        round(at === "x" ? k.box[0] : k.box[0] + k.box[2]);
+      if (!within(of(b), of(s), TOLERANCE.key))
+        fail(name(`${role} ${at}`), of(b), of(s));
+      if (b.color !== s.color) fail(name(`${role} color`), b.color, s.color);
+      if (b.type && s.type) {
+        if (b.type.family !== s.type.family)
+          fail(name(`${role} font-family`), b.type.family, s.type.family);
+        if (b.type.size !== s.type.size)
+          fail(name(`${role} font-size`), b.type.size, s.type.size);
+        if (b.type.weight !== s.type.weight)
+          fail(name(`${role} font-weight`), b.type.weight, s.type.weight);
+      }
+      const want = refSpace.get(role)!;
+      const got = space.get(role)!;
+      if (
+        want.above === got.above &&
+        !within(want.space, got.space, TOLERANCE.key)
+      )
+        fail(
+          name(`${role} spacing`),
+          `${want.space} below ${want.above ?? "the row's top"}`,
+          got.space
+        );
+      else if (
+        want.above !== got.above &&
+        (!want.above || roles.has(want.above))
+      )
+        fail(
+          name(`${role} spacing`),
+          `below ${want.above ?? "the row's top"}`,
+          `below ${got.above ?? "the row's top"}`
+        );
+    }
+    const prev = siteBands[at - 1];
+    const next = siteBands[at + 1];
+    if (prev && !within(gap, band[1] - (prev[1] + prev[3]), TOLERANCE.gap))
+      fail(name("gap above"), gap, round(band[1] - (prev[1] + prev[3])));
+    if (next && !within(gap, next[1] - (band[1] + band[3]), TOLERANCE.gap))
+      fail(name("gap below"), gap, round(next[1] - (band[1] + band[3])));
+  }
+
+  // The site's row without its extra rows: the copy rebuilt from its
+  // markers, the count line read as the board's, every edge folded.
+  const keep = new Set(matched.map((r) => r.mark));
+  let copy = (site.listCopy ?? site.copy).replace(
+    /\u0001(\d+)\u0001/g,
+    (_, n: string) => {
+      const r = rows.find((x) => x.mark === Number(n));
+      return r && keep.has(r.mark) ? r.copy : "";
+    }
+  );
+  copy = copy.replace(/\s+/g, " ").trim();
+  let keys = site.keys;
+  if (count) {
+    const c = count;
+    const was = siteKey.get(c.key)!.label;
+    copy = copy.replace(was, c.label);
+    keys = keys.map((k) =>
+      k.key === c.key ? { ...k, label: c.label, box: c.box } : k
+    );
+  }
+  const out = withoutFrames({ ...site, keys }, siteNames, copy, folds);
+  delete out.lists;
+  delete out.listCopy;
+  return {
+    listed: { site: out, folds, siteNames, held: extras.map((r) => r.el) },
+    failures,
   };
 }

@@ -550,7 +550,7 @@
   };
 
   /** A row's visible text, whitespace normalised, child rows left out. */
-  const copyOf = (els, excluded, held = []) => {
+  const copyOf = (els, excluded, held = [], marks = null) => {
     let text = "";
     let lastBlock = null;
     for (const root of els) {
@@ -565,6 +565,8 @@
             if (node.nodeType === Node.ELEMENT_NODE) {
               const tag = node.tagName;
               if (tag === "BR") return NodeFilter.FILTER_ACCEPT;
+              // A list row (PRV-35) reads as its marker, its text left out.
+              if (marks && marks.has(node)) return NodeFilter.FILTER_ACCEPT;
               if (
                 tag === "SCRIPT" ||
                 tag === "STYLE" ||
@@ -583,6 +585,14 @@
       let n;
       while ((n = walker.nextNode())) {
         if (n.nodeType === Node.ELEMENT_NODE) {
+          if (marks && marks.has(n)) {
+            text += ` \u0001${marks.get(n)}\u0001 `;
+            lastBlock = null;
+            let last = n;
+            while (last.lastChild) last = last.lastChild;
+            walker.currentNode = last;
+            continue;
+          }
           // A line break reads as a space.
           text += " ";
           continue;
@@ -667,6 +677,50 @@
     return {
       frames,
       frameCopy: copyOf(els, excluded, held),
+      keyEls: Object.fromEntries(keys.map((k) => [k.key, idOf(k.el)])),
+    };
+  };
+
+  /**
+   * A row's `rows` deviations (PRV-35): for each, the shown elements its selector
+   * matches in the row, in document order, each with its id (idOf), the
+   * post it links to (the href of the first link in its first heading, or
+   * null), its box (relative to the row), the keys inside it and its own
+   * copy. `listCopy` is the row's copy with each such element read as a
+   * marker (\u0001<n>\u0001, its `mark`), so the check can leave any of
+   * them out; `keyEls` each key's element id, which motion is bound to.
+   */
+  const listsOf = (row, els, excluded, keys, origin) => {
+    const lists = {};
+    const marks = new Map();
+    for (const q of row.lists) {
+      lists[q.id] = frameMatches(els, excluded, q.selector)
+        .filter(visible)
+        .map((el) => {
+          if (!marks.has(el)) marks.set(el, marks.size);
+          const r = el.getBoundingClientRect();
+          const head = el.querySelector("h1, h2, h3, h4, h5, h6");
+          const link = head && head.querySelector("a[href]");
+          return {
+            el: idOf(el),
+            mark: marks.get(el),
+            href: link ? link.getAttribute("href") : null,
+            box: [
+              round(r.left + scrollX - origin.x),
+              round(r.top + scrollY - origin.y),
+              round(r.width),
+              round(r.height),
+            ],
+            keys: keys
+              .filter((k) => k.el === el || el.contains(k.el))
+              .map((k) => k.key),
+            copy: copyOf([el], excluded),
+          };
+        });
+    }
+    return {
+      lists,
+      listCopy: copyOf(els, excluded, [], marks),
       keyEls: Object.fromEntries(keys.map((k) => [k.key, idOf(k.el)])),
     };
   };
@@ -881,12 +935,14 @@
         } else if (rec.pseudo) {
           key = "page";
         }
-        // In a row with frame rows (PRV-34), the ids of the element's
+        // In a row with `frame` or `rows` deviations (PRV-34, PRV-35), the ids of the element's
         // ancestors: the check leaves its motion out only when the frame it
         // finally measures is one of them. And the id of its key element,
         // which the check binds the record to by element.
         const within =
-          best && best.row.frames && best.row.frames.length
+          best &&
+          ((best.row.frames && best.row.frames.length) ||
+            (best.row.lists && best.row.lists.length))
             ? pathOf(target)
             : null;
         const now = asPlayed(rec);
@@ -1130,6 +1186,11 @@
           Object.assign(
             out.rows[row.id],
             framesOf(row, els, excluded, keys, origin)
+          );
+        if (row.lists && row.lists.length)
+          Object.assign(
+            out.rows[row.id],
+            listsOf(row, els, excluded, keys, origin)
           );
         all.push({ id: row.id, x, y });
       }

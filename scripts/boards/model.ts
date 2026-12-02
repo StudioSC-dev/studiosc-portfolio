@@ -207,6 +207,20 @@ export interface FrameMeasure {
   outer?: string[];
 }
 
+/** One row a `rows` deviation's selector matches (PRV-35). */
+export interface ListRowMeasure {
+  /** The element's id on its page (idOf). */
+  el: number;
+  /** Its marker in RowMeasure.listCopy. */
+  mark: number;
+  /** The post it links to: its first heading's first link, or null. */
+  href: string | null;
+  box: [number, number, number, number];
+  /** The keys inside it, by their names in the row. */
+  keys: string[];
+  copy: string;
+}
+
 export interface RowMeasure {
   box: [number, number, number, number];
   copy: string;
@@ -225,6 +239,13 @@ export interface RowMeasure {
   frameCopy?: string;
   /** Check only: each key's element, by page id (idOf), in a framed row. */
   keyEls?: Record<string, number>;
+  /**
+   * Check only, never in spec.json: the rows each `rows` deviation's
+   * selector matches (PRV-35), by deviation id, and the row's copy with
+   * each of them read as a marker.
+   */
+  lists?: Record<string, ListRowMeasure[]>;
+  listCopy?: string;
 }
 
 export interface Motion {
