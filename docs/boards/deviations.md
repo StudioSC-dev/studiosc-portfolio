@@ -7,11 +7,45 @@ and only when every field matches exactly. A row whose `expires` ticket is liste
 the board's value, within the usual tolerance, is then required.
 
 - `copy` rows replace the board text with the built text (an empty built value removes it) before the copy is
-  compared.
+  compared. Where the board text is the whole text of its element and the section's `omit` list in
+  `sections.json` names that text, a row with an empty built value leaves the whole element out instead:
+  `boards:regen` renders the reference, for the states, widths and themes the row names, without that element,
+  its key or its space, nor the container it leaves holding nothing else (D3, D4 and D6–D8). Where the board
+  text shares its element with other text, only the text is removed. Once the row expires, the reference
+  draws the element again.
 - `later` rows hide a later ticket's elements (the board value is their selector) on the board until that
   ticket merges. Each hides only the entries of the sections it names, for the states, widths and themes it
-  names; `boards:regen` renders the reference for the rows listed here and for the accepted ones.
+  names; `boards:regen` renders the reference for the rows listed here and for the accepted ones. A `later`
+  row whose built value is `text` keeps the elements' text where it is but drops the elements themselves
+  (links that ship as plain text, so nothing in them counts as a control), from the section's `later` entry
+  whose hides are all `unwrap`.
+- `font` rows let a built family stand for a board family. The board value is the board's family; the built value
+  is the family the site's face renders under and the sha256 of the one file that face may load, as
+  `<family> sha256:<hex>`. For the sections, states, widths and themes the row names, and only where the selected
+  reference draws that section's text in the board family, the check reads the built family as the board family
+  when it compares `font-family`. The text the row covers must then be painted by that one file alone. Every face
+  of the built family loads from a single URL the site served whose bytes match the sha256, with no `local()` or
+  inline source. Every text run of those sections set in the built family (an element's own text, a control's
+  value or placeholder), unless the board sets its key in another family, has the built family first rather than
+  its fallback face, a loaded face of the file for its weight and style, and every glyph painted by the file. The
+  row changes no pin of a family the boards pin: a row whose built family is one of them is not applied.
+  A `font` row suppresses no failure: a width or position the face changes still fails.
+- `frame` rows compare one element as a frame. The board value is a selector on the board and the built value a
+  selector on the site, each scoped to the row's section. For the states, widths and themes the row names, each must
+  match exactly one element; none or more than one is a failure naming the row. The board's element is found in the
+  committed board's markup, measured without the canvas runtime, which must give the reference's key elements and
+  copy, and it must be a key element the reference measures. The two elements are compared on their left edge, top
+  edge and width, within a key's tolerance, and must be present; their height may differ, and nothing inside them is
+  compared (copy, key elements, motion) on either side. Where the site's element is Δ taller than the board's,
+  measured in each state, width and theme, every edge that follows it in the page is compared with Δ removed, and
+  nothing else: the keys after it in its section, the section's height, and the gap lines of the sections after it,
+  each gap through its two endpoints. A `frame` row suppresses no failure of its own.
 - Any other property suppresses the failure that names exactly that property, board value and built value.
+
+The dark desktop home board is a still frame: the site plays the opening animation in dark as it does in light
+(owner ruling, 2026-11-26). That ruling needs no row here. `sections.json` names, as `loadMotion` on the dark
+1440 source of `home/opener` and `home/range`, the board whose load motion the dark references record
+(`range-light-desktop.dc.html`).
 
 PRV-22 seeds the rows below. A row applies once the owner signs and dates it in the `accepted` column, subject to the matching and expiry rules above.
 
@@ -20,14 +54,17 @@ PRV-22 seeds the rows below. A row applies once the owner signs and dates it in 
 | D1 | home/plate-3d-interior | tab-3d, tab-3d-rm | 1440, 390 | light, dark | `copy` | `Drawn here as a CSS cube that turns. The real demo would be a small three.js scene you can turn and light. Pause stops it.` | `Pause the cube to hold its position, then play to resume the turn.` | the turntable caption: the one intended exception to "the board wins" (PRV-7 scope, Q17) |  | - |
 | D2 | home/plate-mobile-interior, home/plate-ai-interior, home/plate-3d-interior, seth/photos, christine/photos | tab-mobile, tab-mobile-rm, tab-ai, tab-ai-rm, tab-3d, tab-3d-rm, default, default-rm, gallery-2, gallery-2-rm, gallery-3, gallery-3-rm, gallery-4, gallery-4-rm, gallery-prev, gallery-prev-rm, photo-2-of-4, photo-2-of-4-rm, photo-3-of-4, photo-3-of-4-rm, photo-4-of-4, photo-4-of-4-rm | 1440, 390 | light, dark | `copy` | `[PLACEHOLDER]` | `` | markers never ship (PRV epic, Copy) | owner, 2026-11-26 | - |
 | D3 | home/work, work/list | default, default-rm, filter-live, filter-live-rm, filter-qa, filter-qa-rm, filter-dev, filter-dev-rm | 1440, 390 | light, dark | `copy` | `Sample` | `` | markers never ship (PRV epic, Copy) | owner, 2026-11-26 | - |
-| D4 | home/plate-dashboards, home/plate-testing-interior | default, default-rm, tab-testing, tab-testing-rm, plate-prev, plate-prev-rm | 1440, 390 | light, dark | `copy` | `Illustrative wording` | `` | markers never ship (PRV epic, Copy) | owner, 2026-11-26 | - |
+| D4 | home/plate-dashboards, home/plate-testing-interior | default, default-rm, tab-testing, tab-testing-rm, plate-prev, plate-prev-rm, chips-forward, chips-forward-rm, chips-back, chips-back-rm | 1440, 390 | light, dark | `copy` | `Illustrative wording` | `` | markers never ship (PRV epic, Copy) | owner, 2026-11-26 | - |
 | D5 | home/people, about/people, seth/title, christine/title | default, default-rm, theme-reveal, theme-reveal-rm | 1440, 390 | light, dark | `later` | `a[href^="/cv/"]` | `absent` | the CV links are hidden until PRV-19 builds the CV pages | owner, 2026-11-26 | PRV-19 |
-| D6 | home/plate-dashboards | default, default-rm | 1440, 390 | light, dark | `copy` | `Checked by Christine. The day feed stays in time order, and each entry keeps its source's colour.` | `` | Christine lines ship only when sourced (PRV epic, Christine lines) | owner, 2026-11-26 | - |
-| D7 | home/plate-finance-interior | tab-finance, tab-finance-rm, plate-next, plate-next-rm | 1440, 390 | light, dark | `copy` | `Checked by Christine. Amounts keep one right edge on desktop and phone.` | `` | Christine lines ship only when sourced (PRV epic, Christine lines) | owner, 2026-11-26 | - |
-| D8 | home/plate-testing-interior | tab-testing, tab-testing-rm, plate-prev, plate-prev-rm | 1440, 390 | light, dark | `copy` | `Checked by Christine. Every route renders without a console error at both widths it is tested at.` | `` | Christine lines ship only when sourced (PRV epic, Christine lines) | owner, 2026-11-26 | - |
+| D6 | home/plate-dashboards | default, default-rm, chips-forward, chips-forward-rm, chips-back, chips-back-rm | 1440, 390 | light, dark | `copy` | `Checked by Christine. The day feed stays in time order, and each entry keeps its source's colour.` | `` | Christine lines ship only when sourced (PRV epic, Christine lines) | owner, 2026-11-26 | - |
+| D7 | home/plate-finance-interior | tab-finance, tab-finance-rm, plate-next, plate-next-rm | 1440, 390 | light, dark | `copy` | `Checked by Christine. Amounts keep one right edge on desktop and phone.` | `` | Christine lines ship only when sourced (PRV epic, Christine lines) | owner, 2026-11-26 | PRV-6 |
+| D8 | home/plate-testing-interior | tab-testing, tab-testing-rm, plate-prev, plate-prev-rm | 1440, 390 | light, dark | `copy` | `Checked by Christine. Every route renders without a console error at both widths it is tested at.` | `` | Christine lines ship only when sourced (PRV epic, Christine lines) | owner, 2026-11-26 | PRV-6 |
 | D9 | chrome/header | default, default-rm, theme-reveal, theme-reveal-rm | 1440, 390 | light, dark | `later` | `li:has(> a[href="/seth"]), li:has(> a[href="/christine"])` | `absent` | the Seth and Christine header links are hidden until PRV-10 builds their pages (PRV-4 brief) | owner, 2026-11-26 | PRV-10 |
 | D10 | 404/main | default, default-rm | 1440, 390 | light, dark | `drawn` | `visible` | `missing` | PRV-4's interim themed 404 stands in for the board's 404 until PRV-9 builds it | owner, 2026-11-26 | PRV-9 |
 | D11 | home/plate-finance, home/plate-sites, home/plate-testing | tab-finance, tab-finance-rm, tab-sites, tab-sites-rm, tab-testing, tab-testing-rm, plate-next, plate-next-rm, plate-prev, plate-prev-rm | 1440, 390 | light, dark | `later` | `[aria-roledescription="slide"] > :not(h2):not(:has(h2)), [aria-roledescription="slide"] > div:has(> h2) > :not(h2)` | `absent` | PRV-5 draws each plate's frame and title; PRV-6 fills the Finance, Sites and Testing interiors | owner, 2026-11-26 | PRV-6 |
 | D12 | home/plate-mobile, home/plate-ai, home/plate-3d | tab-mobile, tab-mobile-rm, tab-ai, tab-ai-rm, tab-3d, tab-3d-rm | 1440, 390 | light, dark | `later` | `[aria-roledescription="slide"] > :not(h2):not(:has(h2)), [aria-roledescription="slide"] > div:has(> h2) > :not(h2)` | `absent` | PRV-5 draws each plate's frame and title; PRV-7 fills the lab plates' interiors | owner, 2026-11-26 | PRV-7 |
 | D13 | home/range | default, default-rm, tab-finance, tab-finance-rm, tab-mobile, tab-mobile-rm, tab-ai, tab-ai-rm, tab-3d, tab-3d-rm, tab-sites, tab-sites-rm, tab-testing, tab-testing-rm, plate-next, plate-next-rm, plate-prev, plate-prev-rm | 1440 | light, dark | `later` | `div[aria-hidden] div:has(> svg > rect[stroke="#DCE3DE"]), div[aria-hidden] p:has(+ div > svg > rect[stroke="#DCE3DE"]), div[aria-hidden] div:has(> svg > rect[stroke="#D0D3D8"]), div[aria-hidden] p:has(+ div > svg > rect[stroke="#D0D3D8"])` | `absent` | the Finance, Sites and Testing peek drawings and the status lines above them are plate interiors PRV-6 draws; PRV-5 keeps each peek's frame and title | owner, 2026-11-26 | PRV-6 |
 | D14 | home/range | default, default-rm, tab-finance, tab-finance-rm, tab-mobile, tab-mobile-rm, tab-ai, tab-ai-rm, tab-3d, tab-3d-rm, tab-sites, tab-sites-rm, tab-testing, tab-testing-rm, plate-next, plate-next-rm, plate-prev, plate-prev-rm | 1440 | light, dark | `later` | `div[aria-hidden] div:has(> svg > rect[stroke="#D5E2DD"]), div[aria-hidden] div:has(> svg > rect[stroke="#E2DFD8"]), div[aria-hidden] div:has(> svg > rect[fill="#0F1113"])` | `absent` | the lab plates' peek drawings are plate interiors PRV-7 draws (the lab peeks have no status line); PRV-5 keeps each peek's frame and title | owner, 2026-11-26 | PRV-7 |
+| D15 | home/plate-dashboards | default, default-rm | 1440, 390 | light, dark | `later` | `a[href="#seth"], a[href="#christine"]` | `text` | the credit line "Built by Seth · Tested by Christine" ships as plain text until PRV-8 links the names | owner, 2026-11-26 | PRV-8 |
+| D16 | home/plate-finance-interior, home/plate-ai-interior | tab-finance, tab-finance-rm, plate-next, plate-next-rm, tab-ai, tab-ai-rm | 1440, 390 | light, dark | `font` | `IBM Plex Sans` | `ibmPlexSans sha256:ac171bbd1451a7cdcbb5a2322bc2c3d27811b7e1d60a25c2970a7e72a3789dab` | the cut keeps the fragment font under the 40 KiB gate with the peso sign (owner ruling 2026-11-27) | owner, 2026-11-27 | - |
+| D17 | post-work/article | default, default-rm | 1440, 390 | light, dark | `frame` | `figure` | `figure:not([aria-busy])` | the post's diagram is Mermaid generated from its own MDX; the board draws a static flowchart (owner, 2026-12-01) (default-rm added by the owner, 2026-12-02) | owner, 2026-12-01 | - |
