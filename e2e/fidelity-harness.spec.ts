@@ -5746,7 +5746,7 @@ test.describe("fidelity harness", () => {
     // Planted: a change to any one cell is caught.
     for (const [field, value] of [
       ["section", ["post-work/toc"]],
-      ["state", ["default", "default-rm"]],
+      ["state", ["default"]],
       ["width", ["1440"]],
       ["theme", ["light"]],
       ["property", "copy"],
@@ -7411,22 +7411,22 @@ function prv34Problems(changed: string[], was: string, now: string): string[] {
 const tolerances = (source: string) =>
   /export const TOLERANCE = \{[^}]*\} as const;/.exec(source)?.[0] ?? "none";
 
-/** D17 as AC4 writes it. */
+/** D17 as AC4 writes it, with the owner's default-rm of 2026-12-02. */
 const D17: Deviation = {
   id: "D17",
   section: ["post-work/article"],
-  state: ["default"],
+  state: ["default", "default-rm"],
   width: ["1440", "390"],
   theme: ["light", "dark"],
   property: "frame",
   board: "figure",
   built: "figure:not([aria-busy])",
-  from: "the post's diagram is Mermaid generated from its own MDX; the board draws a static flowchart (owner, 2026-12-01)",
+  from: "the post's diagram is Mermaid generated from its own MDX; the board draws a static flowchart (owner, 2026-12-01) (default-rm added by the owner, 2026-12-02)",
   accepted: "owner, 2026-12-01",
   expires: null,
 };
 const D17_LINE =
-  "| D17 | post-work/article | default | 1440, 390 | light, dark | `frame` | `figure` | `figure:not([aria-busy])` | the post's diagram is Mermaid generated from its own MDX; the board draws a static flowchart (owner, 2026-12-01) | owner, 2026-12-01 | - |";
+  "| D17 | post-work/article | default, default-rm | 1440, 390 | light, dark | `frame` | `figure` | `figure:not([aria-busy])` | the post's diagram is Mermaid generated from its own MDX; the board draws a static flowchart (owner, 2026-12-01) (default-rm added by the owner, 2026-12-02) | owner, 2026-12-01 | - |";
 
 /** The fields in which a register row differs from D17 as AC4 writes it. */
 const d17Problems = (d: Deviation) =>
