@@ -87,9 +87,11 @@ PRV-36
 
      T: `fidelity-harness.spec.ts › D19 regenerates the range references exactly`.
   7. **PRV-6 passes once it merges this branch (scratch-merge proof).**
-     - In a scratch clone outside every worktree, merge this branch's head into PRV-6 at 989dae0.
-     - Resolve any conflict in generated files only by running `boards:regen` for the three range boards at the merged tree.
-     - At the merged tree, both of these report zero failures, at 1440 and 390, in light and dark, including the `-rm` states:
+     - _Orchestrator amendment, 2026-12-03: the text below replaces "merge this branch's head into PRV-6 at 989dae0" and "resolve any conflict in generated files only by regen". A literal merge conflicts in seven files that main changed after PRV-6 branched, none of them in PRV-36's diff, so it can't isolate D19's effect. Sol's diff audit accepted this substitution._
+     - In a scratch clone outside every worktree, check out PRV-6 at 989dae0 and log `git merge-tree --write-tree --name-only` of PRV-6 and this branch's head, which lists the merge's conflicts.
+     - Apply exactly PRV-36's additions to PRV-6's tree: the D19 row in `deviations.md` and the three `later` entries in `sections.json`.
+     - Run `boards:regen` for the three range boards there, with PRV-6's own scripts.
+     - At that tree, PRV-6's checks below report zero failures, at 1440 and 390, in light and dark, including the `-rm` states:
        - `real-plates.spec.ts › PRV-6 fidelity rows`;
        - `fidelity.spec.ts › built rows match the boards`, narrowed with `FIDELITY_ONLY` to the three interior rows.
      - The proof doesn't touch PRV-6: `/home/seth/work/prv-6` keeps HEAD 989dae0 and a clean `git status`, and the remote branch is unchanged.
