@@ -866,18 +866,13 @@
         } else if (rec.pseudo) {
           key = "page";
         }
-        // Inside a frame row's element (PRV-34): its descendants' motion is
-        // left out of the comparison, so the frame row is named on it.
-        let frame = null;
-        for (const f of (best && best.row.frames) || []) {
-          const found = frameMatches(best.els, best.excluded, f.selector);
-          if (
-            found.length === 1 &&
-            found[0] !== target &&
-            found[0].contains(target)
-          )
-            frame = f.id;
-        }
+        // In a row with frame rows (PRV-34), the ids of the element's
+        // ancestors: the check leaves its motion out only when the frame it
+        // finally measures is one of them.
+        const within =
+          best && best.row.frames && best.row.frames.length
+            ? pathOf(target)
+            : null;
         const now = asPlayed(rec);
         return {
           row: best ? best.row.id : spec.owner || null,
@@ -885,7 +880,7 @@
           name: rec.name,
           duration: now.duration,
           direction: now.direction,
-          ...(frame ? { frame } : {}),
+          ...(within ? { in: within } : {}),
         };
       });
       out.sort((a, b) =>

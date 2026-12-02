@@ -41,6 +41,7 @@ import {
   foldCapture,
   frameOverlap,
   frameOverlaps,
+  framedMotion,
   framedRows,
   resolveFrames,
   rowMotion,
@@ -1031,6 +1032,65 @@ test.describe("fidelity harness", () => {
         frames: [{ id: "A", selector: "#f" }],
       });
       expect(again.frames!.A.el).toBe(f.A.el);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("motion is left out only inside the frame finally measured", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    // PRV-34 fix #6: the selector matches one figure while the note in it
+    // plays, then another by the time the row is measured. The note's
+    // motion is outside the frame compared, so it stays in.
+    const page = await framePage(
+      browser,
+      '<section id="r"><figure id="a" class="on" style="height:80px"><p id="n">Note</p></figure><figure id="b" style="height:80px"><p id="m">Other</p></figure></section>'
+    );
+    try {
+      const row = {
+        id: "r",
+        selector: "#r",
+        exclude: [],
+        named: [],
+        frames: [{ id: "F", selector: "figure.on" }],
+      };
+      const motion = await page.evaluate(
+        async ({ row, keys }) => {
+          const f = (
+            window as unknown as {
+              __fidelity: {
+                motionStart(): void;
+                motionTake(s: unknown): Motion[];
+              };
+            }
+          ).__fidelity;
+          f.motionStart();
+          const fade = (id: string, name: string) =>
+            document
+              .getElementById(id)!
+              .animate([{ opacity: 0 }, { opacity: 1 }], {
+                duration: 1,
+                id: name,
+              });
+          fade("n", "early");
+          await new Promise((r) => setTimeout(r, 100));
+          const early = f.motionTake({ rows: [row], keys });
+          document.getElementById("a")!.classList.remove("on");
+          document.getElementById("b")!.classList.add("on");
+          fade("m", "late");
+          await new Promise((r) => setTimeout(r, 100));
+          return [...early, ...f.motionTake({ rows: [row], keys })];
+        },
+        { row, keys: FRAME_KEYS }
+      );
+      const m = await measureFrames(page, row);
+      const held = [m.frames!.F.el!];
+      const kept = framedMotion(motion, new Map(), held).map((x) => x.name);
+      expect(kept).toEqual(["animate:early"]);
+      // Neither record carries the page ids on once filtered.
+      expect(framedMotion(motion, new Map(), held)[0]).not.toHaveProperty("in");
     } finally {
       await page.close();
     }

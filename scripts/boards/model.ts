@@ -230,10 +230,11 @@ export interface Motion {
   duration: number;
   direction: string;
   /**
-   * Check only, never in spec.json: the frame row whose element holds the
-   * animated element (PRV-34), which leaves the motion out.
+   * Check only, never in spec.json: in a row with frame rows (PRV-34), the
+   * page ids of the animated element's ancestors, nearest first, so its
+   * motion is left out only inside the frame finally measured.
    */
-  frame?: string;
+  in?: number[];
 }
 
 /** Everything one state of one page measures. */

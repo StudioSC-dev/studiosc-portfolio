@@ -988,7 +988,15 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
                 row.id,
                 where,
                 f ? framedMotion(board, f.boardNames) : board,
-                f ? framedMotion(site, f.siteNames) : site
+                f
+                  ? framedMotion(
+                      site,
+                      f.siteNames,
+                      f.frames.flatMap((x) =>
+                        x.siteEl !== undefined ? [x.siteEl] : []
+                      )
+                    )
+                  : site
               )
             );
           }

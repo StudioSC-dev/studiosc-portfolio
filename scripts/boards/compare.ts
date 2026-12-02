@@ -455,6 +455,8 @@ export interface Frame {
   siteKey: string | null;
   site: Box;
   siteInner: string[];
+  /** The site element's page id, as finally measured. */
+  siteEl?: number;
 }
 
 /**
@@ -660,6 +662,7 @@ export function resolveFrames(
       board: boardKey.box,
       boardInner: b!.inner ?? [],
       siteKey: s!.key ?? null,
+      ...(s!.el !== undefined ? { siteEl: s!.el } : {}),
       site: s!.box!,
       siteInner: s!.inner ?? [],
     });
@@ -822,16 +825,26 @@ export function framedRows(
   };
 }
 
-/** A row's motion with its frames taken out: renamed, and nothing inside a frame. */
+/**
+ * A row's motion with its frames taken out. On the board (no `held`), each
+ * record is renamed and those on the keys inside a frame go. On the site
+ * (`held`, the page ids of the frames' elements as finally measured), only
+ * a record whose element is inside one of them goes (Motion.in); the rest
+ * are renamed, and one whose key is gone from the renamed keys keeps its
+ * own, so it is still compared.
+ */
 export const framedMotion = (
   motion: Motion[],
-  renames: Map<string, string | null>
+  renames: Map<string, string | null>,
+  held?: number[]
 ): Motion[] =>
   motion.flatMap((m) => {
-    if (m.frame) return [];
-    if (!renames.has(m.key)) return [m];
+    const { in: path, ...rest } = m;
+    if (held && path?.some((id) => held.includes(id))) return [];
+    if (!renames.has(m.key)) return [rest];
     const key = renames.get(m.key);
-    return key ? [{ ...m, key }] : [];
+    if (key) return [{ ...rest, key }];
+    return held ? [rest] : [];
   });
 
 /**
