@@ -443,6 +443,22 @@ export const frameRowsFor = (
     (d) => d.property === "frame" && matchesWhere(d, section, where)
   );
 
+/**
+ * The deviations here that name a key by its number (a key, a gap between
+ * keys, or a key's motion): frame rows renumber the keys, so a section and
+ * state that has any of them takes no frame row (PRV-34 fix #7).
+ */
+export const keyRowsFor = (
+  active: Deviation[],
+  section: string,
+  where: Where
+) =>
+  active.filter(
+    (d) =>
+      /^(key|motion) |^gap (?!after )/.test(d.property) &&
+      matchesWhere(d, section, where)
+  );
+
 /** A frame row resolved on both sides: one element each. */
 export interface Frame {
   id: string;
@@ -532,7 +548,8 @@ export function frameOverlaps(
  * reference, and the board's markup must be the one the reference measured
  * (`still`, the committed board measured without the runtime), in a state
  * that markup shows (`unproven` says why not), with every key inside the
- * frame in the markup inside it in the reference too. Every failure names
+ * frame in the markup inside it in the reference too, and no deviation here
+ * naming a key by its number (`keyed`, keyRowsFor). Every failure names
  * the frame row. A section any frame row of which fails is
  * compared as if no frame row applied.
  */
@@ -543,7 +560,8 @@ export function resolveFrames(
   ref: RowMeasure,
   still: RowMeasure | null,
   site: RowMeasure,
-  unproven: string | null = null
+  unproven: string | null = null,
+  keyed: Deviation[] = []
 ): { frames: Frame[]; failures: Failure[] } {
   const failures: Failure[] = [];
   const frames: Frame[] = [];
@@ -564,6 +582,17 @@ export function resolveFrames(
     const bCount = b?.count ?? 0;
     const sCount = s?.count ?? 0;
     let ok = true;
+    // A key deviation names a key by its number, which a frame changes.
+    for (const k of keyed) {
+      failures.push({
+        section,
+        ...where,
+        property: `frame ${d.id}`,
+        expected: "no deviation naming a key by its number here",
+        actual: `${k.id} (${k.property})`,
+      });
+      ok = false;
+    }
     // The static markup stands for the reference only where the board
     // draws the section as committed: no state step, nothing hidden.
     if (unproven) {

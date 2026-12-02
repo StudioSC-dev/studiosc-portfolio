@@ -43,6 +43,7 @@ import {
   frameOverlaps,
   framedMotion,
   framedRows,
+  keyRowsFor,
   resolveFrames,
   rowMotion,
   stillDiffers,
@@ -6150,6 +6151,91 @@ test.describe("fidelity harness", () => {
       ).failures.map(describeFailure)
     ).toEqual([
       's [open, 1440, light] frame F1 board: expected a state the committed markup shows, got the board runs "Open" for open',
+    ]);
+  });
+
+  test("a frame row is refused beside a key deviation", () => {
+    chromiumOnly();
+    // PRV-34 fix #7, Sol's probe: a signed row drops the board's text:1
+    // ("Same", y 300). The site keeps that one and loses the next "Same"
+    // (y 360), unsigned. Renumbered past the frame, the signed row would
+    // drop the wrong one and hide the loss; the frame row is refused, and
+    // the section is compared as signed.
+    const same = (key: string, y: number): KeyMeasure => ({
+      ...synthKey(key, [0, y, 100, 20]),
+      label: "Same",
+    });
+    const other = (key: string): KeyMeasure => ({
+      ...synthKey(key, [0, 420, 100, 20]),
+      label: "Other",
+    });
+    const inside = { ...synthKey("text:0", [0, 60, 100, 20]), label: "X" };
+    const frame = synthKey("frame:0", [0, 50, 100, 200], true);
+    const board = synthRow(
+      [0, 0, 100, 500],
+      [frame, inside, same("text:1", 300), same("text:2", 360), other("text:3")]
+    );
+    const at: Record<string, [string, Box4]> = {
+      F1: ["frame:0", [0, 50, 100, 200]],
+    };
+    const still = synthStill(board, at);
+    const site = synthStill(
+      synthRow(
+        [0, 0, 100, 500],
+        [frame, inside, same("text:1", 300), other("text:2")]
+      ),
+      at
+    );
+    const where = { state: "default", width: "1440", theme: "light" };
+    const row = { ...FRAME_ROW, section: ["s"] };
+    const signed: Deviation = {
+      ...FRAME_ROW,
+      id: "D9",
+      section: ["s"],
+      property: "key text:1",
+      board: "Same",
+      built: "absent",
+    };
+    const active = [row, signed];
+    expect(keyRowsFor(active, "s", where)).toEqual([signed]);
+    // A gap after a section names no key; a key row elsewhere is not here.
+    expect(
+      keyRowsFor(
+        [
+          { ...signed, property: "gap after s/top" },
+          { ...signed, section: ["t"] },
+          { ...signed, property: "gap text:0 to text:1" },
+          { ...signed, property: "motion text:0 fade-in" },
+        ],
+        "s",
+        where
+      ).map((d) => d.property)
+    ).toEqual(["gap text:0 to text:1", "motion text:0 fade-in"]);
+    const resolved = resolveFrames(
+      "s",
+      where,
+      [row],
+      board,
+      still,
+      site,
+      null,
+      keyRowsFor(active, "s", where)
+    );
+    expect(resolved.frames).toEqual([]);
+    const lines = [
+      ...resolved.failures,
+      ...compareRow(
+        "s",
+        where,
+        applyToReference(board, "s", where, active),
+        site
+      ),
+    ].map(describeFailure);
+    expect(lines).toEqual([
+      "s [default, 1440, light] frame F1: expected no deviation naming a key by its number here, got D9 (key text:1)",
+      "s [default, 1440, light] key text:1 y: expected 360, got 300",
+      "s [default, 1440, light] gap text:0 to text:1: expected 280, got 220",
+      "s [default, 1440, light] gap text:1 to text:2: expected 40, got 100",
     ]);
   });
 

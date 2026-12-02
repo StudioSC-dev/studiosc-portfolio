@@ -35,6 +35,7 @@ import {
   frameOverlaps,
   frameRowsFor,
   framedMotion,
+  keyRowsFor,
   framedRows,
   resolveFrames,
   rowMotion,
@@ -922,7 +923,8 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
             b,
             still,
             s,
-            unproven
+            unproven,
+            keyRowsFor(active, id, where)
           );
           failures.push(...resolved.failures);
           const { frames } = resolved;
