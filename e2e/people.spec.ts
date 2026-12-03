@@ -1322,7 +1322,7 @@ const MERGED = "docs/boards/merged.json";
 const TICKET = "docs/tickets/PRV-8.md";
 /** SHA-256 of the audited ticket as committed, without its id line. */
 const TICKET_SHA256 =
-  "0c823bdf2512137393b4c71c1ac2cb7559890296f486e3e8539cfc467ce32623";
+  "3c42149a9d1d6d889b29b8e5a263f786cc78e312ac691a4d6e6161bb894abc51";
 const PRV8_ROWS = [
   "home/people",
   "about/title",
@@ -1475,8 +1475,9 @@ const SCOPE = [
   MERGED,
   SPEC_FILE,
   "e2e/navigation.spec.ts",
-  // Amendment (orchestrator, 2026-12-03): the expiry-stage scenario's key.
+  // Amendment (orchestrator, 2026-12-03): one assertion in each.
   "e2e/fidelity-harness.spec.ts",
+  "e2e/real-plates.spec.ts",
   // The ticket itself, without its id line (orchestrator), pinned below.
   TICKET,
 ];
@@ -1705,20 +1706,25 @@ test("changes stay within scope", async ({ browser }, testInfo) => {
   );
   const ticketSha = createHash("sha256").update(ticketAfter).digest("hex");
   expect(ticketSha).toBe(TICKET_SHA256);
-  // The amendment changes one assertion in fidelity-harness.spec.ts: one
-  // hunk, removing only the literal key of Sol's case.
-  const harness = git([
-    "diff",
-    "-U0",
-    base,
-    head,
-    "--",
-    "e2e/fidelity-harness.spec.ts",
-  ]);
-  expect(harness.match(/^@@ /gm) ?? []).toHaveLength(1);
-  expect(
-    harness.split("\n").filter((l) => l.startsWith("-") && !l.startsWith("---"))
-  ).toEqual(['-      expect(dropped).toContain("light/default+pre-D15");']);
+  // The amendment changes one assertion in each of two specs: one hunk,
+  // removing only the line that assumed a plain-text credit.
+  for (const [file, removed] of [
+    [
+      "e2e/fidelity-harness.spec.ts",
+      '-      expect(dropped).toContain("light/default+pre-D15");',
+    ],
+    [
+      "e2e/real-plates.spec.ts",
+      '-      expect(html).toContain("Built by Seth");',
+    ],
+  ]) {
+    const diff = git(["diff", "-U0", base, head, "--", file]);
+    expect(diff.match(/^@@ /gm) ?? [], file).toHaveLength(1);
+    expect(
+      diff.split("\n").filter((l) => l.startsWith("-") && !l.startsWith("---")),
+      file
+    ).toEqual([removed]);
+  }
 
   // sections.json changes only the PRV-8 rows' built flags, and merged.json
   // gains only PRV-8.
