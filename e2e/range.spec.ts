@@ -1204,6 +1204,7 @@ test("changes stay within scope", async ({}, testInfo) => {
   // a shot the chip captures now share may only move its file path.
   const specBefore = unpackSpec(showText(base, SPEC));
   const specAfter = unpackSpec(showText(head, SPEC));
+  expect(specAfter.version).toBe(specBefore.version);
   const chipKeys = ["light", "dark"].flatMap((theme) =>
     CHIP_STATES.map((state) => `${theme}/${state}`)
   );
@@ -1245,16 +1246,41 @@ test("changes stay within scope", async ({}, testInfo) => {
     .map((r) => r.shotSha)
     .filter((sha) => !baseShas.has(sha));
   expect(newShas).toEqual([]);
-  const shotFiles = new Map(
-    shotsOf(phoneAfter, () => true).map((r) => [r.shot, r.shotSha])
-  );
-  for (const [shot, sha] of shotFiles)
-    expect(
-      createHash("sha256")
+  // range-phone/ holds exactly the images its captures reference.
+  const tracked = git([
+    "ls-tree",
+    "-r",
+    "--name-only",
+    head,
+    "docs/boards/ref/range-phone/",
+  ])
+    .split("\n")
+    .filter(Boolean)
+    .sort();
+  const referenced = [
+    ...new Set(
+      shotsOf(phoneAfter, () => true).map((r) => `docs/boards/${r.shot}`)
+    ),
+  ].sort();
+  expect(tracked).toEqual(referenced);
+  // Each file is hashed once, and every row's recorded digest is checked
+  // against it, so a row sharing a path cannot vouch for another.
+  const digests = new Map<string, string>();
+  const digestOf = (shot: string | undefined) => {
+    // A row without a shot has no file to vouch for it.
+    if (!shot) return "no shot";
+    let digest = digests.get(shot);
+    if (!digest) {
+      digest = createHash("sha256")
         .update(gitBuffer(["show", `${head}:docs/boards/${shot}`]))
-        .digest("hex"),
-      shot
-    ).toBe(sha);
+        .digest("hex");
+      digests.set(shot, digest);
+    }
+    return digest;
+  };
+  for (const [key, c] of Object.entries(phoneAfter.captures))
+    for (const [id, r] of Object.entries(c.rows))
+      if (r) expect(digestOf(r.shot), `${key} ${id}`).toBe(r.shotSha);
 
   // urls.json gains only /preview/home.
   const urlsBefore = showJson<{ sha: string; note: string; urls: string[] }>(

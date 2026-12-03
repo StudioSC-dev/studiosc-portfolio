@@ -24,15 +24,32 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
-import { checkSite, pairName, type Only } from "../scripts/boards/check";
+import {
+  checkSite,
+  pairName,
+  stillRow,
+  type Only,
+} from "../scripts/boards/check";
 import {
   TOLERANCE,
   applyToReference,
+  compareFrames,
+  compareLayout,
   compareMotion,
   compareRow,
   describe as describeFailure,
+  foldCapture,
+  frameOverlap,
+  frameOverlaps,
+  themeDiffers,
+  boundMotion,
+  framedRows,
+  keyRowsFor,
+  resolveFrames,
   rowMotion,
+  stillDiffers,
   type Failure,
+  type Where,
 } from "../scripts/boards/compare";
 import {
   THEMES,
@@ -45,6 +62,7 @@ import {
   pinProblems,
   readJson,
   readSpec,
+  refPath,
   runtimeCopies,
   sha256,
   stableJson,
@@ -56,6 +74,7 @@ import {
   type Capture,
   type Deviation,
   type KeyMeasure,
+  type Later,
   type Manifest,
   type Motion,
   type Row,
@@ -91,7 +110,10 @@ import {
 import { DRIFTS, type Drift } from "./fixtures/fidelity/drifts";
 import {
   boardThemes,
+  expiringTickets,
+  expiryStages,
   hiddenFor,
+  laterBuilt,
   laterFor,
   laterSelector,
   omittedFor,
@@ -902,6 +924,217 @@ test.describe("fidelity harness", () => {
     }
   });
 
+  /** A page of the given body with the measurement script (PRV-34). */
+  async function framePage(browser: Browser, body: string) {
+    const page = await browser.newPage();
+    await page.addInitScript({ path: INPAGE });
+    await page.goto(
+      `data:text/html,${encodeURIComponent(
+        `<style>body{margin:0;font:16px/24px sans-serif}</style>${body}`
+      )}`
+    );
+    return page;
+  }
+  const FRAME_KEYS = {
+    heading: "h1, h2",
+    control: "a[href], button",
+    frame: "article, figure",
+    image: "img",
+    text: "p, figcaption",
+  };
+  type FrameQueryRow = {
+    id: string;
+    selector: string;
+    exclude?: string[];
+    named?: [string, string][];
+    frames: { id: string; selector: string }[];
+  };
+  /** The page's measure of one row with its frame rows. */
+  const measureFrames = (page: Page, row: FrameQueryRow) =>
+    page.evaluate(
+      ({ row, keys }) =>
+        (
+          window as unknown as {
+            __fidelity: { measure(s: unknown): Capture };
+          }
+        ).__fidelity.measure({
+          rows: [{ exclude: [], named: [], ...row }],
+          keys,
+        }).rows[row.id]!,
+      { row, keys: FRAME_KEYS }
+    );
+
+  test("a frame row's one match must be shown", async ({ browser }) => {
+    chromiumOnly();
+    // PRV-34 fix #1: a hidden element keeps its box, but is no frame.
+    const page = await framePage(
+      browser,
+      '<section id="r"><h2>Title</h2><figure id="f" style="height:200px"><p>Inside</p></figure><p>After</p></section>'
+    );
+    try {
+      const row = {
+        id: "r",
+        selector: "#r",
+        frames: [{ id: "F", selector: "figure" }],
+      };
+      const shown = await measureFrames(page, row);
+      expect(shown.frames!.F).toMatchObject({ count: 1, key: "frame:0" });
+      expect(shown.frames!.F.hidden).toBeUndefined();
+      // Planted: the same figure, hidden.
+      await page.evaluate(() => {
+        document.getElementById("f")!.style.visibility = "hidden";
+      });
+      const hidden = await measureFrames(page, row);
+      expect(hidden.frames!.F).toEqual({ count: 1, hidden: true });
+      // The check names the row, on the side the hidden one is on.
+      const where = { state: "default", width: "1440", theme: "light" };
+      const d = { ...FRAME_ROW, id: "F", section: ["r"] };
+      const ok = resolveFrames("r", where, [d], shown, shown, shown);
+      expect(ok.failures).toEqual([]);
+      expect(ok.frames.map((f) => f.id)).toEqual(["F"]);
+      const bad = resolveFrames("r", where, [d], shown, shown, hidden);
+      expect(bad.frames).toEqual([]);
+      expect(bad.failures.map(describeFailure)).toEqual([
+        "r [default, 1440, light] frame F built: expected one shown element matching figure, got a hidden element",
+      ]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("frame rows on one element, or one inside another, are named", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    // PRV-34 fix #4: each element is one frame row's, so its height
+    // difference is folded once.
+    const page = await framePage(
+      browser,
+      '<section id="r"><article id="a"><figure id="f" style="height:200px"><p>Inside</p></figure></article><figure id="g" style="height:50px"></figure></section>'
+    );
+    try {
+      const m = await measureFrames(page, {
+        id: "r",
+        selector: "#r",
+        frames: [
+          { id: "A", selector: "#f" },
+          { id: "B", selector: "#r > article > figure" },
+          { id: "C", selector: "article" },
+          { id: "D", selector: "#g" },
+        ],
+      });
+      const f = m.frames!;
+      expect(f.A.el).toBe(f.B.el);
+      expect(f.A.path).toContain(f.C.el);
+      expect(f.D.el).not.toBe(f.A.el);
+      expect(frameOverlap(f.B, f.A)).toBe("the same element as");
+      expect(frameOverlap(f.A, f.C)).toBe("inside the element of");
+      expect(frameOverlap(f.C, f.A)).toBe("holding the element of");
+      expect(frameOverlap(f.D, f.A)).toBeNull();
+      expect(frameOverlap(f.D, f.C)).toBeNull();
+      // The same ids on a second measure of the page.
+      const again = await measureFrames(page, {
+        id: "r",
+        selector: "#r",
+        frames: [{ id: "A", selector: "#f" }],
+      });
+      expect(again.frames!.A.el).toBe(f.A.el);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("motion is left out only inside the frame finally measured", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    // PRV-34 fix #6: the selector matches one figure while the note in it
+    // plays, then another by the time the row is measured. The note's
+    // motion is outside the frame compared, so it stays in.
+    const page = await framePage(
+      browser,
+      '<section id="r"><figure id="a" class="on" style="height:80px"><p id="n">Note</p></figure><figure id="b" style="height:80px"><p id="m">Other</p></figure></section>'
+    );
+    try {
+      const row = {
+        id: "r",
+        selector: "#r",
+        exclude: [],
+        named: [],
+        frames: [{ id: "F", selector: "figure.on" }],
+      };
+      const motion = await page.evaluate(
+        async ({ row, keys }) => {
+          const f = (
+            window as unknown as {
+              __fidelity: {
+                motionStart(): void;
+                motionTake(s: unknown): Motion[];
+              };
+            }
+          ).__fidelity;
+          f.motionStart();
+          const fade = (id: string, name: string) =>
+            document
+              .getElementById(id)!
+              .animate([{ opacity: 0 }, { opacity: 1 }], {
+                duration: 1,
+                id: name,
+              });
+          fade("n", "early");
+          await new Promise((r) => setTimeout(r, 100));
+          const early = f.motionTake({ rows: [row], keys });
+          document.getElementById("a")!.classList.remove("on");
+          document.getElementById("b")!.classList.add("on");
+          fade("m", "late");
+          await new Promise((r) => setTimeout(r, 100));
+          return [...early, ...f.motionTake({ rows: [row], keys })];
+        },
+        { row, keys: FRAME_KEYS }
+      );
+      const m = await measureFrames(page, row);
+      const held = [m.frames!.F.el!];
+      const where = { state: "default", width: "1440", theme: "light" };
+      const bound = boundMotion("r", where, motion, new Map(), held, m.keyEls!);
+      expect(bound.failures).toEqual([]);
+      expect(bound.motion.map((x) => x.name)).toEqual(["animate:early"]);
+      // The record kept carries no page ids once bound.
+      expect(bound.motion[0]).not.toHaveProperty("in");
+      expect(bound.motion[0]).not.toHaveProperty("at");
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("a frame's copy is left out, root or not", async ({ browser }) => {
+    chromiumOnly();
+    // PRV-34 fix #10: a row whose own element is the frame reads no copy
+    // without it.
+    const page = await framePage(
+      browser,
+      '<figure id="r" style="height:120px"><p>Inside the root</p></figure>' +
+        '<section id="s"><h2>Title</h2><figure style="height:120px"><img alt="one" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40"><button aria-pressed="true">Zoom</button></figure><p>After</p></section>'
+    );
+    try {
+      const root = await measureFrames(page, {
+        id: "r",
+        selector: "#r",
+        frames: [{ id: "F", selector: "figure" }],
+      });
+      expect(root.copy).toBe("Inside the root");
+      expect(root.frames!.F.count).toBe(1);
+      expect(root.frameCopy).toBe("");
+      const inner = await measureFrames(page, {
+        id: "s",
+        selector: "#s",
+        frames: [{ id: "F", selector: "figure" }],
+      });
+      expect(inner.frameCopy).toBe("Title After");
+    } finally {
+      await page.close();
+    }
+  });
+
   test("hides what a later ticket adds, mounted before or after", async ({
     browser,
   }) => {
@@ -1178,11 +1411,11 @@ test.describe("fidelity harness", () => {
 
     async function check(
       browser: Browser,
-      drift: string | null,
+      drift: string | Drift | null,
       only: Only,
       boards?: CheckOptionsBoards
     ) {
-      server.setDrift(drift ? DRIFTS[drift] : null);
+      server.setDrift(typeof drift === "string" ? DRIFTS[drift] : drift);
       try {
         return await checkSite({
           dir: CANVAS,
@@ -1900,6 +2133,257 @@ test.describe("fidelity harness", () => {
         }
       }
 
+      // PRV-34: with a signed frame row on the gallery's figure, the row
+      // still reports each selector that picks no element or two, on each
+      // side on its own (the other side and the site unchanged), and each
+      // change to the frame's left edge, top edge or width beyond a key's
+      // tolerance, and a copy or box change outside the frame.
+      const frameRow: Deviation = {
+        id: "F1",
+        section: ["fx/gallery"],
+        state: ["default"],
+        width: ["1440", "390"],
+        theme: ["light", "dark"],
+        property: "frame",
+        board: "figure",
+        built: "figure",
+        from: "harness",
+        accepted: "owner, 2026-12-01",
+        expires: null,
+      };
+      const framed = (d: Deviation) => ({ deviations: [d], merged: [] });
+      const figure = (c: Combo) => key(c, "fx/gallery", "frame:0").box;
+      const counted = (
+        side: "board" | "built",
+        selector: string,
+        actual: string
+      ): [string, Drift | null, Deviation, Expect] => [
+        `${side} selector ${selector}`,
+        null,
+        { ...frameRow, [side]: selector },
+        () => ({
+          section: "fx/gallery",
+          state: "default",
+          property: `frame F1 ${side}`,
+          expected: `one element matching ${selector}`,
+          actual,
+        }),
+      ];
+      const frameCases: [string, Drift | null, Deviation, Expect][] = [
+        counted("board", "figure.none", "no element"),
+        counted("board", "figure, h2", "2 elements"),
+        counted("built", "figure.none", "no element"),
+        counted("built", "figure, h2", "2 elements"),
+        [
+          "frame hidden on the site",
+          { css: "#gallery figure { visibility: hidden; }" },
+          frameRow,
+          () => ({
+            property: "frame F1 built",
+            expected: "one shown element matching figure",
+            actual: "a hidden element",
+          }),
+        ],
+        [
+          "frame left edge",
+          { css: "#gallery figure { position: relative; left: 3px; }" },
+          frameRow,
+          (c) => ({
+            property: "frame F1 x",
+            expected: figure(c)[0],
+            actual: figure(c)[0] + 3,
+          }),
+        ],
+        [
+          "frame top edge",
+          { css: "#gallery figure { position: relative; top: 3px; }" },
+          frameRow,
+          (c) => ({
+            property: "frame F1 y",
+            expected: figure(c)[1],
+            actual: figure(c)[1] + 3,
+          }),
+        ],
+        [
+          "frame width",
+          {
+            css: "#gallery figure { width: 477px; max-width: calc(100% - 3px); }",
+          },
+          frameRow,
+          (c) => ({
+            property: "frame F1 width",
+            expected: figure(c)[2],
+            actual: figure(c)[2] - 3,
+          }),
+        ],
+        [
+          "copy outside the frame",
+          {
+            js: 'document.getElementById("gallery-title")?.replaceChildren("Pictures");',
+          },
+          frameRow,
+          () => ({
+            property: "copy",
+            expected: JSON.stringify("Photos 1 of 3"),
+            actual: JSON.stringify("Pictures 1 of 3"),
+          }),
+        ],
+        [
+          "box outside the frame",
+          { css: "#gallery h2 { position: relative; left: 3px; }" },
+          frameRow,
+          (c) => ({
+            property: "key heading:0 x",
+            expected: key(c, "fx/gallery", "heading:0").box[0],
+            actual: key(c, "fx/gallery", "heading:0").box[0] + 3,
+          }),
+        ],
+      ];
+      for (const [label, drift, row, want] of frameCases) {
+        const result = await check(
+          browser,
+          drift,
+          rowsIn(["fx/gallery"], ["default"]),
+          framed(row)
+        );
+        for (const c of COMBOS) {
+          const here = result.failures.filter(
+            (f) => f.width === c.width && f.theme === c.theme
+          );
+          const w = { ...(want(c) as Want), ...c };
+          expectFailure(here, w, `${label} at ${c.width} ${c.theme}`);
+          // A selector case changes nothing else: its failure is the only one.
+          if (/selector/.test(label))
+            expect(here.map(describeFailure), label).toEqual([
+              describeFailure(w as Failure),
+            ]);
+        }
+      }
+      // PRV-34 fix #5: the committed markup stands for the board only in a
+      // state that runs no step on it; a frame row in another is refused.
+      const stepped = await check(
+        browser,
+        null,
+        rowsIn(["fx/gallery"], ["gallery-2"]),
+        framed({ ...frameRow, state: ["gallery-2"] })
+      );
+      for (const c of COMBOS)
+        expect(
+          stepped.failures
+            .filter(
+              (f) =>
+                f.width === c.width &&
+                f.theme === c.theme &&
+                f.property.startsWith("frame ")
+            )
+            .map(describeFailure),
+          `stepped state at ${c.width} ${c.theme}`
+        ).toEqual(
+          // The markup also differs from gallery-2's reference (its photo),
+          // which the static guard names too.
+          expect.arrayContaining([
+            `fx/gallery [gallery-2, ${c.width}, ${c.theme}] frame F1 board: expected a state the committed markup shows, got the board runs "Next photo" for gallery-2`,
+          ])
+        );
+      // PRV-34 final round, rule 1: a state a control is checked from or
+      // into takes no frame row, so nothing a frame leaves out feeds a
+      // control. Signed for default, the row is refused once gallery-2's
+      // control is checked from it.
+      const controlled = await check(
+        browser,
+        null,
+        rowsIn(["fx/gallery"], ["default", "gallery-2"]),
+        framed(frameRow)
+      );
+      for (const c of COMBOS)
+        expect(
+          controlled.failures
+            .filter(
+              (f) =>
+                f.width === c.width &&
+                f.theme === c.theme &&
+                f.property.startsWith("frame ")
+            )
+            .map(describeFailure),
+          `control states at ${c.width} ${c.theme}`
+        ).toEqual([
+          `fx/gallery [default, ${c.width}, ${c.theme}] frame F1: expected a section and state no control is checked in, got the control check into gallery-2 starts here`,
+        ]);
+      // PRV-34 fix #8: a row signed for a state held in flight is checked
+      // there too.
+      const inFlight = await check(
+        browser,
+        null,
+        rowsIn(["fx/header"], ["theme-reveal"]),
+        framed({
+          ...frameRow,
+          section: ["fx/header"],
+          state: ["theme-reveal"],
+          board: "figure.none",
+          built: "figure.none",
+        })
+      );
+      for (const c of COMBOS) {
+        const lines = inFlight.failures
+          .filter(
+            (f) =>
+              f.width === c.width &&
+              f.theme === c.theme &&
+              f.property.startsWith("frame ")
+          )
+          .map(describeFailure);
+        const at = `fx/header [theme-reveal, ${c.width}, ${c.theme}]`;
+        const toggle =
+          c.theme === "light"
+            ? "Switch to the dark theme"
+            : "Switch to the light theme";
+        expect(lines, `in flight at ${c.width} ${c.theme}`).toEqual(
+          expect.arrayContaining([
+            `${at} frame F1 board: expected a state the committed markup shows, got the board runs "${toggle}" for theme-reveal`,
+            `${at} frame F1 built: expected one element matching figure.none, got no element`,
+          ])
+        );
+      }
+      // PRV-34 fix #9: with reduced motion, an animation inside the frame
+      // (a non-key element in the figure) is left out where a frame row is
+      // signed for the state, and reported where none is.
+      const rmFrame: Drift = {
+        css: "@media (prefers-reduced-motion: reduce) { #gallery .frame { animation: rise 560ms ease-out both !important; } }",
+      };
+      const reduced = (r: { failures: Failure[] }, c: Combo) =>
+        r.failures
+          .filter(
+            (f) =>
+              f.width === c.width &&
+              f.theme === c.theme &&
+              (f.property === "reduced motion" ||
+                f.property.startsWith("frame "))
+          )
+          .map(describeFailure);
+      const rmUnsigned = await check(
+        browser,
+        rmFrame,
+        rowsIn(["fx/gallery"], ["default"], true),
+        { deviations: [], merged: [] }
+      );
+      const rmSigned = await check(
+        browser,
+        rmFrame,
+        rowsIn(["fx/gallery"], ["default"], true),
+        framed({ ...frameRow, state: ["default-rm"] })
+      );
+      for (const c of COMBOS) {
+        expect(
+          reduced(rmUnsigned, c),
+          `rm unsigned ${c.width} ${c.theme}`
+        ).toEqual([
+          `fx/gallery [default-rm, ${c.width}, ${c.theme}] reduced motion: expected no animation, got rise on frame:0`,
+        ]);
+        expect(reduced(rmSigned, c), `rm signed ${c.width} ${c.theme}`).toEqual(
+          []
+        );
+      }
+
       // PRV-29: a holly-style deck whose transition really changes direction
       // still regenerates to a different spec.json. Each photo slides in on
       // a CSS transition from its resting offset; the second click of the
@@ -2145,6 +2629,391 @@ test.describe("fidelity harness", () => {
         { selector: ':is(header) :is(a[href^="/cv/"])', mode: "remove" },
       ]);
       expect(fx.merged).toEqual([]);
+    });
+
+    test("a frame row compares a differing element as one frame", async ({
+      browser,
+    }) => {
+      chromiumOnly();
+      test.setTimeout(30 * 60_000);
+      const head =
+        "| id | section | state | width | theme | property | board | built | from | accepted | expires |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
+      const register = (rows: Deviation[]) =>
+        parseDeviations(
+          head +
+            rows
+              .map(
+                (d) =>
+                  `| ${d.id} | ${d.section.join(", ")} | ${d.state.join(", ")} | ${d.width.join(", ")} | ${d.theme.join(", ")} | \`${d.property}\` | \`${d.board}\` | \`${d.built}\` | ${d.from} | ${d.accepted} | ${d.expires ?? "-"} |`
+              )
+              .join("\n")
+        );
+      // The gallery's figure as a frame row, at both widths and themes.
+      const F1: Deviation = {
+        id: "F1",
+        section: ["fx/gallery"],
+        state: ["default"],
+        width: ["1440", "390"],
+        theme: ["light", "dark"],
+        property: "frame",
+        board: "figure",
+        built: "figure",
+        from: "harness",
+        accepted: "owner, 2026-12-01",
+        expires: null,
+      };
+      expect(register([F1])).toEqual([F1]);
+      const COMBOS = (["1440", "390"] as const).flatMap((width) =>
+        (["light", "dark"] as const).map((theme) => ({ width, theme }))
+      );
+      const only: Only = {
+        rows: ["fx/gallery", "fx/list", "fx/holly"],
+        states: ["default"],
+        rm: false,
+      };
+      const run = (
+        drift: Drift | null,
+        deviations: Deviation[],
+        merged: string[] = [],
+        o: Only = only
+      ) => check(browser, drift, o, { deviations, merged });
+      const lines = (failures: Failure[]) => failures.map(describeFailure);
+
+      // The site's frame grows by exactly GROW px, and everything inside it
+      // differs: the picture's place, the caption's words, colour and
+      // motion, and the picture's fade, which the board plays.
+      const GROW = 40;
+      const grown: Drift = {
+        css: [
+          `#gallery figure { padding-bottom: ${GROW}px; }`,
+          "#gallery figure .frame { position: relative; left: 12px; }",
+          "#gallery figcaption { color: #123456; animation: fade-in 420ms ease-out both; }",
+          "#gallery .frame img.on { animation: none; }",
+        ].join("\n"),
+        js: 'document.querySelector("#gallery figcaption")?.replaceChildren("Three pictures, drawn otherwise.");',
+      };
+      const gallery = (c: (typeof COMBOS)[number]) =>
+        refRow(c.width, c.theme, "default", "fx/gallery");
+      const baseline = await run(grown, []);
+      for (const c of COMBOS) {
+        const here = baseline.failures.filter(
+          (f) => f.width === c.width && f.theme === c.theme
+        );
+        const label = `no frame row at ${c.width} ${c.theme}`;
+        for (const want of [
+          {
+            property: "box height",
+            expected: gallery(c).box[3],
+            actual: gallery(c).box[3] + GROW,
+          },
+          { property: "copy" },
+          { property: /^key image:0 x$/ },
+          { property: /^key text:0 color$/ },
+          { property: /^key control:0 y$/ },
+          { property: "motion image:0 photo-fade" },
+          { property: /^motion text:0 / },
+        ] as Want[])
+          expectFailure(here, { section: "fx/gallery", ...want, ...c }, label);
+      }
+      // With the frame row, the figure is compared as one frame: nothing
+      // inside it, the keys after it, the section's height and the gap after
+      // the next section all pass once the 40px is removed.
+      const signed = await run(grown, register([F1]));
+      expect(lines(signed.failures)).toEqual([]);
+      for (const c of COMBOS)
+        for (const row of only.rows!)
+          expect(signed.checked).toContain(
+            `${row} default ${c.width} ${c.theme}`
+          );
+      // Planted: an independent extra 8px after the frame is still reported,
+      // in the section's height and on each key after the frame.
+      const planted = await run(
+        {
+          ...grown,
+          css: `${grown.css}\n#gallery .pager { margin-top: 24px; }`,
+        },
+        register([F1])
+      );
+      for (const c of COMBOS) {
+        const here = planted.failures.filter(
+          (f) => f.width === c.width && f.theme === c.theme
+        );
+        const label = `8px beyond the frame at ${c.width} ${c.theme}`;
+        expectFailure(
+          here,
+          {
+            section: "fx/gallery",
+            property: "box height",
+            expected: gallery(c).box[3],
+            actual: gallery(c).box[3] + 8,
+            ...c,
+          },
+          label
+        );
+        const pager = gallery(c).keys.find((k) => k.key === "control:0")!;
+        expectFailure(
+          here,
+          {
+            section: "fx/gallery",
+            property: "key control:0 y",
+            expected: pager.box[1],
+            actual: pager.box[1] + 8,
+            ...c,
+          },
+          label
+        );
+      }
+
+      // Two downstream gaps on a page laid out like the work post at 1440:
+      // the article holds the frame, the rail beside it starts above the
+      // frame's end, and two sections follow. The rail's gap after the
+      // article has one endpoint after the frame (the article's end), and so
+      // has the next section's gap after the rail (its start); the last gap
+      // has both. Δ = 451 (464px on the board, 915px built).
+      const where = { state: "default", width: "1440", theme: "light" };
+      const shows = { photos: [], slides: [], scroll: [], pressed: [] };
+      const k = (key: string, box: Box4, ratio?: boolean): KeyMeasure => ({
+        key,
+        label: key,
+        box,
+        color: "rgba(0, 0, 0, 1)",
+        background: "rgba(0, 0, 0, 0)",
+        border: "none",
+        radius: "0px",
+        ...(ratio
+          ? { ratio: Math.round((box[2] / box[3]) * 10000) / 10000 }
+          : {}),
+      });
+      const m = (
+        box: Box4,
+        keys: KeyMeasure[],
+        copy: string,
+        order: number
+      ): RowMeasure => ({ box, copy, keys, order, shows });
+      const D: Deviation = {
+        ...F1,
+        id: "D",
+        section: ["article"],
+        width: ["1440"],
+        theme: ["light"],
+      };
+      const boardArticle = m(
+        [120, 478, 736, 2514],
+        [
+          k("frame:0", [0, 0, 736, 2514], true),
+          k("frame:1", [0, 628, 736, 464], true),
+          k("text:0", [0, 20, 736, 150]),
+          k("text:1", [25, 701, 640, 26]),
+          k("text:2", [0, 1172, 736, 180]),
+        ],
+        "Before. A static flowchart. After.",
+        1
+      );
+      const still: RowMeasure = {
+        ...boardArticle,
+        frames: {
+          D: {
+            count: 1,
+            box: [0, 628, 736, 464],
+            key: "frame:1",
+            inner: ["text:1"],
+            outer: ["frame:0"],
+          },
+        },
+        frameCopy: "Before. After.",
+      };
+      // The site's article: the frame is 915px tall, two keys inside it
+      // differ from the board's one, and the key after it is 451px lower.
+      const site = (extra = 0): Capture => ({
+        tokens: {},
+        motion: [],
+        rows: {
+          article: {
+            ...m(
+              [120, 478, 736, 2965],
+              [
+                k("frame:0", [0, 0, 736, 2965], true),
+                k("frame:1", [0, 628, 736, 915], true),
+                k("text:0", [0, 20, 736, 150]),
+                k("text:1", [139, 981, 28, 30]),
+                k("text:2", [300, 1300, 40, 30]),
+                k("text:3", [0, 1623 + extra, 736, 180]),
+              ],
+              "Before. Yes No A generated diagram. After.",
+              1
+            ),
+            frames: {
+              D: {
+                count: 1,
+                box: [0, 628, 736, 915],
+                key: "frame:1",
+                inner: ["text:1", "text:2"],
+                outer: ["frame:0"],
+              },
+            },
+            frameCopy: "Before. After.",
+          },
+          rail: m([936, 502, 384, 252], [], "Rail", 2),
+          more: m([80, 3443 + extra, 1280, 266], [], "More", 3),
+          foot: m([0, 3749 + extra, 1440, 80], [], "Foot", 4),
+        },
+      });
+      const board: Capture = {
+        tokens: {},
+        motion: [],
+        rows: {
+          article: boardArticle,
+          rail: m([936, 502, 384, 252], [], "Rail", 2),
+          more: m([80, 2992, 1280, 266], [], "More", 3),
+          foot: m([0, 3298, 1440, 80], [], "Foot", 4),
+        },
+      };
+      const order = ["article", "rail", "more", "foot"];
+      const built = new Set(order);
+      const compared = (capture: Capture) => {
+        const s = capture.rows.article!;
+        const { frames, failures } = resolveFrames(
+          "article",
+          where,
+          [D],
+          boardArticle,
+          still,
+          s
+        );
+        expect(failures).toEqual([]);
+        const rows = framedRows(frames, boardArticle, still, s);
+        return {
+          frames,
+          row: compareRow("article", where, rows.board, rows.site),
+          frame: compareFrames("article", where, frames),
+          layout: compareLayout(
+            where,
+            order,
+            built,
+            board,
+            foldCapture(capture, [{ row: "article", frames }])
+          ),
+        };
+      };
+      const exact = compared(site());
+      expect(exact.frames.map((f) => f.site[3] - f.board[3])).toEqual([451]);
+      expect(lines([...exact.row, ...exact.frame, ...exact.layout])).toEqual(
+        []
+      );
+      // Without the fold, the two single-endpoint gaps are off by Δ and the
+      // gap with both endpoints after the frame is not.
+      expect(lines(compareLayout(where, order, built, board, site()))).toEqual(
+        lines([
+          {
+            section: "rail",
+            ...where,
+            property: "gap after article",
+            expected: -2490,
+            actual: -2941,
+          },
+          {
+            section: "more",
+            ...where,
+            property: "gap after rail",
+            expected: 2238,
+            actual: 2689,
+          },
+        ])
+      );
+      // Planted: 8px more after the frame, beyond Δ, is reported on the key
+      // that follows the frame and in the gap that has one endpoint moved.
+      const shifted = compared(site(8));
+      expect(
+        lines([...shifted.row, ...shifted.frame, ...shifted.layout])
+      ).toEqual(
+        lines([
+          {
+            section: "article",
+            ...where,
+            property: "key text:1 y",
+            expected: 1172,
+            actual: 1180,
+          },
+          {
+            section: "article",
+            ...where,
+            property: "gap frame D to text:1",
+            expected: 80,
+            actual: 88,
+          },
+          {
+            section: "more",
+            ...where,
+            property: "gap after rail",
+            expected: 2238,
+            actual: 2246,
+          },
+        ])
+      );
+
+      // Signing and expiry, at one width and theme: each field changed on its
+      // own leaves exactly the failures the run has without the row.
+      const one: Only = { ...only, widths: ["1440"], themes: ["light"] };
+      const without = lines((await run(grown, [], [], one)).failures);
+      expect(without.length).toBeGreaterThan(0);
+      expect(
+        lines((await run(grown, register([F1]), [], one)).failures)
+      ).toEqual([]);
+      const changed: [string, Partial<Deviation>, string[]?][] = [
+        ["no acceptance", { accepted: "" }],
+        ["acceptance without a date", { accepted: "owner" }],
+        ["an impossible date", { accepted: "owner, 2026-13-01" }],
+        ["acceptance by someone else", { accepted: "Owner, 2026-12-01" }],
+        ["another section", { section: ["fx/contact"] }],
+        ["another state", { state: ["default-rm"] }],
+        ["another width", { width: ["390"] }],
+        ["another theme", { theme: ["dark"] }],
+        ["an expired row", { expires: "PRV-50" }, ["PRV-50"]],
+      ];
+      for (const [label, change, merged] of changed) {
+        const rows = register([{ ...F1, ...change }]);
+        expect(
+          lines((await run(grown, rows, merged ?? [], one)).failures),
+          label
+        ).toEqual(without);
+      }
+      // Moved to a section the run checks that has no figure, the row no
+      // longer applies to the gallery and reports its own selectors there
+      // (sorted: a section's frame failures come before its row's).
+      expect(
+        lines(
+          (
+            await run(
+              grown,
+              register([{ ...F1, section: ["fx/list"] }]),
+              [],
+              one
+            )
+          ).failures
+        ).sort()
+      ).toEqual(
+        [
+          ...without,
+          ...lines(
+            (["board", "built"] as const).map((side) => ({
+              section: "fx/list",
+              state: "default",
+              width: "1440",
+              theme: "light",
+              property: `frame F1 ${side}`,
+              expected: "one element matching figure",
+              actual: "no element",
+            }))
+          ),
+        ].sort()
+      );
+      // Before its ticket merges, the expiring row applies.
+      expect(
+        lines(
+          (await run(grown, register([{ ...F1, expires: "PRV-50" }]), [], one))
+            .failures
+        )
+      ).toEqual([]);
     });
 
     test("sections mapped, dark from the boards", () => {
@@ -4356,6 +5225,742 @@ test.describe("fidelity harness", () => {
     }
   });
 
+  test("D19 is the owner's signed credit-link row", () => {
+    chromiumOnly();
+    const range = prRange();
+    const head = inputsAt(range ? range.head : null);
+    const { deviations, merged } = head.register;
+    // D19 as signed, its expiry included, before anything can skip: a D19
+    // expiring with a ticket already merged fails here rather than skipping.
+    expect(d19Problems(deviations), "D19 as signed").toEqual([]);
+    const other = merged.find((t) => t !== D19_SIGNED.expires);
+    expect(
+      other,
+      `a merged ticket other than ${D19_SIGNED.expires} for the control`
+    ).toBeDefined();
+    const early = deviations.map((d) =>
+      d.id === "D19" ? { ...d, expires: other! } : d
+    );
+    expect(d19Problems(early), "D19 expiring with a merged ticket").toEqual([
+      `D19 expires: expected "PRV-8", got ${JSON.stringify(other)}`,
+    ]);
+    const d19 = deviations.find((d) => d.id === "D19")!;
+    expect(isAccepted(d19), "D19 is signed").toBe(true);
+    // The signed line, once, after D16: the register's last row.
+    const lines = (
+      range
+        ? git(["show", `${range.head}:docs/boards/deviations.md`])
+        : readFileSync(path.join(BOARDS, "deviations.md"), "utf8")
+    ).split("\n");
+    expect(lines.filter((l) => l === D19_ROW)).toHaveLength(1);
+    expect(d19PlaceProblems(lines)).toEqual([]);
+    // Its sections and states are the derived cells: each interior's drawn
+    // states at both widths, the lab interiors left out.
+    for (const id of D19_INTERIORS) {
+      const row = head.sections.rows.find((r) => r.id === id)!;
+      for (const width of WIDTHS)
+        expect(rowStates(head.sections, row, width), `${id} ${width}`).toEqual(
+          D19_CELLS[id]
+        );
+    }
+    for (const id of LAB_INTERIORS) expect(d19.section).not.toContain(id);
+    // For the work audit: PRV-8 has not merged at the PR base.
+    if (onPrv36(range)) {
+      const baseMerged = JSON.parse(
+        git(["show", `${range!.base}:docs/boards/merged.json`])
+      ) as string[];
+      expect(baseMerged, "the PR base's merged.json").not.toContain("PRV-8");
+    }
+    test.skip(merged.includes(d19.expires!), "PRV-8 has merged: D19 expired");
+    // AC2: each interior carries the Dashboards plate's entry, which D19
+    // stands for; the lab interiors carry none.
+    const dashboards = head.sections.rows.find((r) => r.id === DASHBOARDS)!;
+    expect(dashboards.later).toEqual([D19_ENTRY]);
+    for (const id of D19_INTERIORS) {
+      const row = head.sections.rows.find((r) => r.id === id)!;
+      expect(row.later, id).toEqual([D19_ENTRY]);
+      expect(laterSelector(row.later![0].hide), id).toBe(d19.board);
+      expect(laterBuilt(row.later![0]), id).toBe(d19.built);
+    }
+    for (const id of LAB_INTERIORS) {
+      const row = head.sections.rows.find((r) => r.id === id);
+      expect(row, id).toBeDefined();
+      expect(row!.later ?? [], id).not.toContainEqual(D19_ENTRY);
+    }
+    // Without the three entries, sections.json is the PR base's.
+    if (onPrv36(range))
+      expect(withoutD19(head.sections)).toEqual(
+        inputsAt(forkOf(range!)).sections
+      );
+  });
+
+  test("credit links deferred on the interiors until PRV-8", async () => {
+    chromiumOnly();
+    test.setTimeout(180 * 60_000);
+    const head = inputsAt(null);
+    const { deviations, merged } = head.register;
+    expect(d19Problems(deviations), "D19 as signed").toEqual([]);
+    test.skip(merged.includes("PRV-8"), "PRV-8 has merged: D19 expired");
+    const controls = (r: RowMeasure) =>
+      r.keys.filter((k) => k.key.startsWith("control:")).map((k) => k.label);
+    // AC3 on the committed references: every key planned with D19 pending
+    // against its twin.
+    const twins = d19TwinProblems(head);
+    expect(twins.problems).toEqual([]);
+    expect(twins.pairs.length, "parent shot pairs").toBeGreaterThan(0);
+    // Planted: an interior keeps a link, and an out-of-cell entry differs.
+    const planted = structuredClone(head);
+    // A D19 variant whose interior is drawn (D11 leaves the plates' contents
+    // out until PRV-6, so its stages draw none).
+    const [firstKey] = Object.entries(planted.spec.boards[RANGE_LIGHT].captures)
+      .filter(
+        ([k, c]) =>
+          keyParts(k).pending.includes("D19") &&
+          D19_INTERIORS.some((id) => c.rows[id])
+      )
+      .map(([k]) => k);
+    expect(firstKey).toBeDefined();
+    const twin =
+      planted.spec.boards[RANGE_LIGHT].captures[keyWithout(firstKey, "D19")];
+    const cap = planted.spec.boards[RANGE_LIGHT].captures[firstKey];
+    const interior = D19_INTERIORS.find((id) => cap.rows[id])!;
+    const seth = twin.rows[interior]!.keys.find(
+      (k) => isCredit(k) && k.label === "Seth"
+    )!;
+    cap.rows[interior]!.keys.push(seth);
+    cap.rows["home/contact"]!.copy += "!";
+    expect(d19TwinProblems(planted).problems).toEqual(
+      expect.arrayContaining([
+        `${RANGE_LIGHT} ${firstKey} ${interior}: still counts a credit link`,
+        `${RANGE_LIGHT} ${firstKey} home/contact: differs from ${keyWithout(firstKey, "D19")}`,
+      ])
+    );
+    // Planted: a parent row's measure changes beside its shot.
+    const plate = d19Parents(interior)[1];
+    cap.rows[plate]!.box = [
+      cap.rows[plate]!.box[0] + 3,
+      ...cap.rows[plate]!.box.slice(1),
+    ] as [number, number, number, number];
+    expect(d19TwinProblems(planted).problems).toContain(
+      `${RANGE_LIGHT} ${firstKey} ${plate}: differs from ${keyWithout(firstKey, "D19")}`
+    );
+    // The parent shots differ from their twins' only at the two names'
+    // underlines, inside the interior's credit line.
+    {
+      const browser = await chromium.launch({ args: RASTER_ARGS });
+      try {
+        const file = (shot: string) => readFileSync(path.join(BOARDS, shot));
+        expect(await underlineProblems(browser, twins.pairs, file)).toEqual([]);
+        // Planted: the credit line moved elsewhere in the shot; a twin from
+        // the other parent row (a difference that is not the underlines).
+        const [p] = twins.pairs;
+        const moved = {
+          ...p,
+          credit: [p.credit[0], p.credit[1] + 100, p.credit[2], p.credit[3]],
+        } satisfies UnderlinePair;
+        const rowOf = (q: UnderlinePair) => q.at.split(" ").pop();
+        const other = twins.pairs.find(
+          (q) =>
+            q.at.split(" ")[0] === p.at.split(" ")[0] && rowOf(q) !== rowOf(p)
+        );
+        expect(other, "a pair for the other parent row").toBeDefined();
+        const themed = { ...p, twinShot: other!.twinShot };
+        const caught = await underlineProblems(browser, [moved, themed], file);
+        expect(caught).toEqual([
+          expect.stringContaining(`${p.at}: strong pixels`),
+          expect.stringMatching(
+            new RegExp(
+              `^${escapeRe(p.at)}: (\\d+ pixels differ strongly|its shot's size differs)$`
+            )
+          ),
+        ]);
+      } finally {
+        await browser.close();
+      }
+    }
+    // No capture on the range boards records a credit link in these rows
+    // outside D19's cells, and none with D19 pending records one at all;
+    // home/contact still counts both names.
+    let contact = 0;
+    for (const board of RANGE_BOARDS)
+      for (const [key, c] of Object.entries(head.spec.boards[board].captures)) {
+        const { state, pending } = keyParts(key);
+        for (const id of D19_INTERIORS) {
+          const r = c.rows[id];
+          if (!r || !r.keys.some(isCredit)) continue;
+          expect(D19_CELLS[id], `${board} ${key} ${id}`).toContain(state);
+          expect(pending, `${board} ${key} ${id}`).not.toContain("D19");
+        }
+        if (pending.includes("D19") && c.rows["home/contact"]) {
+          expect(controls(c.rows["home/contact"]!), `${board} ${key}`).toEqual(
+            expect.arrayContaining(["Seth", "Christine"])
+          );
+          contact++;
+        }
+      }
+    expect(contact, "home/contact drawn with D19 pending").toBeGreaterThan(0);
+
+    // AC4: PRV-6's register (on top of PRV-4 and PRV-5) and the same with
+    // PRV-8 merged.
+    const before: Register = {
+      deviations,
+      merged: [...new Set([...merged, "PRV-5", "PRV-6"])],
+    };
+    const after: Register = {
+      deviations,
+      merged: [...before.merged, "PRV-8"],
+    };
+    expect(expiringTickets(head.register)).toContain("PRV-8");
+    const staged = (m: string[]) =>
+      m
+        .filter(
+          (t) =>
+            merged.includes(t) || expiringTickets(head.register).includes(t)
+        )
+        .sort();
+    const stages = expiryStages(head.register).map((s) => [...s].sort());
+    expect(stages).toContainEqual(staged(before.merged));
+    expect(stages).toContainEqual(staged(after.merged));
+    const activeBefore = activeDeviations(deviations, before.merged);
+    const activeAfter = activeDeviations(deviations, after.merged);
+    interface Case {
+      id: string;
+      board: string;
+      bt: BoardTheme;
+      where: { state: string; width: Width; theme: Theme };
+      plan: PlannedCapture;
+      later: PlannedCapture;
+      refBefore: RowMeasure;
+      refAfter: RowMeasure;
+    }
+    const cases: Case[] = [];
+    for (const cell of d19Cells()) {
+      const row = head.sections.rows.find((r) => r.id === cell.id)!;
+      const board = row.sources[cell.width]![cell.theme].board;
+      const bt = boardThemes(head.sections, board, cell.width).find(
+        (b) => b.theme === cell.theme
+      )!;
+      const where = {
+        state: stateName(cell.state, { rm: cell.rm }),
+        width: cell.width,
+        theme: cell.theme,
+      };
+      const at = `${board} ${cell.id} ${cell.theme} ${where.state}`;
+      const pendBefore = laterFor(activeBefore, before.merged, bt.rows, where);
+      const pendAfter = laterFor(activeAfter, after.merged, bt.rows, where);
+      expect(pendBefore, at).toContain("D19");
+      expect(pendAfter, at).toEqual(pendBefore.filter((d) => d !== "D19"));
+      const keyBefore = `${cell.theme}/${stateName(cell.state, { rm: cell.rm, pending: pendBefore })}`;
+      const keyAfter = `${cell.theme}/${stateName(cell.state, { rm: cell.rm, pending: pendAfter })}`;
+      expect(keyAfter, at).toBe(keyWithout(keyBefore, "D19"));
+      // Both stages plan without a conflict, and the full plan makes both.
+      for (const register of [before, after])
+        expect(() =>
+          plannedCaptures(head.sections, bt, register)
+        ).not.toThrow();
+      const plans = plannedCaptures(head.sections, bt, head.register);
+      const plan = plans.find((p) => p.key === keyBefore)!;
+      const later = plans.find((p) => p.key === keyAfter)!;
+      expect(plan, `${at} ${keyBefore}`).toBeDefined();
+      expect(later, `${at} ${keyAfter}`).toBeDefined();
+      expect(later.hide, at).toEqual(
+        plan.hide.filter((h) => h.mode !== "unwrap")
+      );
+      const captures = head.spec.boards[board].captures;
+      const refBefore = captures[keyBefore]?.rows[cell.id];
+      const refAfter = captures[keyAfter]?.rows[cell.id];
+      expect(refBefore, `${at} ${keyBefore}`).toBeTruthy();
+      expect(refAfter, `${at} ${keyAfter}`).toBeTruthy();
+      expect(refBefore!.copy, at).toBe(refAfter!.copy);
+      expect(refBefore!.copy, at).toContain(CREDIT);
+      expect(controls(refBefore!), at).not.toContain("Seth");
+      expect(controls(refBefore!), at).not.toContain("Christine");
+      expect(controls(refAfter!), at).toEqual(
+        expect.arrayContaining(["Seth", "Christine"])
+      );
+      cases.push({
+        id: cell.id,
+        board,
+        bt,
+        where,
+        plan,
+        later,
+        refBefore: refBefore!,
+        refAfter: refAfter!,
+      });
+    }
+    expect(cases).toHaveLength(
+      D19_SIGNED.width.length *
+        D19_SIGNED.theme.length *
+        D19_SIGNED.state.length
+    );
+    // The ticket's examples, from PRV-36's original register (PRV-4, PRV-5
+    // and PRV-6 merged): the key the check reads once PRV-8 merges. And
+    // with PRV-7 merged first (D14 expired) and PRV-8 still pending, the
+    // desktop key loses D14 too.
+    const exampleKey = (m: string[], width: Width) => {
+      const reg = [...m, "PRV-8"];
+      const row = head.sections.rows.find(
+        (r) => r.id === "home/plate-finance-interior"
+      )!;
+      const board = row.sources[width]!.light.board;
+      const bt = boardThemes(head.sections, board, width).find(
+        (b) => b.theme === "light"
+      )!;
+      const where = { state: "tab-finance", width, theme: "light" as Theme };
+      const pending = laterFor(
+        activeDeviations(deviations, reg),
+        reg,
+        bt.rows,
+        where
+      );
+      const before = laterFor(
+        activeDeviations(deviations, m),
+        m,
+        bt.rows,
+        where
+      );
+      expect(before, `${width} ${m.join("+")}`).toContain("D19");
+      return `light/${stateName("tab-finance", { rm: false, pending })}`;
+    };
+    const original = ["PRV-4", "PRV-5", "PRV-6"];
+    expect(exampleKey(original, "1440")).toBe("light/tab-finance+pre-D14");
+    expect(exampleKey(original, "390")).toBe("light/tab-finance");
+    expect(exampleKey([...original, "PRV-7"], "1440")).toBe(
+      "light/tab-finance"
+    );
+    expect(exampleKey([...original, "PRV-7"], "390")).toBe("light/tab-finance");
+
+    // With the pinned runtime, against fixture plates rendered as regen
+    // renders the board, with every other hide the capture makes.
+    const runtime = pinnedRuntime();
+    if (!runtime) {
+      test
+        .info()
+        .annotations.push({ type: "partial", description: NO_RUNTIME });
+      return;
+    }
+    const linked =
+      /Built by <a href="#seth">Seth<\/a> · Tested by <a href="#christine">Christine<\/a>/g;
+    const credit = new RegExp(`\\s*<p [^>]*>${linked.source}</p>`, "g");
+    const dirs = new Map<string, { plain: string; omitted: string }>();
+    for (const board of new Set(cases.map((c) => c.board))) {
+      const html = readFileSync(path.join(BOARDS, board), "utf8");
+      expect(html.match(linked)?.length ?? 0, board).toBeGreaterThan(0);
+      expect(html.match(credit)?.length, board).toBe(
+        html.match(linked)?.length
+      );
+      dirs.set(board, {
+        plain: boardsWith(board, html.replace(linked, CREDIT)),
+        omitted: boardsWith(board, html.replace(credit, "")),
+      });
+    }
+    const browser = await chromium.launch({ args: RASTER_ARGS });
+    try {
+      const none = async () => null;
+      for (const c of cases) {
+        const at = `${c.board} ${c.id} ${c.where.theme} ${c.where.state}`;
+        const { plain, omitted } = dirs.get(c.board)!;
+        const render = async (dir: string) =>
+          (
+            await renderPlan(
+              browser,
+              dir,
+              head,
+              runtime,
+              c.board,
+              c.bt,
+              c.plan,
+              c.later.hide,
+              none
+            )
+          ).capture.rows[c.id] ?? null;
+        const fxPlain = await render(plain);
+        const fxLinked = await render(BOARDS);
+        const fxOmitted = await render(omitted);
+        const vs = (r: RowMeasure, fx: RowMeasure | null) =>
+          compareRow(c.id, c.where, r, fx).map(describeFailure);
+        // Before PRV-8: the committed reference, as the check applies it.
+        const refB = applyToReference(c.refBefore, c.id, c.where, activeBefore);
+        expect(vs(refB, fxPlain), `${at} plain`).toEqual([]);
+        expect(vs(refB, fxLinked).length, `${at} linked`).toBeGreaterThan(0);
+        expect(vs(refB, fxOmitted).length, `${at} omitted`).toBeGreaterThan(0);
+        // After PRV-8: the committed reference the check then reads wants
+        // the links.
+        const refA = applyToReference(c.refAfter, c.id, c.where, activeAfter);
+        expect(vs(refA, fxLinked), `${at} linked after`).toEqual([]);
+        expect(vs(refA, fxPlain).length, `${at} plain after`).toBeGreaterThan(
+          0
+        );
+      }
+    } finally {
+      await browser.close();
+      for (const d of dirs.values())
+        for (const dir of Object.values(d))
+          rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("D19 leaves Dashboards and D15 alone", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv36(range), PRV36_ONLY);
+    test.setTimeout(20 * 60_000);
+    const fork = forkOf(range!);
+    const base = inputsAt(fork);
+    const head = inputsAt(range!.head);
+    // D15's line, its parsed cells and the Dashboards row as at the base.
+    const d15Line = (sha: string) =>
+      git(["show", `${sha}:docs/boards/deviations.md`])
+        .split("\n")
+        .filter((l) => l.startsWith("| D15 |"));
+    expect(d15Line(fork)).toHaveLength(1);
+    expect(d15Line(range!.head)).toEqual(d15Line(fork));
+    expect(d15Problems(head.register.deviations)).toEqual([]);
+    const row = (inputs: BoardInputs) =>
+      inputs.sections.rows.find((r) => r.id === DASHBOARDS);
+    expect(row(head)).toEqual(row(base));
+    // Every capture and shot the base had, as at the base (a shot re-filed
+    // under a D19 variant's name keeps its bytes); nothing else changes.
+    const { moved, problems } = prv36Changes(range!);
+    expect(problems).toEqual([]);
+    test.info().annotations.push({
+      type: "re-filed shots",
+      description: `${moved.length} pre-existing shots re-filed under a D19 variant's name, same bytes`,
+    });
+    // Planted: a pre-existing Dashboards entry changes; a pre-existing shot
+    // changes bytes; a shot moves to a path no variant names.
+    const key = Object.keys(head.spec.boards[RANGE_LIGHT].captures).find(
+      (k) =>
+        head.spec.boards[RANGE_LIGHT].captures[k].rows[DASHBOARDS]?.shot &&
+        head.spec.boards[RANGE_LIGHT].captures[k].rows[DASHBOARDS]?.shot ===
+          base.spec.boards[RANGE_LIGHT].captures[k]?.rows[DASHBOARDS]?.shot
+    )!;
+    expect(key).toBeDefined();
+    const planted = (
+      plant: (spec: SpecFile, blobs: Map<string, string>) => void
+    ) => prv36Changes(range!, plant).problems;
+    expect(
+      planted((spec) => {
+        spec.boards[RANGE_LIGHT].captures[key].rows[DASHBOARDS]!.copy += "!";
+      })
+    ).toContain(`${RANGE_LIGHT} ${key}: its entry differs from the base`);
+    const shot =
+      head.spec.boards[RANGE_LIGHT].captures[key].rows[DASHBOARDS]!.shot!;
+    expect(
+      planted((_, blobs) => {
+        blobs.set(shot, "0".repeat(40));
+      })
+    ).toContainEqual(expect.stringContaining("differs from the base"));
+    expect(
+      planted((spec, blobs) => {
+        const r = spec.boards[RANGE_LIGHT].captures[key].rows[DASHBOARDS]!;
+        const elsewhere = `${path.dirname(r.shot!)}/planted.webp`;
+        blobs.set(elsewhere, blobs.get(r.shot!)!);
+        r.shot = elsewhere;
+      })
+    ).toContainEqual(
+      expect.stringContaining(`${RANGE_LIGHT} ${key} ${DASHBOARDS}: re-filed`)
+    );
+  });
+
+  test("D19 regenerates the range references exactly", async () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv36(range), PRV36_ONLY);
+    test.setTimeout(RANGE_BOARDS.length * 45 * 60_000);
+    const { fork, base, affected, added, problems } = prv36Changes(range!);
+    expect(problems).toEqual([]);
+    // Only the range boards' plans change, and only by D19's variants.
+    expect(affected).toEqual([...RANGE_BOARDS].sort());
+    const total = affected.reduce((n, b) => n + added[b].length, 0);
+    for (const board of affected)
+      test.info().annotations.push({
+        type: board,
+        description: `${added[board].length} D19 variants added`,
+      });
+    // The base's register with D19 and its entries taken back out plans
+    // exactly the base's keys: what the head adds is D19's doing.
+    const head = inputsAt(range!.head);
+    const withoutRow: Register = {
+      deviations: head.register.deviations.filter((d) => d.id !== "D19"),
+      merged: head.register.merged,
+    };
+    for (const board of affected) {
+      const pin = head.manifest.boards[board];
+      const keys = boardThemes(withoutD19(head.sections), board, pin.width)
+        .flatMap((bt) =>
+          plannedCaptures(withoutD19(head.sections), bt, withoutRow)
+        )
+        .map((p) => p.key)
+        .sort();
+      expect(keys, board).toEqual(
+        Object.keys(base.spec.boards[board].captures).sort()
+      );
+    }
+    if (fork === PRV36_COUNTED_BASE)
+      expect(total).toBe(PRV36_ADDED_AT_COUNTED_BASE);
+    if (!pinnedRuntime()) {
+      test
+        .info()
+        .annotations.push({ type: "partial", description: NO_RUNTIME });
+      return;
+    }
+    const dir = tmp("fidelity-prv36-");
+    try {
+      const archive = spawnSync(
+        "git",
+        ["archive", "--format=tar", range!.head, "docs/boards"],
+        { cwd: ROOT, env: cleanEnv(), maxBuffer: 1 << 30 }
+      );
+      expect(archive.status).toBe(0);
+      const untar = spawnSync("tar", ["-x", "-C", dir], {
+        input: archive.stdout,
+      });
+      expect(untar.status).toBe(0);
+      const work = path.join(dir, "docs/boards");
+      const committed = snapshot(work);
+      for (const board of affected) {
+        const run = await regen(work, { BOARDS_CACHE: runtimeCache() }, [
+          "--board",
+          board,
+        ]);
+        expect(run.status, `${board}: ${run.stderr}`).toBe(0);
+      }
+      expect(snapshot(work)).toEqual(committed);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("PRV-6 passes its interior rows after merging D19", async () => {
+    chromiumOnly();
+    const target = process.env.PRV36_SCRATCH_MERGE?.trim();
+    test.skip(
+      !!process.env.CI || !target,
+      "a local proof: set PRV36_SCRATCH_MERGE to the PRV-6 commit"
+    );
+    test.setTimeout(6 * 60 * 60_000);
+    const prv6 = git(["rev-parse", "--verify", `${target}^{commit}`]).trim();
+    const head = git(["rev-parse", "HEAD"]).trim();
+    // PRV-6 itself is untouched: every worktree on its commit, and its
+    // remote branch, read before and after.
+    const watched = () => ({
+      trees: worktrees()
+        .filter((w) => w.head === prv6)
+        .map((w) => ({
+          ...w,
+          status: git(["-C", w.path, "status", "--porcelain"]),
+        })),
+      remote: git([
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        "refs/remotes/origin/seth/prv-6-real-plates",
+      ]),
+    });
+    const was = watched();
+    const runtime = pinnedRuntime();
+    expect(runtime, NO_RUNTIME).not.toBeNull();
+    const dir = tmp("fidelity-prv36-merge-");
+    const log: string[] = [];
+    const run = (
+      cmd: string,
+      args: string[],
+      env: Record<string, string> = {}
+    ) => {
+      const out = spawnSync(cmd, args, {
+        cwd: dir,
+        env: childEnv(env),
+        encoding: "utf8",
+        maxBuffer: 1 << 28,
+        timeout: 4 * 60 * 60_000,
+      });
+      log.push(`$ ${cmd} ${args.join(" ")}\n${out.stdout}${out.stderr}`);
+      return out;
+    };
+    try {
+      // A scratch clone outside every worktree, at PRV-6's commit.
+      expect(
+        run("git", ["clone", "-q", "--no-checkout", ROOT, "."]).status
+      ).toBe(0);
+      expect(run("git", ["checkout", "-q", "--detach", prv6]).status).toBe(0);
+      // A whole merge of this head also brings in main since PRV-6 forked
+      // (PRV-5's squash, PRV-34), whose source conflicts are PRV-6's to
+      // resolve when it merges main. The log records them; the proof takes
+      // only what PRV-36 adds to the board inputs: D19's line as the
+      // register's last row, and the three later entries. spec.json and
+      // ref/ are never merged: regen makes them at this tree.
+      run("git", ["merge-tree", "--write-tree", "--name-only", prv6, head]);
+      const boards = path.join(dir, "docs/boards");
+      const register = readFileSync(
+        path.join(boards, "deviations.md"),
+        "utf8"
+      ).split("\n");
+      expect(register).not.toContain(D19_ROW);
+      const last = register.findLastIndex((l) => /^\| D\d+ \|/.test(l));
+      expect(last, "the register's last row").toBeGreaterThan(0);
+      register.splice(last + 1, 0, D19_ROW);
+      writeFileSync(path.join(boards, "deviations.md"), register.join("\n"));
+      const sections = readJson<Sections>(path.join(boards, "sections.json"));
+      for (const id of D19_INTERIORS) {
+        const row = sections.rows.find((r) => r.id === id);
+        expect(row, id).toBeDefined();
+        expect(row!.later ?? [], id).toEqual([]);
+        row!.later = [structuredClone(D19_ENTRY)];
+      }
+      writeFileSync(
+        path.join(boards, "sections.json"),
+        `${JSON.stringify(sections, null, 2)}\n`
+      );
+      expect(
+        run("git", ["diff", "--name-only"]).stdout.split("\n").filter(Boolean)
+      ).toEqual(["docs/boards/deviations.md", "docs/boards/sections.json"]);
+      cpSync(runtimeCache(), path.join(dir, ".cache/boards"), {
+        recursive: true,
+      });
+      expect(
+        run("cp", ["-al", path.join(ROOT, "node_modules"), "node_modules"])
+          .status
+      ).toBe(0);
+      for (const board of RANGE_BOARDS) {
+        const r = await regen(
+          boards,
+          { BOARDS_CACHE: path.join(dir, ".cache/boards") },
+          ["--board", board],
+          path.join(dir, "scripts/boards-regen.ts")
+        );
+        log.push(`regen ${board}: ${r.status}\n${r.stderr}`);
+        expect(r.status, `${board}: ${r.stderr}`).toBe(0);
+      }
+      // Both checks at that tree, every interior cell, no failures.
+      const port = String(3200 + Math.floor(Math.random() * 100));
+      const checks = run(
+        path.join(dir, "node_modules/.bin/playwright"),
+        [
+          "test",
+          "e2e/real-plates.spec.ts",
+          "e2e/fidelity.spec.ts",
+          "--project=chromium",
+          "--workers=1",
+          "--retries=0",
+          "--reporter=list",
+          "--grep",
+          "PRV-6 fidelity rows|built rows match the boards",
+        ],
+        {
+          E2E_PORT: port,
+          FIDELITY_ONLY: JSON.stringify({ rows: D19_INTERIORS }),
+        }
+      );
+      expect(checks.stdout, checks.stderr).toMatch(/\b2 passed\b/);
+      expect(checks.status, checks.stdout).toBe(0);
+    } finally {
+      await test.info().attach("scratch-merge.log", {
+        body: log.join("\n"),
+        contentType: "text/plain",
+      });
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(watched()).toEqual(was);
+  });
+
+  test("PRV-36 changes only scoped paths", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv36(range), PRV36_ONLY);
+    test.setTimeout(20 * 60_000);
+    const fork = forkOf(range!);
+    const show = (sha: string, p: string) => git(["show", `${sha}:${p}`]);
+    const files = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${range!.base}...${range!.head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    const diff = {
+      files,
+      baseRegister: show(fork, "docs/boards/deviations.md"),
+      headRegister: show(range!.head, "docs/boards/deviations.md"),
+      baseSections: inputsAt(fork).sections,
+      headSections: inputsAt(range!.head).sections,
+    };
+    expect(prv36ScopeProblems(diff)).toEqual([]);
+    // The manifest, merged.json and the comparison as at the base.
+    const object = (sha: string, p: string) =>
+      git(["rev-parse", `${sha}:${p}`]).trim();
+    for (const p of [
+      "docs/boards/manifest.json",
+      "docs/boards/merged.json",
+      "scripts/boards/compare.ts",
+    ])
+      expect(object(range!.head, p), p).toBe(object(fork, p));
+    // spec.json and ref/ change only as AC6 allows.
+    expect(prv36Changes(range!).problems).toEqual([]);
+    // Disallowed fixture diffs, each caught.
+    const sectionsWith = (edit: (s: Sections) => void) => {
+      const s = structuredClone(diff.headSections);
+      edit(s);
+      return s;
+    };
+    const row = (s: Sections, id: string) => s.rows.find((r) => r.id === id)!;
+    const d15 = diff.headRegister
+      .split("\n")
+      .find((l) => l.startsWith("| D15 |"))!;
+    const cases: [string, Partial<typeof diff>, string][] = [
+      [
+        "a changed D15 cell",
+        {
+          headRegister: diff.headRegister.replace(
+            d15,
+            d15.replace("| 1440, 390 |", "| 1440 |")
+          ),
+        },
+        "deviations.md: changes beyond D19's line",
+      ],
+      [
+        "a later entry on the Dashboards plate",
+        {
+          headSections: sectionsWith((s) =>
+            row(s, DASHBOARDS).later!.push(structuredClone(D19_ENTRY))
+          ),
+        },
+        "sections.json: changes beyond D19's later entries",
+      ],
+      [
+        "a later entry on a lab interior",
+        {
+          headSections: sectionsWith((s) => {
+            row(s, LAB_INTERIORS[0]).later = [structuredClone(D19_ENTRY)];
+          }),
+        },
+        "sections.json: changes beyond D19's later entries",
+      ],
+      [
+        "an edit to scripts/boards/",
+        { files: [...files, "scripts/boards/plan.ts"] },
+        "scripts/boards/plan.ts: outside PRV-36's scope",
+      ],
+      [
+        "a non-range board's reference",
+        {
+          files: [...files, "docs/boards/ref/pages-work-desktop/x.webp"],
+        },
+        "docs/boards/ref/pages-work-desktop/x.webp: outside PRV-36's scope",
+      ],
+    ];
+    for (const [name, change, want] of cases)
+      expect(prv36ScopeProblems({ ...diff, ...change }), name).toContain(want);
+    // The allowed fixture: the PR's own diff, and a range board's reference.
+    expect(
+      prv36ScopeProblems({
+        ...diff,
+        files: [...files, "docs/boards/ref/range-phone/x.webp"],
+      })
+    ).toEqual([]);
+  });
+
   test("unsourced Christine lines leave no row", async () => {
     chromiumOnly();
     const range = prRange();
@@ -5071,6 +6676,29 @@ test.describe("fidelity harness", () => {
     expect(expiryVariantChecks(wrongDark).problems).toContainEqual(
       `${RANGE_DARK} dark tab-finance home/range: one shot for [D13] (dark/tab-finance+pre-D11+D13) and [D14] (dark/tab-finance+pre-D14)`
     );
+    // PRV-36 (sol#1): a row the boards draw, removed from both sides of
+    // its merges (Dashboards at light desktop default, motion on), is
+    // still a control that disagrees; only D19's interiors under D11 are
+    // skipped.
+    const gone = structuredClone(preExpiry);
+    let removed = 0;
+    for (const [k, c] of Object.entries(gone.spec.boards[RANGE_LIGHT].captures))
+      if (
+        keyParts(k).state === "default" &&
+        !keyParts(k).rm &&
+        c.rows[DASHBOARDS]
+      ) {
+        delete c.rows[DASHBOARDS];
+        removed++;
+      }
+    expect(removed, "Dashboards captures removed").toBeGreaterThan(1);
+    expect(expiryVariantChecks(gone).problems).toContainEqual(
+      expect.stringMatching(
+        new RegExp(
+          `^${escapeRe(`${RANGE_DARK} + ${RANGE_LIGHT} default +PRV-8 [D15] ${DASHBOARDS}: its controls disagree`)}`
+        )
+      )
+    );
     // Every expiring deviation, lifted, draws more somewhere.
     const expiring = deviations
       .filter(
@@ -5199,6 +6827,718 @@ test.describe("fidelity harness", () => {
       expect(named).toBe(d9.width.length * d9.theme.length * 2);
       expect(dropped).toContain("light/default+pre-D15");
     }
+  });
+
+  test("a frame keeps the gap lines to its neighbours", () => {
+    chromiumOnly();
+    // PRV-34 fix #2: the key before the frame moves up 2px and the frame
+    // down 2px, each within a key's tolerance; the gap between them grows
+    // by 4px and is reported. The frame is 40px taller on the site.
+    const board = synthRow(
+      [0, 0, 100, 400],
+      [
+        synthKey("text:0", [0, 100, 100, 20]),
+        synthKey("frame:0", [0, 122, 100, 200], true),
+        synthKey("text:1", [0, 330, 100, 20]),
+      ]
+    );
+    const still = synthStill(board, { F1: ["frame:0", [0, 122, 100, 200]] });
+    const site = (before: number, frame: number) =>
+      synthStill(
+        synthRow(
+          [0, 0, 100, 440],
+          [
+            synthKey("text:0", [0, before, 100, 20]),
+            synthKey("frame:0", [0, frame, 100, 240], true),
+            synthKey("text:1", [0, 370, 100, 20]),
+          ]
+        ),
+        { F1: ["frame:0", [0, frame, 100, 240]] }
+      );
+    const row = { ...FRAME_ROW, section: ["s"] };
+    expect(framedLines(row, board, still, site(100, 122))).toEqual([]);
+    expect(framedLines(row, board, still, site(98, 124))).toEqual([
+      "s [default, 1440, light] gap text:0 to frame F1: expected 2, got 6",
+    ]);
+  });
+
+  test("a frame row is refused beside a key across its height", () => {
+    chromiumOnly();
+    // PRV-34 final round, rule 2: only the frame's ancestors may span its
+    // height. A key beside it, or around it without holding it, refuses the
+    // frame row on the side it is on, grown or not.
+    const row = { ...FRAME_ROW, section: ["s"] };
+    const beside = synthRow(
+      [0, 0, 300, 400],
+      [
+        synthKey("frame:0", [0, 100, 150, 200], true),
+        synthKey("text:0", [160, 150, 140, 200]),
+        synthKey("text:1", [0, 320, 100, 20]),
+      ]
+    );
+    const besideSite = (grow: number) =>
+      synthStill(
+        synthRow(
+          [0, 0, 300, 440],
+          [
+            synthKey("frame:0", [0, 100, 150, 240], true),
+            synthKey("text:0", [160, 150, 140, 200 + grow]),
+            synthKey("text:1", [0, 360, 100, 20]),
+          ]
+        ),
+        { F1: ["frame:0", [0, 100, 150, 240]] }
+      );
+    const besideStill = synthStill(beside, {
+      F1: ["frame:0", [0, 100, 150, 200]],
+    });
+    expect(framedLines(row, beside, besideStill, besideSite(40))).toEqual([
+      "s [default, 1440, light] frame F1 board: expected no key across the frame's height but its ancestors, got text:0 spans 150 to 350, the frame 100 to 300",
+      "s [default, 1440, light] frame F1 built: expected no key across the frame's height but its ancestors, got text:0 spans 150 to 390, the frame 100 to 340",
+    ]);
+    // Sol's probe: a backdrop key around the figure that does not hold it,
+    // grown 40px with it. Before, the fold took the 40px out of it.
+    const around = synthRow(
+      [0, 0, 100, 400],
+      [
+        synthKey("frame:0", [0, 100, 100, 200], true),
+        synthKey("text:0", [0, 90, 100, 220]),
+        synthKey("text:1", [0, 330, 100, 20]),
+      ]
+    );
+    const aroundSite = synthStill(
+      synthRow(
+        [0, 0, 100, 440],
+        [
+          synthKey("frame:0", [0, 100, 100, 240], true),
+          synthKey("text:0", [0, 90, 100, 300]),
+          synthKey("text:1", [0, 370, 100, 20]),
+        ]
+      ),
+      { F1: ["frame:0", [0, 100, 100, 240]] }
+    );
+    expect(
+      framedLines(
+        row,
+        around,
+        synthStill(around, { F1: ["frame:0", [0, 100, 100, 200]] }),
+        aroundSite
+      )
+    ).toEqual([
+      "s [default, 1440, light] frame F1 board: expected no key across the frame's height but its ancestors, got text:0 spans 90 to 310, the frame 100 to 300",
+      "s [default, 1440, light] frame F1 built: expected no key across the frame's height but its ancestors, got text:0 spans 90 to 390, the frame 100 to 340",
+    ]);
+    // The same backdrop as the frame's ancestor is shortened by the frame's
+    // 40px only, so its own 40px is still reported.
+    const outer = (m: RowMeasure): RowMeasure => ({
+      ...m,
+      frames: { F1: { ...m.frames!.F1, outer: ["text:0"] } },
+    });
+    expect(
+      framedLines(
+        row,
+        around,
+        outer(synthStill(around, { F1: ["frame:0", [0, 100, 100, 200]] })),
+        outer(aroundSite)
+      )
+    ).toEqual([
+      "s [default, 1440, light] key text:0 height: expected 220, got 260",
+      "s [default, 1440, light] gap text:0 to frame F1: expected -210, got -250",
+    ]);
+    // Between sections only the frame's section and the rows holding it are
+    // shorter: a row around the frame that does not hold it keeps its 40px.
+    const where = { state: "default", width: "1440", theme: "light" };
+    const page = (grow: number, holders?: string[]) => {
+      const ref: Capture = {
+        tokens: {},
+        motion: [],
+        rows: {
+          a: synthRow([0, 0, 100, 400], []),
+          b: { ...synthRow([200, 50, 100, 300], []), order: 1 },
+          w: { ...synthRow([300, 50, 100, 380], []), order: 2 },
+          c: { ...synthRow([0, 440, 100, 50], []), order: 3 },
+        },
+      };
+      const cap: Capture = {
+        tokens: {},
+        motion: [],
+        rows: {
+          a: synthRow([0, 0, 100, 440], []),
+          b: { ...synthRow([200, 50, 100, 300 + grow], []), order: 1 },
+          w: { ...synthRow([300, 50, 100, 420], []), order: 2 },
+          c: { ...synthRow([0, 480, 100, 50], []), order: 3 },
+        },
+      };
+      const frames = [
+        {
+          id: "F1",
+          boardKey: "frame:0",
+          board: [0, 100, 100, 200] as Box4,
+          boardInner: [],
+          siteKey: "frame:0",
+          site: [0, 100, 100, 240] as Box4,
+          siteInner: [],
+        },
+      ];
+      return compareLayout(
+        where,
+        ["a", "b", "w", "c"],
+        new Set(["a", "b", "w", "c"]),
+        ref,
+        foldCapture(cap, [{ row: "a", frames, holders }])
+      ).map(describeFailure);
+    };
+    expect(page(0, ["a", "w"])).toEqual([]);
+    expect(page(40, ["a", "w"])).toEqual([
+      "w [default, 1440, light] gap after b: expected -300, got -340",
+    ]);
+    expect(page(0)).toEqual([
+      "c [default, 1440, light] gap after w: expected 10, got -30",
+    ]);
+  });
+
+  test("a frame's height difference is taken out once", () => {
+    chromiumOnly();
+    // PRV-34 fix #4, Sol's probe: two rows match one figure that is 40px
+    // taller, and the key after it drifts 40px more; taking the difference
+    // out twice would hide the drift. Both rows are named and the section
+    // is compared without them.
+    const board = synthRow(
+      [0, 0, 100, 400],
+      [
+        synthKey("frame:0", [0, 100, 100, 200], true),
+        synthKey("text:0", [0, 320, 100, 20]),
+      ]
+    );
+    const on = (m: RowMeasure, el: number) => {
+      for (const f of Object.values(m.frames!))
+        Object.assign(f, { el, path: [3, 1] });
+      return m;
+    };
+    const both = (box: Box4) => ({
+      F1: ["frame:0", box] as [string, Box4],
+      F2: ["frame:0", box] as [string, Box4],
+    });
+    const still = on(synthStill(board, both([0, 100, 100, 200])), 7);
+    const site = on(
+      synthStill(
+        synthRow(
+          [0, 0, 100, 480],
+          [
+            synthKey("frame:0", [0, 100, 100, 240], true),
+            synthKey("text:0", [0, 400, 100, 20]),
+          ]
+        ),
+        both([0, 100, 100, 240])
+      ),
+      7
+    );
+    const rows = [
+      { ...FRAME_ROW, section: ["s"] },
+      { ...FRAME_ROW, id: "F2", section: ["s"] },
+    ];
+    expect(framedLines(rows, board, still, site)).toEqual([
+      "s [default, 1440, light] frame F2 board: expected an element no other frame row's element holds, is in or overlaps, got the same element as frame F1",
+      "s [default, 1440, light] frame F2 built: expected an element no other frame row's element holds, is in or overlaps, got the same element as frame F1",
+    ]);
+    // One row alone reports the drift.
+    expect(framedLines(rows[0], board, still, site)).toContain(
+      "s [default, 1440, light] key text:0 y: expected 320, got 360"
+    );
+    // Across sections, on the site page: a frame inside another section's.
+    const where = { state: "default", width: "1440", theme: "light" };
+    const at: Box4 = [0, 0, 1440, 100];
+    const across = frameOverlaps(where, [
+      {
+        section: "a",
+        id: "F1",
+        site: { count: 1, el: 4, path: [2, 1] },
+        siteAt: at,
+      },
+      {
+        section: "b",
+        id: "F2",
+        site: { count: 1, el: 9, path: [4, 2, 1] },
+        siteAt: at,
+      },
+      {
+        section: "c",
+        id: "F3",
+        site: { count: 1, el: 12, path: [2, 1] },
+        siteAt: at,
+      },
+    ]);
+    expect(across.failures.map(describeFailure)).toEqual([
+      "a [default, 1440, light] frame F1 built: expected an element no other frame row's element holds, is in or overlaps, got holding the element of frame F2 (b)",
+    ]);
+    expect([...across.sections].sort()).toEqual(["a", "b"]);
+  });
+
+  test("frame rows whose boxes overlap are refused", () => {
+    chromiumOnly();
+    // PRV-34 final round, rule 3 (Sol's probe): two sibling frames, neither
+    // holding the other, whose boxes overlap. Both grow 40px and end level,
+    // so the page moves 40px, and the key after them is 80px lower than
+    // that. Before, each was folded: 80px came out and 40px was hidden.
+    const board = synthRow(
+      [0, 0, 200, 400],
+      [
+        synthKey("frame:0", [0, 100, 120, 200], true),
+        synthKey("frame:1", [80, 150, 120, 150], true),
+        synthKey("text:0", [0, 320, 100, 20]),
+      ]
+    );
+    const two = (a: Box4, b: Box4) => ({
+      F1: ["frame:0", a] as [string, Box4],
+      F2: ["frame:1", b] as [string, Box4],
+    });
+    const still = synthStill(
+      board,
+      two([0, 100, 120, 200], [80, 150, 120, 150])
+    );
+    const site = synthStill(
+      synthRow(
+        [0, 0, 200, 520],
+        [
+          synthKey("frame:0", [0, 100, 120, 240], true),
+          synthKey("frame:1", [80, 150, 120, 190], true),
+          synthKey("text:0", [0, 440, 100, 20]),
+        ]
+      ),
+      two([0, 100, 120, 240], [80, 150, 120, 190])
+    );
+    const rows = [
+      { ...FRAME_ROW, section: ["s"] },
+      {
+        ...FRAME_ROW,
+        id: "F2",
+        section: ["s"],
+        board: "aside",
+        built: "aside",
+      },
+    ];
+    // In one section the other frame is also a key across F1's height.
+    expect(framedLines(rows, board, still, site)).toEqual([
+      "s [default, 1440, light] frame F1 board: expected no key across the frame's height but its ancestors, got frame:1 spans 150 to 300, the frame 100 to 300",
+      "s [default, 1440, light] frame F1 built: expected no key across the frame's height but its ancestors, got frame:1 spans 150 to 340, the frame 100 to 340",
+      "s [default, 1440, light] frame F2 board: expected an element no other frame row's element holds, is in or overlaps, got a box overlapping the box of frame F1",
+      "s [default, 1440, light] frame F2 built: expected an element no other frame row's element holds, is in or overlaps, got a box overlapping the box of frame F1",
+    ]);
+    // Across sections, by page coordinates: a's frame reaches into b's
+    // frame on the site only, two rows down the page.
+    const where = { state: "default", width: "1440", theme: "light" };
+    const across = frameOverlaps(where, [
+      {
+        section: "a",
+        id: "F1",
+        site: { count: 1, el: 4, path: [2, 1], box: [0, 50, 100, 300] },
+        siteAt: [0, 0, 1440, 400],
+        board: { count: 1, box: [0, 50, 100, 200] },
+        boardAt: [0, 0, 1440, 300],
+      },
+      {
+        section: "b",
+        id: "F2",
+        site: { count: 1, el: 9, path: [8, 1], box: [0, 20, 100, 100] },
+        siteAt: [0, 320, 1440, 200],
+        board: { count: 1, box: [0, 20, 100, 100] },
+        boardAt: [0, 300, 1440, 200],
+      },
+    ]);
+    expect(across.failures.map(describeFailure)).toEqual([
+      "a [default, 1440, light] frame F1 built: expected an element no other frame row's element holds, is in or overlaps, got a box overlapping the box of frame F2 (b)",
+    ]);
+    expect([...across.sections].sort()).toEqual(["a", "b"]);
+  });
+
+  test("a dark capture holds a frame row only where colours alone change", () => {
+    chromiumOnly();
+    // PRV-34 final round, rule 4: the committed markup is the light page,
+    // so a dark capture takes a frame row only where its reference is the
+    // light one recoloured: the same keys, labels, boxes and copy order.
+    const light = synthRow(
+      [0, 0, 100, 400],
+      [
+        synthKey("frame:0", [0, 100, 100, 200], true),
+        synthKey("text:0", [0, 320, 100, 20]),
+      ],
+      "Before. After."
+    );
+    const lower: RowMeasure = {
+      ...light,
+      keys: [light.keys[0], { ...light.keys[1], box: [0, 324, 100, 20] }],
+    };
+    const relabelled: RowMeasure = {
+      ...light,
+      keys: [light.keys[0], { ...light.keys[1], label: "Dark" }],
+    };
+    const key = "fx.dc.html light/default";
+    expect(themeDiffers(light, light, key)).toBeNull();
+    expect(themeDiffers(lower, light, key)).toBe(
+      'key 1: text:0 "text:0" at 0,324,100,20 dark, text:0 "text:0" at 0,320,100,20 light'
+    );
+    expect(themeDiffers(relabelled, light, key)).toBe(
+      'key 1: text:0 "Dark" at 0,320,100,20 dark, text:0 "text:0" at 0,320,100,20 light'
+    );
+    expect(themeDiffers({ ...light, copy: "After. Before." }, light, key)).toBe(
+      "the copy differs from the light one's"
+    );
+    expect(themeDiffers(light, null, key)).toBe(
+      "no light reference fx.dc.html light/default"
+    );
+    // D17: post-work/article's dark references are its light ones
+    // recoloured, at both widths, default and default-rm.
+    const real = loadBoards(BOARDS);
+    const article = real.sections.rows.find(
+      (r) => r.id === "post-work/article"
+    )!;
+    for (const width of ["1440", "390"] as const)
+      for (const state of ["default", "default-rm"]) {
+        const src = article.sources[width]!;
+        const rowOf = (board: string, at: string) =>
+          real.spec.boards[board].captures[at].rows["post-work/article"]!;
+        const dark = rowOf(src.dark.board, `dark/${state}`);
+        const lit = rowOf(src.light.board, `light/${state}`);
+        expect(dark.keys.length, `${width} ${state}`).toBe(24);
+        expect(
+          themeDiffers(dark, lit, `${src.light.board} light/${state}`),
+          `${width} ${state}`
+        ).toBeNull();
+      }
+  });
+
+  test("site motion is bound to a key by element", () => {
+    chromiumOnly();
+    // PRV-34 final round, rule 5 (Sol's probe): the frame takes out the
+    // site's text:0, so text:1 is renumbered text:0. An earlier animation
+    // named text:0, on an element no key is now (or one the frame took
+    // out), must not stand for the renumbered text:1's motion.
+    const where = { state: "default", width: "1440", theme: "light" };
+    const renames = new Map<string, string | null>([
+      ["frame:0", "frame F1"],
+      ["text:0", null],
+      ["text:1", "text:0"],
+    ]);
+    const keyEls = { "frame:0": 5, "text:0": 6, "text:1": 7 };
+    const board: Motion[] = [
+      { row: "s", key: "text:0", name: "rise", duration: 300, direction: "in" },
+    ];
+    const early = (at: number): Motion => ({
+      row: "s",
+      key: "text:0",
+      name: "animate:early",
+      duration: 300,
+      direction: "in",
+      in: [at, 1],
+      at,
+    });
+    const lines = (site: Motion[]) => {
+      const bound = boundMotion("s", where, site, renames, [5], keyEls);
+      return [
+        ...bound.failures,
+        ...compareMotion("s", where, board, bound.motion),
+      ].map(describeFailure);
+    };
+    expect(lines([early(99)])).toEqual([
+      "s [default, 1440, light] motion text:0 animate:early unbound: expected a key the frame rows leave, by element, got in on an element no key is now",
+      "s [default, 1440, light] motion text:0 rise: expected in 300ms, got does not run",
+    ]);
+    // An element the frame took out, though its animation played outside it.
+    expect(lines([{ ...early(6), in: [3, 1] }])).toEqual([
+      "s [default, 1440, light] motion text:0 animate:early unbound: expected a key the frame rows leave, by element, got in on text:0, taken out with a frame",
+      "s [default, 1440, light] motion text:0 rise: expected in 300ms, got does not run",
+    ]);
+    // The renumbered key's own animation is bound to it and compared.
+    expect(lines([{ ...early(7), key: "text:1", in: [7, 1] }])).toEqual([]);
+  });
+
+  test("a frame row holds only where the markup is the board", () => {
+    chromiumOnly();
+    // PRV-34 fix #5: in the markup a note is inside the figure, but the
+    // board's state moved it below, keeping its key, label and copy order.
+    // The site keeps it inside, so leaving it out on both sides would pass;
+    // the row is refused instead.
+    const ref = synthRow(
+      [0, 0, 100, 400],
+      [
+        synthKey("frame:0", [0, 100, 100, 200], true),
+        synthKey("text:0", [0, 310, 100, 20]),
+      ]
+    );
+    const markup = synthRow(ref.box, [
+      synthKey("frame:0", [0, 100, 100, 200], true),
+      synthKey("text:0", [0, 250, 100, 20]),
+    ]);
+    const still = synthStill(markup, { F1: ["frame:0", [0, 100, 100, 200]] });
+    expect(still.frames!.F1.inner).toEqual(["text:0"]);
+    const site = synthStill(
+      synthRow(ref.box, [
+        synthKey("frame:0", [0, 100, 100, 200], true),
+        synthKey("text:0", [0, 250, 100, 20]),
+      ]),
+      { F1: ["frame:0", [0, 100, 100, 200]] }
+    );
+    const row = { ...FRAME_ROW, section: ["s"] };
+    expect(framedLines(row, ref, still, site)).toEqual([
+      "s [default, 1440, light] frame F1 board: expected the keys inside figure inside it in spec.json, got text:0 is outside it",
+    ]);
+    // A state the board runs steps for is refused by name.
+    const where = { state: "open", width: "1440", theme: "light" };
+    const inside = synthStill(ref, { F1: ["frame:0", [0, 100, 100, 200]] });
+    expect(
+      resolveFrames("s", where, [row], ref, inside, inside, null).failures
+    ).toEqual([]);
+    expect(
+      resolveFrames(
+        "s",
+        where,
+        [row],
+        ref,
+        inside,
+        inside,
+        'the board runs "Open" for open'
+      ).failures.map(describeFailure)
+    ).toEqual([
+      's [open, 1440, light] frame F1 board: expected a state the committed markup shows, got the board runs "Open" for open',
+    ]);
+  });
+
+  test("a frame row is refused beside a key deviation", () => {
+    chromiumOnly();
+    // PRV-34 fix #7, Sol's probe: a signed row drops the board's text:1
+    // ("Same", y 300). The site keeps that one and loses the next "Same"
+    // (y 360), unsigned. Renumbered past the frame, the signed row would
+    // drop the wrong one and hide the loss; the frame row is refused, and
+    // the section is compared as signed.
+    const same = (key: string, y: number): KeyMeasure => ({
+      ...synthKey(key, [0, y, 100, 20]),
+      label: "Same",
+    });
+    const other = (key: string): KeyMeasure => ({
+      ...synthKey(key, [0, 420, 100, 20]),
+      label: "Other",
+    });
+    const inside = { ...synthKey("text:0", [0, 60, 100, 20]), label: "X" };
+    const frame = synthKey("frame:0", [0, 50, 100, 200], true);
+    const board = synthRow(
+      [0, 0, 100, 500],
+      [frame, inside, same("text:1", 300), same("text:2", 360), other("text:3")]
+    );
+    const at: Record<string, [string, Box4]> = {
+      F1: ["frame:0", [0, 50, 100, 200]],
+    };
+    const still = synthStill(board, at);
+    const site = synthStill(
+      synthRow(
+        [0, 0, 100, 500],
+        [frame, inside, same("text:1", 300), other("text:2")]
+      ),
+      at
+    );
+    const where = { state: "default", width: "1440", theme: "light" };
+    const row = { ...FRAME_ROW, section: ["s"] };
+    const signed: Deviation = {
+      ...FRAME_ROW,
+      id: "D9",
+      section: ["s"],
+      property: "key text:1",
+      board: "Same",
+      built: "absent",
+    };
+    const active = [row, signed];
+    expect(keyRowsFor(active, "s", where)).toEqual([signed]);
+    // A gap after a section names no key; a key row elsewhere is not here.
+    expect(
+      keyRowsFor(
+        [
+          { ...signed, property: "gap after s/top" },
+          { ...signed, section: ["t"] },
+          { ...signed, property: "gap text:0 to text:1" },
+          { ...signed, property: "motion text:0 fade-in" },
+        ],
+        "s",
+        where
+      ).map((d) => d.property)
+    ).toEqual(["gap text:0 to text:1", "motion text:0 fade-in"]);
+    const resolved = resolveFrames(
+      "s",
+      where,
+      [row],
+      board,
+      still,
+      site,
+      null,
+      keyRowsFor(active, "s", where)
+    );
+    expect(resolved.frames).toEqual([]);
+    const lines = [
+      ...resolved.failures,
+      ...compareRow(
+        "s",
+        where,
+        applyToReference(board, "s", where, active),
+        site
+      ),
+    ].map(describeFailure);
+    expect(lines).toEqual([
+      "s [default, 1440, light] frame F1: expected no deviation naming a key by its number here, got D9 (key text:1)",
+      "s [default, 1440, light] key text:1 y: expected 360, got 300",
+      "s [default, 1440, light] gap text:0 to text:1: expected 280, got 220",
+      "s [default, 1440, light] gap text:1 to text:2: expected 40, got 100",
+    ]);
+  });
+
+  test("a frame row is checked where its section is missing", () => {
+    chromiumOnly();
+    // PRV-34 fix #8: a side without the section has no element for the row.
+    const m = synthStill(
+      synthRow([0, 0, 100, 400], [synthKey("frame:0", [0, 100, 100, 200])]),
+      { F1: ["frame:0", [0, 100, 100, 200]] }
+    );
+    const where = { state: "default", width: "1440", theme: "light" };
+    const row = { ...FRAME_ROW, section: ["s"] };
+    const lines = (ref: RowMeasure | null, site: RowMeasure | null) =>
+      resolveFrames("s", where, [row], ref, m, site).failures.map(
+        describeFailure
+      );
+    expect(lines(m, m)).toEqual([]);
+    expect(lines(m, null)).toEqual([
+      "s [default, 1440, light] frame F1 built: expected one element matching figure, got no element",
+    ]);
+    expect(lines(null, m)).toEqual([
+      "s [default, 1440, light] frame F1 board: expected one element matching figure, got no element",
+    ]);
+  });
+
+  test("D17 is the owner's signed frame row", async ({ browser }) => {
+    chromiumOnly();
+    test.setTimeout(10 * 60_000);
+    const boards = loadBoards(BOARDS);
+    const d17 = boards.deviations.find((d) => d.id === "D17");
+    expect(d17, "D17 in the committed register").toBeDefined();
+    // Every cell as AC4 writes it, in the register's text and as parsed.
+    expect(d17Problems(d17!)).toEqual([]);
+    expect(isAccepted(d17!)).toBe(true);
+    const text = readFileSync(path.join(BOARDS, "deviations.md"), "utf8");
+    expect(text.split("\n").filter((l) => /^\|\s*D17\s*\|/.test(l))).toEqual([
+      D17_LINE,
+    ]);
+    // Planted: a change to any one cell is caught.
+    for (const [field, value] of [
+      ["section", ["post-work/toc"]],
+      ["state", ["default"]],
+      ["width", ["1440"]],
+      ["theme", ["light"]],
+      ["property", "copy"],
+      ["board", "figure, figcaption"],
+      ["built", "figure"],
+      ["from", "the post's diagram"],
+      ["accepted", "owner, 2026-12-02"],
+      ["expires", "PRV-14"],
+    ] as const)
+      expect(d17Problems({ ...d17!, [field]: value }), field).toEqual([field]);
+    // The register's header list describes the kind.
+    const prose = text
+      .split("\n")
+      .filter((l) => !l.trim().startsWith("|"))
+      .join("\n");
+    expect(prose).toMatch(/^- `frame` rows compare one element as a frame\./m);
+    // Each work-post board holds one figure, the diagram's frame.
+    const row = boards.sections.rows.find((r) => r.id === "post-work/article")!;
+    for (const width of WIDTHS)
+      for (const theme of THEMES) {
+        const board = row.sources[width]![theme].board;
+        const html = readFileSync(path.join(BOARDS, board), "utf8");
+        expect(html.match(/<figure[\s>]/g), board).toHaveLength(1);
+        // Its selector picks that figure in the article, the reference's
+        // frame:1, from the markup the reference measured.
+        const ref =
+          boards.spec.boards[board].captures[`${theme}/default`].rows[row.id]!;
+        const still = await stillRow(browser, boards, board, width, row, [
+          { id: "D17", selector: d17!.board },
+          { id: "two", selector: "figure, figcaption" },
+          { id: "built", selector: d17!.built },
+        ]);
+        expect(still, `${board} ${width} ${theme}`).not.toBeNull();
+        expect(stillDiffers(ref, still!)).toBeNull();
+        expect(still!.frames!.D17).toMatchObject({ count: 1, key: "frame:1" });
+        expect(ref.keys.find((k) => k.key === "frame:1")!.label).toMatch(
+          /^Bill due \(with due date\)/
+        );
+        // Planted: a selector that picks two elements, or none, is counted
+        // as such (the board marks nothing aria-busy, so the built selector
+        // also picks its one figure).
+        expect(still!.frames!.two.count).toBe(2);
+        expect(still!.frames!.built.count).toBe(1);
+        const none = await stillRow(browser, boards, board, width, row, [
+          { id: "D17", selector: "figure[aria-busy]" },
+        ]);
+        expect(none!.frames!.D17.count).toBe(0);
+      }
+  });
+
+  test("PRV-34 changes only scoped paths", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv34(range), PRV34_ONLY);
+    const fork = forkOf(range!);
+    const changed = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${range!.base}...${range!.head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    expect(changed).toContain(PRV34_TICKET);
+    const show = (sha: string, p: string) => git(["show", `${sha}:${p}`]);
+    const was = show(fork, REGISTER);
+    const now = show(range!.head, REGISTER);
+    expect(prv34Problems(changed, was, now)).toEqual([]);
+    // The references, the manifest and the sections as at the base.
+    const object = (sha: string, p: string) =>
+      git(["rev-parse", `${sha}:${p}`]).trim();
+    for (const p of [
+      "docs/boards/spec.json",
+      "docs/boards/ref",
+      "docs/boards/manifest.json",
+      "docs/boards/sections.json",
+    ])
+      expect(object(range!.head, p), p).toBe(object(fork, p));
+    // The tolerances as at the base.
+    const compareTs = "scripts/boards/compare.ts";
+    expect(tolerances(show(range!.head, compareTs))).toBe(
+      tolerances(show(fork, compareTs))
+    );
+    // Planted: a path outside the scope, a changed row besides D17, an edit
+    // to the prose besides the kind, and a changed tolerance are reported.
+    expect(
+      prv34Problems([...changed, "components/blog/Mermaid.tsx"], was, now)
+    ).toEqual(["components/blog/Mermaid.tsx: outside PRV-34's scope"]);
+    expect(
+      prv34Problems([...changed, "docs/boards/spec.json"], was, now)
+    ).toEqual(["docs/boards/spec.json: outside PRV-34's scope"]);
+    const d1 = now.split("\n").find((l) => /^\|\s*D1\s*\|/.test(l))!;
+    expect(
+      prv34Problems(
+        changed,
+        was,
+        now.replace(d1, d1.replace("| - |", "| PRV-6 |"))
+      )
+    ).toEqual([`${REGISTER}: changes beyond the frame kind and D17`]);
+    expect(
+      prv34Problems(
+        changed,
+        was,
+        now.replace(
+          "PRV-22 seeds the rows below.",
+          "PRV-22 seeded the rows below."
+        )
+      )
+    ).toEqual([`${REGISTER}: changes beyond the frame kind and D17`]);
+    const head = show(range!.head, compareTs);
+    expect(tolerances(head.replace("key: 2,", "key: 3,"))).not.toBe(
+      tolerances(head)
+    );
   });
 
   test("PRV-30 changes only scoped paths", () => {
@@ -5922,6 +8262,7 @@ const NO_VIEW_TRANSITION =
   'Object.defineProperty(document, "startViewTransition", { value: undefined });';
 
 type Want = Partial<Omit<Failure, "property">> & { property: string | RegExp };
+type Box4 = [number, number, number, number];
 type CheckOptionsBoards = Parameters<typeof checkSite>[0]["boards"];
 
 /** PRV-31's ticket. */
@@ -6695,6 +9036,180 @@ function blobAt(sha: string, rel: string): Buffer {
   return out.stdout;
 }
 
+const PRV34_TICKET = "docs/tickets/PRV-34.md";
+const PRV34_ONLY = "PRV-34's checks run on the PR that adds its ticket";
+const REGISTER = "docs/boards/deviations.md";
+
+/** Whether the run is PRV-34's PR: its head adds the ticket. */
+const onPrv34 = (range: PrRange | null) =>
+  !!range &&
+  !existsAt(range.base, PRV34_TICKET) &&
+  existsAt(range.head, PRV34_TICKET);
+
+/**
+ * PRV-34's scope: scripts/boards/ and the fidelity spec it feeds, the
+ * register, the harness and the ticket.
+ */
+const inPrv34Scope = (f: string) =>
+  f.startsWith("scripts/boards/") ||
+  [
+    "e2e/fidelity.spec.ts",
+    REGISTER,
+    "e2e/fidelity-harness.spec.ts",
+    PRV34_TICKET,
+  ].includes(f);
+
+/**
+ * What PRV-34's PR changes beyond its scope: each path outside it, and a
+ * register that is not the base's text with the frame kind's description
+ * added right before the catch-all property line and D17 added as the last
+ * row.
+ */
+function prv34Problems(changed: string[], was: string, now: string): string[] {
+  const out = changed
+    .filter((f) => !inPrv34Scope(f))
+    .map((f) => `${f}: outside PRV-34's scope`);
+  const lines = now.split("\n");
+  const start = lines.findIndex((l) => l.startsWith("- `frame` rows"));
+  const end = lines.findIndex((l, i) => i > start && !l.startsWith("  "));
+  const row = lines.findIndex((l) => /^\|\s*D17\s*\|/.test(l));
+  const last = lines.map((l) => l.startsWith("|")).lastIndexOf(true);
+  if (
+    start < 0 ||
+    !lines[end]?.startsWith("- Any other property") ||
+    row !== last ||
+    lines[row] !== D17_LINE ||
+    lines.filter((_, i) => (i < start || i >= end) && i !== row).join("\n") !==
+      was
+  )
+    out.push(`${REGISTER}: changes beyond the frame kind and D17`);
+  return out;
+}
+
+/** The TOLERANCE block of a compare.ts. */
+const tolerances = (source: string) =>
+  /export const TOLERANCE = \{[^}]*\} as const;/.exec(source)?.[0] ?? "none";
+
+/** A synthetic key for the pure frame-row tests. */
+const synthKey = (key: string, box: Box4, ratio = false): KeyMeasure => ({
+  key,
+  label: key,
+  box,
+  color: "rgba(0, 0, 0, 1)",
+  background: "rgba(0, 0, 0, 0)",
+  border: "none",
+  radius: "0px",
+  ...(ratio ? { ratio: Math.round((box[2] / box[3]) * 10000) / 10000 } : {}),
+});
+/** A synthetic row measure. */
+const synthRow = (
+  box: Box4,
+  keys: KeyMeasure[],
+  copy = "Copy"
+): RowMeasure => ({
+  box,
+  copy,
+  keys,
+  order: 0,
+  shows: { photos: [], slides: [], scroll: [], pressed: [] },
+});
+/**
+ * A row measure with its frame rows resolved: for each id, the key it is and
+ * its box; the keys inside a frame are those whose box lies within it.
+ */
+const synthStill = (
+  m: RowMeasure,
+  frames: Record<string, [string | null, Box4]>,
+  frameCopy = m.copy
+): RowMeasure => ({
+  ...m,
+  frames: Object.fromEntries(
+    Object.entries(frames).map(([id, [key, box]]) => [
+      id,
+      {
+        count: 1,
+        box,
+        key,
+        inner: m.keys
+          .filter(
+            (k) =>
+              k.key !== key &&
+              k.box[0] >= box[0] &&
+              k.box[1] >= box[1] &&
+              k.box[0] + k.box[2] <= box[0] + box[2] &&
+              k.box[1] + k.box[3] <= box[1] + box[3]
+          )
+          .map((k) => k.key),
+      },
+    ])
+  ),
+  frameCopy,
+});
+/** One section compared as the check compares a row with frame rows. */
+function framedLines(
+  rows: Deviation | Deviation[],
+  ref: RowMeasure,
+  still: RowMeasure,
+  site: RowMeasure,
+  where: Where = { state: "default", width: "1440", theme: "light" }
+): string[] {
+  const list = Array.isArray(rows) ? rows : [rows];
+  const section = list[0].section[0];
+  const { frames, failures } = resolveFrames(
+    section,
+    where,
+    list,
+    ref,
+    still,
+    site
+  );
+  if (!frames.length) return failures.map(describeFailure);
+  const framed = framedRows(frames, ref, still, site);
+  return [
+    ...failures,
+    ...compareRow(section, where, framed.board, framed.site),
+    ...compareFrames(section, where, frames),
+  ].map(describeFailure);
+}
+
+/** A frame row for the page-level tests: the figure on each side. */
+const FRAME_ROW: Deviation = {
+  id: "F1",
+  section: ["fx/gallery"],
+  state: ["default"],
+  width: ["1440"],
+  theme: ["light"],
+  property: "frame",
+  board: "figure",
+  built: "figure",
+  from: "harness",
+  accepted: "owner, 2026-12-01",
+  expires: null,
+};
+
+/** D17 as AC4 writes it, with the owner's default-rm of 2026-12-02. */
+const D17: Deviation = {
+  id: "D17",
+  section: ["post-work/article"],
+  state: ["default", "default-rm"],
+  width: ["1440", "390"],
+  theme: ["light", "dark"],
+  property: "frame",
+  board: "figure",
+  built: "figure:not([aria-busy])",
+  from: "the post's diagram is Mermaid generated from its own MDX; the board draws a static flowchart (owner, 2026-12-01) (default-rm added by the owner, 2026-12-02)",
+  accepted: "owner, 2026-12-01",
+  expires: null,
+};
+const D17_LINE =
+  "| D17 | post-work/article | default, default-rm | 1440, 390 | light, dark | `frame` | `figure` | `figure:not([aria-busy])` | the post's diagram is Mermaid generated from its own MDX; the board draws a static flowchart (owner, 2026-12-01) (default-rm added by the owner, 2026-12-02) | owner, 2026-12-01 | - |";
+
+/** The fields in which a register row differs from D17 as AC4 writes it. */
+const d17Problems = (d: Deviation) =>
+  (Object.keys(D17) as (keyof Deviation)[]).filter(
+    (k) => !isDeepStrictEqual(d[k], D17[k])
+  );
+
 const PRV30_TICKET = "docs/tickets/PRV-30.md";
 const PRV30_ONLY = "PRV-30's checks run on the PR that adds its ticket";
 /** Where AC4 lets PRV-30's PR change files: any path under it. */
@@ -6870,6 +9385,30 @@ function d9HeaderKept(
 }
 
 /**
+ * PRV-36: a merge that lifts only D19, read where D11 is pending on both
+ * sides, on one of D19's interiors, which D11 leaves undrawn on both sides.
+ * Only this case is skipped as a control in expiryVariantChecks.
+ */
+function d11HidesD19Interior(
+  row: string,
+  lifted: string[],
+  a: { pending: string[] },
+  b: { pending: string[] },
+  ca: Capture,
+  cb: Capture
+): boolean {
+  return (
+    D19_INTERIORS.includes(row) &&
+    lifted.length === 1 &&
+    lifted[0] === "D19" &&
+    a.pending.includes("D11") &&
+    b.pending.includes("D11") &&
+    !ca.rows[row] &&
+    !cb.rows[row]
+  );
+}
+
+/**
  * AC2 over a boards directory: every variant the check reads, per board,
  * theme, state and motion setting, judged against the register and against
  * its controls. Returns the problems, the deviations each merge reveals and
@@ -7023,6 +9562,15 @@ function expiryVariantChecks(boards: BoardsDir) {
                   byId(id).section.filter(onBoard)
                 )
               )) {
+                // D11 removes the Finance, Sites and Testing plates'
+                // contents until PRV-6, so where it is pending on both sides
+                // D19's interiors are undrawn and lifting D19 shows nothing:
+                // that is no control. Any other row missing on both sides
+                // still counts.
+                if (
+                  d11HidesD19Interior(r, [...lifted, ...copies], a, b, ca, cb)
+                )
+                  continue;
                 const merge = `${where.state} +${t} [${[...lifted, ...copies].join("+")}] ${r}`;
                 const g = `${family(bt)} ${merge}`;
                 const c = controls.get(g) ?? {
@@ -7682,4 +10230,557 @@ async function prv30RegeneratesExactly(range: PrRange) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** PRV-36's ticket: its PR-boundary checks run on the PR that adds it. */
+const PRV36_TICKET = "docs/tickets/PRV-36.md";
+const PRV36_ONLY = "PRV-36's checks run on the PR that adds its ticket";
+/** The paths PRV-36's PR may change, beside the range boards' ref/ files. */
+const PRV36_SCOPE = [
+  "docs/boards/deviations.md",
+  "docs/boards/sections.json",
+  "docs/boards/spec.json",
+  "e2e/fidelity-harness.spec.ts",
+  PRV36_TICKET,
+];
+/**
+ * The main commit PRV-36 rebased onto (PRV-5's merge, after PRV-34), where
+ * AC6 counts its keys.
+ */
+const PRV36_COUNTED_BASE = "9804df42b0a2941ca81fbf58294fba17fa7ab3ad";
+/** The capture keys D19 adds at PRV36_COUNTED_BASE (AC6). */
+const PRV36_ADDED_AT_COUNTED_BASE = 120;
+/**
+ * The interiors D19 covers and the states each is drawn and compared in
+ * (each with its reduced-motion variant), the same at 1440 and 390.
+ */
+const D19_CELLS: Record<string, string[]> = {
+  "home/plate-finance-interior": ["tab-finance", "plate-next"],
+  "home/plate-sites-interior": ["tab-sites"],
+  "home/plate-testing-interior": ["tab-testing", "plate-prev"],
+};
+const D19_INTERIORS = Object.keys(D19_CELLS);
+/** The lab interiors: their plates draw no credit line, so D19 skips them. */
+const LAB_INTERIORS = [
+  "home/plate-mobile-interior",
+  "home/plate-ai-interior",
+  "home/plate-3d-interior",
+];
+/** D19's line in the register, exactly as signed (owner, 2026-12-02). */
+const D19_ROW =
+  '| D19 | home/plate-finance-interior, home/plate-sites-interior, home/plate-testing-interior | tab-finance, tab-finance-rm, plate-next, plate-next-rm, tab-sites, tab-sites-rm, tab-testing, tab-testing-rm, plate-prev, plate-prev-rm | 1440, 390 | light, dark | `later` | `a[href="#seth"], a[href="#christine"]` | `text` | each plate\'s credit line ships as plain text until PRV-8 links the names (owner, 2026-12-02: "Only the three with the line") | owner, 2026-12-02 | PRV-8 |';
+/** D19 as the owner signed it (2026-12-02): every cell, its expiry included. */
+const D19_SIGNED: Deviation = {
+  id: "D19",
+  section: D19_INTERIORS,
+  state: Object.values(D19_CELLS)
+    .flat()
+    .flatMap((s) => [s, `${s}-rm`]),
+  width: ["1440", "390"],
+  theme: ["light", "dark"],
+  property: "later",
+  board: 'a[href="#seth"], a[href="#christine"]',
+  built: "text",
+  from: 'each plate\'s credit line ships as plain text until PRV-8 links the names (owner, 2026-12-02: "Only the three with the line")',
+  accepted: "owner, 2026-12-02",
+  expires: "PRV-8",
+};
+/** The later entry each D19 interior carries, as the Dashboards plate's. */
+const D19_ENTRY: Later = {
+  ticket: "PRV-8",
+  hide: [{ selector: 'a[href="#seth"], a[href="#christine"]', mode: "unwrap" }],
+};
+
+/** Whether the run is PRV-36's PR: its head adds the ticket. */
+const onPrv36 = (range: PrRange | null) =>
+  !!range &&
+  !existsAt(range.base, PRV36_TICKET) &&
+  existsAt(range.head, PRV36_TICKET);
+
+/** How a register's D19 differs from the signed row, one line per cell. */
+function d19Problems(deviations: Deviation[]): string[] {
+  const d = deviations.find((x) => x.id === "D19");
+  if (!d) return ["D19 is not in the register"];
+  return (Object.keys(D19_SIGNED) as (keyof Deviation)[])
+    .filter((k) => JSON.stringify(d[k]) !== JSON.stringify(D19_SIGNED[k]))
+    .map(
+      (k) =>
+        `D19 ${k}: expected ${JSON.stringify(D19_SIGNED[k])}, got ${JSON.stringify(d[k])}`
+    );
+}
+
+/**
+ * Where D19's line sits: after D16's, as the register's last row (rows
+ * added before it, such as PRV-34's D17, keep their place).
+ */
+function d19PlaceProblems(lines: string[]): string[] {
+  const at = lines.indexOf(D19_ROW);
+  const d16 = lines.findIndex((l) => l.startsWith("| D16 |"));
+  const out: string[] = [];
+  if (at < 0) return ["deviations.md: D19's signed line is missing"];
+  if (d16 < 0 || d16 > at) out.push("deviations.md: D19 does not follow D16");
+  if (lines[at + 1]?.startsWith("|"))
+    out.push("deviations.md: D19 is not the register's last row");
+  return out;
+}
+
+/** Every D19 cell: interior, width, theme and state (reduced motion too). */
+function d19Cells() {
+  const out: {
+    id: string;
+    width: Width;
+    theme: Theme;
+    state: string;
+    rm: boolean;
+  }[] = [];
+  for (const id of D19_INTERIORS)
+    for (const width of WIDTHS)
+      for (const theme of THEMES)
+        for (const state of D19_CELLS[id])
+          for (const rm of [false, true])
+            out.push({ id, width, theme, state, rm });
+  return out;
+}
+
+/** Sections with D19's three later entries taken out, as at PRV-36's base. */
+function withoutD19(sections: Sections): Sections {
+  const out = structuredClone(sections);
+  for (const row of out.rows) {
+    if (!D19_INTERIORS.includes(row.id) || !row.later) continue;
+    row.later = row.later.filter(
+      (l) => JSON.stringify(l) !== JSON.stringify(D19_ENTRY)
+    );
+    if (!row.later.length) delete row.later;
+  }
+  return out;
+}
+
+/** A capture key's parts: theme, state, pending deviations, reduced motion. */
+function keyParts(key: string) {
+  const m = /^([^/]+)\/(.+?)(?:\+pre-([^-]+))?(-rm)?$/.exec(key);
+  if (!m) throw new Error(`not a capture key: ${key}`);
+  return {
+    theme: m[1],
+    state: m[2],
+    pending: m[3]?.split("+") ?? [],
+    rm: !!m[4],
+  };
+}
+
+const isCredit = (k: KeyMeasure) =>
+  k.key.startsWith("control:") &&
+  (k.label === "Seth" || k.label === "Christine");
+
+/**
+ * How an interior's entry in a D19 variant differs from its twin's (the same
+ * key without D19), beyond losing the Seth and Christine controls and the
+ * gaps they make: its copy, order and what it shows are the twin's, its box
+ * and every other key within the key tolerance, the remaining controls
+ * renumbered in order. The twin must link both names.
+ */
+function creditProblems(
+  at: string,
+  was: RowMeasure | null | undefined,
+  now: RowMeasure | null | undefined
+): string[] {
+  if (!was || !now) return was || now ? [`${at}: drawn on one side only`] : [];
+  const out: string[] = [];
+  const labels = was.keys.filter(isCredit).map((k) => k.label);
+  if (labels.join(",") !== "Seth,Christine")
+    out.push(`${at}: the twin links [${labels.join(", ")}]`);
+  if (now.keys.some(isCredit)) out.push(`${at}: still counts a credit link`);
+  if (now.copy !== was.copy) out.push(`${at}: its copy differs`);
+  if (now.order !== was.order) out.push(`${at}: its order differs`);
+  if (JSON.stringify(now.shows) !== JSON.stringify(was.shows))
+    out.push(`${at}: what it shows differs`);
+  if (now.box.some((v, i) => Math.abs(v - was.box[i]) > TOLERANCE.key))
+    out.push(`${at}: its box moves`);
+  let control = 0;
+  const want = was.keys
+    .filter((k) => !isCredit(k))
+    .map((k) =>
+      k.key.startsWith("control:") ? { ...k, key: `control:${control++}` } : k
+    );
+  if (want.length !== now.keys.length)
+    out.push(`${at}: ${now.keys.length} keys, want ${want.length}`);
+  want.forEach((w, i) => {
+    const k = now.keys[i];
+    if (!k) return;
+    const rest = (x: KeyMeasure) => JSON.stringify({ ...x, box: null });
+    if (rest(k) !== rest(w)) out.push(`${at} ${w.key} ${w.label}: differs`);
+    else if (keyDrift(w, k).length)
+      out.push(
+        `${at} ${w.key} ${w.label}: moves on ${keyDrift(w, k).join(", ")}`
+      );
+  });
+  return out;
+}
+
+/**
+ * A parent row's shot in a D19 variant and its twin's, with the interior's
+ * credit line in the shot's pixels: the one place the two may differ.
+ */
+interface UnderlinePair {
+  at: string;
+  shot: string;
+  twinShot: string;
+  credit: [number, number, number, number];
+}
+
+/** The rows whose shots draw an interior: the range and its plate. */
+const d19Parents = (interior: string) => [
+  "home/range",
+  interior.replace(/-interior$/, ""),
+];
+
+/**
+ * AC3 on committed references: every capture key the plan adds with D19
+ * pending, against its twin (the same key without D19). The D19 interiors,
+ * in their listed cells, lose only the credit links (creditProblems). The
+ * rows whose shots draw that interior (the range and its plate) equal the
+ * twin's in every field but `shot` and `shotSha`; where their shots differ,
+ * the pair is returned for the pixel check (underlineProblems). Every other
+ * entry, and the capture's motion, palette and frame, equal the twin's byte
+ * for byte (amendment, 2026-12-02).
+ */
+function d19TwinProblems(inputs: BoardInputs): {
+  problems: string[];
+  pairs: UnderlinePair[];
+} {
+  const out: string[] = [];
+  const pairs = new Map<string, UnderlinePair>();
+  const noShot = (r: RowMeasure | null | undefined) =>
+    JSON.stringify(r, (k, v: unknown) =>
+      k === "shot" || k === "shotSha" ? undefined : v
+    );
+  for (const board of RANGE_BOARDS) {
+    const pin = inputs.manifest.boards[board];
+    const captures = inputs.spec.boards[board].captures;
+    for (const bt of boardThemes(inputs.sections, board, pin.width))
+      for (const plan of plannedCaptures(
+        inputs.sections,
+        bt,
+        inputs.register
+      )) {
+        if (!plan.pending.includes("D19")) continue;
+        const twinKey = keyWithout(plan.key, "D19");
+        const now = captures[plan.key];
+        const was = captures[twinKey];
+        const at = `${board} ${plan.key}`;
+        if (!now || !was) {
+          out.push(`${at}: ${now ? `no twin ${twinKey}` : "missing"}`);
+          continue;
+        }
+        const { rows: nowRows, ...nowRest } = now;
+        const { rows: wasRows, ...wasRest } = was;
+        if (JSON.stringify(nowRest) !== JSON.stringify(wasRest))
+          out.push(
+            `${at}: its motion, palette or frame differs from ${twinKey}`
+          );
+        const state = stateName(plan.state, { rm: plan.rm });
+        const inCell = (id: string) =>
+          D19_INTERIORS.includes(id) &&
+          D19_CELLS[id].flatMap((s) => [s, `${s}-rm`]).includes(state);
+        const interior = D19_INTERIORS.find((id) => inCell(id) && nowRows[id]);
+        for (const id of new Set([
+          ...Object.keys(wasRows),
+          ...Object.keys(nowRows),
+        ])) {
+          const now = nowRows[id];
+          const was = wasRows[id];
+          if (inCell(id)) out.push(...creditProblems(`${at} ${id}`, was, now));
+          else if (JSON.stringify(now) === JSON.stringify(was)) continue;
+          else if (
+            !interior ||
+            !d19Parents(interior).includes(id) ||
+            noShot(now) !== noShot(was)
+          )
+            out.push(`${at} ${id}: differs from ${twinKey}`);
+          else {
+            // The credit line in this row's shot: the interior's text key,
+            // moved from the interior's box into the parent's.
+            const line = nowRows[interior]!.keys.find(
+              (k) => k.label === CREDIT
+            );
+            if (!line || !now!.shot || !was!.shot) {
+              out.push(`${at} ${id}: its shot differs, no credit line`);
+              continue;
+            }
+            const box = nowRows[interior]!.box;
+            pairs.set(`${now!.shot} ${was!.shot}`, {
+              at: `${at} ${id}`,
+              shot: now!.shot,
+              twinShot: was!.shot,
+              credit: [
+                box[0] + line.box[0] - now!.box[0],
+                box[1] + line.box[1] - now!.box[1],
+                line.box[2],
+                line.box[3],
+              ],
+            });
+          }
+        }
+      }
+  }
+  return { problems: out, pairs: [...pairs.values()] };
+}
+
+/** At most this many pixels differ strongly: the two names' underlines. */
+const UNDERLINE_PIXELS = 90;
+/** A channel difference above this is drawn, not lossy re-encoding noise. */
+const UNDERLINE_LEVELS = 48;
+
+/**
+ * The pixel check on each parent pair: the two shots, decoded in Chromium,
+ * differ by more than UNDERLINE_LEVELS in at most UNDERLINE_PIXELS pixels,
+ * all in one pixel row inside the interior's credit line. Everything else
+ * is lossy WebP re-encoding noise below that level.
+ */
+async function underlineProblems(
+  browser: Browser,
+  pairs: UnderlinePair[],
+  file: (shot: string) => Buffer
+): Promise<string[]> {
+  const out: string[] = [];
+  const page = await browser.newPage();
+  try {
+    for (const p of pairs) {
+      const strong = await page.evaluate(
+        async ({ a, b, level }) => {
+          const decode = async (b64: string) => {
+            const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+            const bmp = await createImageBitmap(
+              new Blob([bytes], { type: "image/webp" })
+            );
+            const canvas = new OffscreenCanvas(bmp.width, bmp.height);
+            const ctx = canvas.getContext("2d")!;
+            ctx.drawImage(bmp, 0, 0);
+            return ctx.getImageData(0, 0, bmp.width, bmp.height);
+          };
+          const x = await decode(a);
+          const y = await decode(b);
+          if (x.width !== y.width || x.height !== y.height)
+            return { size: false, n: 0, x0: 0, y0: 0, x1: 0, y1: 0 };
+          let n = 0;
+          let [x0, y0, x1, y1] = [Infinity, Infinity, -1, -1];
+          for (let i = 0; i < x.data.length; i += 4) {
+            let d = 0;
+            for (let c = 0; c < 3; c++)
+              d = Math.max(d, Math.abs(x.data[i + c] - y.data[i + c]));
+            if (d <= level) continue;
+            n++;
+            const px = (i / 4) % x.width;
+            const py = Math.floor(i / 4 / x.width);
+            [x0, y0] = [Math.min(x0, px), Math.min(y0, py)];
+            [x1, y1] = [Math.max(x1, px), Math.max(y1, py)];
+          }
+          return { size: true, n, x0, y0, x1, y1 };
+        },
+        {
+          a: file(p.shot).toString("base64"),
+          b: file(p.twinShot).toString("base64"),
+          level: UNDERLINE_LEVELS,
+        }
+      );
+      const [cx, cy, cw, ch] = p.credit;
+      if (!strong.size) out.push(`${p.at}: its shot's size differs`);
+      else if (strong.n > UNDERLINE_PIXELS)
+        out.push(`${p.at}: ${strong.n} pixels differ strongly`);
+      else if (
+        strong.n &&
+        (strong.y0 !== strong.y1 ||
+          strong.x0 < cx ||
+          strong.x1 > cx + cw ||
+          strong.y0 < cy ||
+          strong.y1 > cy + ch)
+      )
+        out.push(
+          `${p.at}: strong pixels ${strong.x0},${strong.y0}-${strong.x1},${strong.y1} outside the credit line ${p.credit.join(",")} or over several rows`
+        );
+    }
+  } finally {
+    await page.close();
+  }
+  return out;
+}
+
+/**
+ * What PRV-36's PR changed in the committed references, judged with each
+ * side's own planner: the boards whose plans differ, the capture keys the
+ * head adds, the shots it re-files, and every problem. Only D19 variants are
+ * added (each with D19 pending); no capture is dropped or re-planned; every
+ * pre-existing capture equals the base's apart from re-filed shot paths. A
+ * shot is re-filed only where regen now makes the same bytes first in a D19
+ * variant, so the file is named after that variant (and the row of it that
+ * draws the image first): same digest, same bytes, a path the base did not
+ * have. Every file under the range boards'
+ * ref/ is one a capture names; unaffected boards equal the base. `plant`
+ * edits the head's spec and blobs first, for planted defects.
+ */
+function prv36Changes(
+  range: PrRange,
+  plant?: (spec: SpecFile, blobs: Map<string, string>) => void
+) {
+  const fork = forkOf(range);
+  const base = inputsAt(fork);
+  const head = inputsAt(range.head);
+  const before = plansOnce(fork);
+  const after = plansOnce(range.head);
+  const boards = Object.keys(head.manifest.boards).sort();
+  const affected = boards.filter(
+    (b) => JSON.stringify(before[b]) !== JSON.stringify(after[b])
+  );
+  const added: Record<string, string[]> = {};
+  const moved: string[] = [];
+  const problems: string[] = [];
+  const baseBlobs = refBlobs(fork);
+  const headBlobs = refBlobs(range.head);
+  plant?.(head.spec, headBlobs);
+  const prefix = (board: string) => `ref/${board.replace(/\.dc\.html$/, "")}/`;
+  for (const board of boards) {
+    if (!affected.includes(board)) {
+      if (
+        JSON.stringify(head.spec.boards[board]) !==
+        JSON.stringify(base.spec.boards[board])
+      )
+        problems.push(`${board}: its spec.json entry differs from the base`);
+      for (const f of new Set([...baseBlobs.keys(), ...headBlobs.keys()]))
+        if (
+          f.startsWith(prefix(board)) &&
+          baseBlobs.get(f) !== headBlobs.get(f)
+        )
+          problems.push(`${f}: differs from the base`);
+      continue;
+    }
+    const pin = head.manifest.boards[board];
+    const { captures: was, ...wasMeta } = base.spec.boards[board];
+    const { captures: now, ...nowMeta } = head.spec.boards[board];
+    if (JSON.stringify(nowMeta) !== JSON.stringify(wasMeta))
+      problems.push(`${board}: its pins or photos differ from the base`);
+    added[board] = Object.keys(after[board]).filter(
+      (k) => !(k in before[board])
+    );
+    for (const k of Object.keys(before[board]))
+      if (!(k in after[board]))
+        problems.push(`${board} ${k}: no longer planned`);
+      else if (after[board][k] !== before[board][k])
+        problems.push(`${board} ${k}: re-planned`);
+    for (const k of added[board]) {
+      const { plan } = JSON.parse(after[board][k]) as { plan: PlannedCapture };
+      if (!plan.pending.includes("D19"))
+        problems.push(`${board} ${k}: added without D19 pending`);
+      if (!(keyWithout(k, "D19") in before[board]))
+        problems.push(`${board} ${k}: its twin is not planned at the base`);
+      if (!now[k]) problems.push(`${board} ${k}: planned, not in spec.json`);
+    }
+    for (const k of Object.keys(now))
+      if (!(k in was) && !added[board].includes(k))
+        problems.push(`${board} ${k}: in spec.json, not an added variant`);
+    for (const k of Object.keys(was)) {
+      if (!now[k]) {
+        problems.push(`${board} ${k}: dropped from spec.json`);
+        continue;
+      }
+      if (withoutPaths(now[k]) !== withoutPaths(was[k]))
+        problems.push(`${board} ${k}: its entry differs from the base`);
+      for (const [id, row] of Object.entries(now[k].rows)) {
+        const old = was[k].rows[id];
+        if (!row?.shot || !old?.shot) continue;
+        if (row.shot === old.shot) {
+          if (headBlobs.get(row.shot) !== baseBlobs.get(old.shot))
+            problems.push(
+              `${board} ${k} ${id}: ${row.shot} differs from the base`
+            );
+          continue;
+        }
+        const label = (key: string) => key.slice(key.indexOf("/") + 1);
+        // A D19 variant names the file: regen keeps one file per image on
+        // a board, named after the first row and capture that draws it.
+        const namedAfterVariant = added[board].some(
+          (a) =>
+            a.startsWith(`${keyParts(k).theme}/`) &&
+            Object.entries(now[a]?.rows ?? {}).some(
+              ([rid, r]) =>
+                r?.shot === row.shot &&
+                row.shot ===
+                  refPath(board, rid, label(a), pin.width, keyParts(a).theme)
+            )
+        );
+        if (
+          baseBlobs.has(row.shot) ||
+          !namedAfterVariant ||
+          headBlobs.get(row.shot) !== baseBlobs.get(old.shot)
+        )
+          problems.push(
+            `${board} ${k} ${id}: re-filed ${old.shot} -> ${row.shot} is not a D19 variant's same bytes`
+          );
+        else moved.push(`${board} ${k} ${id}`);
+      }
+    }
+    // Every file under this board's ref/ is named by a capture.
+    const named = new Set(
+      Object.values(now).flatMap((c) =>
+        Object.values(c.rows)
+          .map((r) => r?.shot)
+          .filter((f): f is string => !!f)
+      )
+    );
+    for (const f of headBlobs.keys())
+      if (f.startsWith(prefix(board)) && !named.has(f))
+        problems.push(`${f}: no capture names it`);
+    for (const f of named)
+      if (!headBlobs.has(f)) problems.push(`${f}: named, not committed`);
+  }
+  return { fork, base, head, affected, added, moved, problems };
+}
+
+/**
+ * What PRV-36's diff changes beyond its scope: a path outside it; any
+ * register line but D19's, or D19's off its signed text or place (after
+ * D16, the register's last row); and any sections.json change but the three interiors' later
+ * entries, each exactly the Dashboards plate's.
+ */
+function prv36ScopeProblems(diff: {
+  files: string[];
+  baseRegister: string;
+  headRegister: string;
+  baseSections: Sections;
+  headSections: Sections;
+}): string[] {
+  const out: string[] = [];
+  const refDirs = RANGE_BOARDS.map(
+    (b) => `docs/boards/ref/${b.replace(/\.dc\.html$/, "")}/`
+  );
+  if (!diff.files.includes(PRV36_TICKET))
+    out.push(`${PRV36_TICKET}: not added`);
+  for (const f of diff.files)
+    if (!PRV36_SCOPE.includes(f) && !refDirs.some((d) => f.startsWith(d)))
+      out.push(`${f}: outside PRV-36's scope`);
+  const was = diff.baseRegister.split("\n");
+  const now = diff.headRegister.split("\n");
+  const at = now.indexOf(D19_ROW);
+  if (at < 0 || now.lastIndexOf(D19_ROW) !== at)
+    out.push("deviations.md: D19's signed line is not there once");
+  else out.push(...d19PlaceProblems(now));
+  if (JSON.stringify(now.filter((l) => l !== D19_ROW)) !== JSON.stringify(was))
+    out.push("deviations.md: changes beyond D19's line");
+  for (const id of D19_INTERIORS) {
+    const row = diff.headSections.rows.find((r) => r.id === id);
+    if (JSON.stringify(row?.later) !== JSON.stringify([D19_ENTRY]))
+      out.push(`sections.json ${id}: its later list is not D19's entry`);
+  }
+  if (!isDeepStrictEqual(withoutD19(diff.headSections), diff.baseSections))
+    out.push("sections.json: changes beyond D19's later entries");
+  return out;
+}
+
+/** The worktrees of this repository: path and checked-out commit. */
+function worktrees(): { path: string; head: string }[] {
+  return git(["worktree", "list", "--porcelain"])
+    .split("\n\n")
+    .map((block) => ({
+      path: /^worktree (.+)$/m.exec(block)?.[1] ?? "",
+      head: /^HEAD ([0-9a-f]{40})$/m.exec(block)?.[1] ?? "",
+    }))
+    .filter((w) => w.path && w.head);
 }

@@ -7,7 +7,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Browser, Page } from "@playwright/test";
 import {
+  BOARD_ORIGIN,
   blankPng,
+  boardContext,
   captureState,
   fontsReport,
   load,
@@ -23,14 +25,27 @@ import {
 } from "./capture";
 import {
   applyToReference,
+  boundMotion,
   compareControl,
+  compareFrames,
   compareLayout,
   compareMotion,
   compareReducedMotion,
   compareRow,
+  foldCapture,
+  frameOverlaps,
+  themeDiffers,
+  type Refusal,
+  frameRowsFor,
+  framedMotion,
+  framedRows,
+  keyRowsFor,
+  outsideFrames,
+  resolveFrames,
   rowMotion,
   suppress,
   type Failure,
+  type Frame,
   type Where,
 } from "./compare";
 import {
@@ -47,7 +62,7 @@ import {
   type Theme,
   type Width,
 } from "./model";
-import { pendingFor, rowStates } from "./plan";
+import { hiddenFor, pendingFor, rowStates } from "./plan";
 
 export interface Only {
   rows?: string[];
@@ -84,6 +99,17 @@ export const pairName = (
   width: string,
   theme: string
 ) => `${row.replace(/\//g, ".")}-${state}-${width}-${theme}`;
+
+/** A row and the rows it is in, by `parent`, nearest first. */
+export function holdersOf(rows: Row[], id: string): string[] {
+  const out: string[] = [];
+  let at: string | undefined = id;
+  while (at && !out.includes(at)) {
+    out.push(at);
+    at = rows.find((r) => r.id === at)?.parent;
+  }
+  return out;
+}
 
 interface Group {
   width: Width;
@@ -602,6 +628,60 @@ async function coveredFontFailures(
   return aliasFailures(faces, served, covered, runs, painted, probed, where);
 }
 
+/** A frame row's selector on one side, as a row query carries it. */
+export type FrameQuery = { id: string; selector: string };
+
+/**
+ * The committed board's own markup for one row, measured without the canvas
+ * runtime (PRV-34): the reference records only key elements, so a frame
+ * row's board selector is matched here, and the keys it holds named as the
+ * reference names them. resolveFrames accepts the result only where its keys
+ * and copy are the reference's.
+ */
+export async function stillRow(
+  browser: Browser,
+  boards: BoardsDir,
+  board: string,
+  width: Width,
+  row: Row,
+  frames: FrameQuery[]
+): Promise<RowMeasure | null> {
+  const ctx = await boardContext(
+    browser,
+    boards.sections,
+    boards.dir,
+    boards.manifest,
+    Buffer.alloc(0),
+    { width, reducedMotion: false }
+  );
+  try {
+    const page = await ctx.newPage();
+    await load(page, `${BOARD_ORIGIN}/${board}`, boards.sections.clock);
+    const query = {
+      ...rowQueries([row], boards.sections.rows, "board")[0],
+      frames,
+    };
+    const measured = (await page.evaluate(
+      async (spec) => {
+        const f = (
+          window as unknown as {
+            __fidelity: {
+              settle(): Promise<void>;
+              measure(s: unknown): Capture;
+            };
+          }
+        ).__fidelity;
+        await f.settle();
+        return f.measure(spec);
+      },
+      { rows: [query], keys: boards.sections.keys }
+    )) as Capture;
+    return measured.rows[row.id] ?? null;
+  } finally {
+    await ctx.close();
+  }
+}
+
 async function siteCapture(
   opts: CheckOptions,
   boards: BoardsDir,
@@ -610,6 +690,7 @@ async function siteCapture(
   state: string,
   rm: boolean,
   tokenNames: string[],
+  framing: Map<string, Deviation[]>,
   keep: (
     page: Page,
     capture: Capture,
@@ -630,7 +711,16 @@ async function siteCapture(
     const capture = await captureState(
       page,
       boards.sections,
-      rowQueries(queryRows, boards.sections.rows, "site"),
+      rowQueries(queryRows, boards.sections.rows, "site").map((q) =>
+        framing.has(q.id)
+          ? {
+              ...q,
+              frames: framing
+                .get(q.id)!
+                .map((d) => ({ id: d.id, selector: d.built })),
+            }
+          : q
+      ),
       { state, theme: g.theme, toggle: g.theme === "dark" },
       "site",
       { tokenNames, allMotion: rm }
@@ -668,6 +758,8 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
   const pinned = pinnedFaces(boards);
   /** Font failures already reported, once each per page and width. */
   const fontsSeen = new Set<string>();
+  /** The committed boards' markup, measured once per row and frame rows. */
+  const stills = new Map<string, Promise<RowMeasure | null>>();
 
   for (const g of groups(boards, built, only, result.undrawn)) {
     const ref0 = spec.boards[g.board];
@@ -686,6 +778,26 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
     const siteBy: Record<string, Capture> = {};
     const refBy: Record<string, Capture> = {};
     const rms = only.rm === undefined ? [false, true] : [only.rm];
+    // The states a control is checked from and into here, by row: a frame
+    // row is refused in them (PRV-34 final round, rule 1), so what is left
+    // out of a frame never feeds a control.
+    const controlled = new Map<string, Map<string, string>>();
+    if (rms.includes(false))
+      for (const into of states) {
+        const d = sections.states[into];
+        const from = d?.from ?? "default";
+        if (into === "default" || d?.inFlight || !states.includes(from))
+          continue;
+        for (const r of g.rows) {
+          if (!rowStates(sections, r, g.width).includes(into)) continue;
+          const m = controlled.get(r.id) ?? new Map<string, string>();
+          if (!m.has(into))
+            m.set(into, `the control check into ${into} ends here`);
+          if (!m.has(from))
+            m.set(from, `the control check into ${into} starts here`);
+          controlled.set(r.id, m);
+        }
+      }
     for (const state of states) {
       const def = sections.states[state];
       for (const rm of rms) {
@@ -709,6 +821,15 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           continue;
         }
         const failures: Failure[] = [];
+        // The frame rows in force here (PRV-34), by row: each compares one
+        // element on each side as a frame and leaves out what is inside it.
+        // Every named state, in flight too: a row signed for one is
+        // checked there (PRV-34 fix #8).
+        const framing = new Map<string, Deviation[]>();
+        for (const r of g.rows) {
+          const f = frameRowsFor(active, r.id, where);
+          if (f.length) framing.set(r.id, f);
+        }
         const capture = await siteCapture(
           opts,
           boards,
@@ -717,6 +838,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           state,
           rm,
           Object.keys(ref.tokens),
+          framing,
           async (page, cap, fonts) => {
             // In every state, motion on and reduced: a font a step or the
             // reduced-motion styles swap in is still the site's font. Each
@@ -794,11 +916,109 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           siteBy[state] = capture;
           refBy[state] = ref;
         }
+        // Each frame row resolved on both sides; a row whose frame rows all
+        // resolve is compared without them (frames below).
+        const framed = new Map<
+          string,
+          {
+            frames: Frame[];
+            board: RowMeasure;
+            site: RowMeasure;
+            boardNames: Map<string, string | null>;
+            siteNames: Map<string, string | null>;
+          }
+        >();
+        for (const [id, rows] of framing) {
+          // A side without the section reports no element for each row.
+          const b = ref.rows[id] ?? null;
+          const s = capture.rows[id] ?? null;
+          const row = g.rows.find((r) => r.id === id)!;
+          const queries = rows.map((d) => ({ id: d.id, selector: d.board }));
+          const at = `${g.board}|${g.width}|${id}|${JSON.stringify(queries)}`;
+          if (!stills.has(at))
+            stills.set(
+              at,
+              stillRow(opts.browser, boards, g.board, g.width, row, queries)
+            );
+          const still = await stills.get(at)!;
+          // The committed markup is the board only where nothing is done to
+          // it for this state (PRV-34 fix #5).
+          const steps = def?.toggleTheme
+            ? sections.theme[g.theme]
+            : stepsFor(def, "board");
+          const hides = hiddenFor(active, boards.merged, [row], where, pending);
+          const unproven = steps.length
+            ? `the board runs ${describeSteps(steps)} for ${label}`
+            : hides.length
+              ? `the board hides ${hides.map((h) => h.selector).join(", ")}`
+              : null;
+          const refusals: Refusal[] = [];
+          if (!rm && controlled.get(id)?.has(state))
+            refusals.push({
+              expected: "a section and state no control is checked in",
+              actual: controlled.get(id)!.get(state)!,
+            });
+          // A dark capture holds a frame row only where the toggle changed
+          // colours alone (PRV-34 final round, rule 4).
+          if (g.theme === "dark") {
+            const lightKey = refKey.replace(/^dark\//, "light/");
+            const lightBoard = row.sources[g.width]?.light.board;
+            const light = lightBoard
+              ? (spec.boards[lightBoard]?.captures[lightKey]?.rows[id] ?? null)
+              : null;
+            const differs = themeDiffers(
+              b,
+              light,
+              `${lightBoard ?? "none"} ${lightKey}`
+            );
+            if (differs)
+              refusals.push({
+                expected:
+                  "a dark reference that differs from the light one in colour only",
+                actual: differs,
+              });
+          }
+          const resolved = resolveFrames(
+            id,
+            where,
+            rows,
+            b,
+            still,
+            s,
+            unproven,
+            keyRowsFor(active, id, where),
+            refusals
+          );
+          failures.push(...resolved.failures);
+          const { frames } = resolved;
+          if (!frames.length || !b || !s) continue;
+          framed.set(id, { frames, ...framedRows(frames, b, still!, s) });
+        }
+        // One page, one fold per element: a section whose frame overlaps
+        // another section's is compared without its frames.
+        const overlaps = frameOverlaps(
+          where,
+          [...framed].flatMap(([section, f]) =>
+            f.frames.map((x) => ({
+              section,
+              id: x.id,
+              site: capture.rows[section]!.frames![x.id],
+              siteAt: capture.rows[section]!.box,
+              board: { count: 1, box: x.board },
+              boardAt: ref.rows[section]?.box,
+            }))
+          )
+        );
+        failures.push(...overlaps.failures);
+        for (const section of overlaps.sections) framed.delete(section);
         for (const row of rowsHere) {
           result.checked.push(`${row.id} ${label} ${g.width} ${g.theme}`);
           if (!def?.inFlight) {
             const b = ref.rows[row.id];
-            const board = b ? applyToReference(b, row.id, where, active) : null;
+            const f = framed.get(row.id);
+            const board = b
+              ? applyToReference(f?.board ?? b, row.id, where, active)
+              : null;
             failures.push(
               ...compareRow(
                 row.id,
@@ -806,35 +1026,62 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
                 board,
                 asBoardFamily(
                   board,
-                  capture.rows[row.id] ?? null,
+                  f?.site ?? capture.rows[row.id] ?? null,
                   rowAliases(active, row.id, where, b, pinned)
                 )
               )
             );
+            if (f) failures.push(...compareFrames(row.id, where, f.frames));
           }
         }
         if (rm) {
           // Nothing animates, from load through every step, on any row or
           // outside them all.
+          // A frame row signed for this state leaves out what plays inside
+          // its element, as in the motion comparison (PRV-34 fix #9).
           failures.push(
             ...compareReducedMotion(
               (rowsHere[0] ?? g.rows[0]).id,
               where,
-              capture.motion
+              outsideFrames(
+                capture.motion,
+                [...framed.values()].flatMap((f) =>
+                  f.frames.flatMap((x) =>
+                    x.siteEl !== undefined ? [x.siteEl] : []
+                  )
+                )
+              )
             )
           );
         } else {
           // Every built row's motion in this state, whether or not the state
           // is one of its own (the opener's word follows the tabs).
-          for (const row of g.rows)
+          for (const row of g.rows) {
+            const f = framed.get(row.id);
+            const board = rowMotion(ref.motion, row);
+            const site = rowMotion(capture.motion, row);
+            const bound = f
+              ? boundMotion(
+                  row.id,
+                  where,
+                  site,
+                  f.siteNames,
+                  f.frames.flatMap((x) =>
+                    x.siteEl !== undefined ? [x.siteEl] : []
+                  ),
+                  capture.rows[row.id]?.keyEls ?? {}
+                )
+              : null;
             failures.push(
+              ...(bound?.failures ?? []),
               ...compareMotion(
                 row.id,
                 where,
-                rowMotion(ref.motion, row),
-                rowMotion(capture.motion, row)
+                f ? framedMotion(board, f.boardNames) : board,
+                bound?.motion ?? site
               )
             );
+          }
         }
         if (!def?.inFlight && rowsHere.length) {
           if (state === "default") {
@@ -858,10 +1105,18 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
                 });
           }
           const builtIds = new Set(rowsHere.map((r) => r.id));
+          // The gap lines with every frame's height difference removed from
+          // the edges that follow it.
+          const folded = foldCapture(
+            capture,
+            [...framed].map(([row, f]) => ({
+              row,
+              frames: f.frames,
+              holders: holdersOf(sections.rows, row),
+            }))
+          );
           for (const list of siblingLists(ref, allOnBoard))
-            failures.push(
-              ...compareLayout(where, list, builtIds, ref, capture)
-            );
+            failures.push(...compareLayout(where, list, builtIds, ref, folded));
         }
         result.failures.push(...suppress(failures, active));
       }
@@ -879,7 +1134,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
       const control = describeSteps(steps.slice(-1));
       for (const row of g.rows.filter((r) =>
         rowStates(sections, r, g.width).includes(state)
-      ))
+      )) {
         failures.push(
           ...compareControl(
             row.id,
@@ -889,6 +1144,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
             [siteBy[from].rows[row.id], siteBy[state].rows[row.id]]
           )
         );
+      }
     }
     // The theme toggle switches the theme.
     const tokensKey = `${g.width}|${g.route}`;
