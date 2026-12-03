@@ -387,8 +387,15 @@ test("form helper", async ({ page, browser }, testInfo) => {
   await expect(draft).toHaveText("Draft again");
   expect(await said()).toEqual([SCRIPT_A, SCRIPT_B, SCRIPT_A]);
 
-  // Nothing went over the network while drafting.
-  expect(requests.map((r) => r.url())).toEqual([]);
+  // Nothing went over the network while drafting. Next's own prefetch of the
+  // footer's links (marked Next-Router-Prefetch, plus the route's static
+  // chunks) can land at any moment; it is the page's, not the demo's.
+  const own = requests.filter(
+    (r) =>
+      !r.headers()["next-router-prefetch"] &&
+      !new URL(r.url()).pathname.startsWith("/_next/static/")
+  );
+  expect(own.map((r) => r.url())).toEqual([]);
 
   // Under reduced motion the whole reply shows at once.
   const context = await browser.newContext({
