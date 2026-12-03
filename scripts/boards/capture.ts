@@ -406,6 +406,24 @@ Object.defineProperty(HostBusyError.prototype, "name", {
 });
 
 /**
+ * The exit status of a regeneration the guard stopped (EX_TEMPFAIL), which
+ * nothing else in a regeneration exits with: boards:regen exits 1 on any
+ * error, and a process where the guard refused turns that 1 into this.
+ * Nothing on the way up catches a HostBusyError, so such a regeneration
+ * stops on the refusal.
+ */
+export const HOST_BUSY_EXIT = 75;
+
+let refused = false;
+function noteRefusal() {
+  if (refused) return;
+  refused = true;
+  process.once("exit", (code) => {
+    if (code === 1) process.exitCode = HOST_BUSY_EXIT;
+  });
+}
+
+/**
  * A read of the viewport, then, if a finished animation still fills, the
  * page draws on for a while, then the page's first full-page shot. On a
  * quiet host the page has moved to its settled rendering by the time that
@@ -421,7 +439,10 @@ async function fixRendering(page: Page, side: "board" | "site") {
       fills && side === "board" && realBoards.has(page.context())
         ? hostBusy()
         : null;
-    if (busy) throw new HostBusyError(busy);
+    if (busy) {
+      noteRefusal();
+      throw new HostBusyError(busy);
+    }
     await cdp.send("Page.captureScreenshot", {
       format: "png",
       captureBeyondViewport: true,

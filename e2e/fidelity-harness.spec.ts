@@ -90,6 +90,7 @@ import {
   RASTER_ARGS,
   boardContext,
   captureState,
+  HOST_BUSY_EXIT,
   HostBusyError,
   contentType,
   hostBusy,
@@ -9982,12 +9983,12 @@ const BUSY_STOP =
 /**
  * Skips, as skipWhenBusy does, when a real board's regeneration stopped
  * partway because the host became busy meanwhile (`hostBusy`): it exited
- * with status 1 on the guard's own error, not on a boards:regen error (a
- * page error, whatever it says) and not killed or timed out.
+ * with the guard's own status (HOST_BUSY_EXIT), not on a boards:regen error
+ * (a page error, whatever it says), and not killed or timed out.
  */
 function skipWhenStoppedBusy(run: { status: number | null; stderr: string }) {
   const busy =
-    run.status === 1 && !/^boards:regen: /m.test(run.stderr)
+    run.status === HOST_BUSY_EXIT && !/^boards:regen: /m.test(run.stderr)
       ? BUSY_STOP.exec(run.stderr)
       : null;
   test.skip(busy !== null, busy?.[1] ?? "");
