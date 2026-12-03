@@ -94,7 +94,7 @@ PRV-36
      - At that tree, PRV-6's checks below report zero failures, at 1440 and 390, in light and dark, including the `-rm` states:
        - `real-plates.spec.ts › PRV-6 fidelity rows`;
        - `fidelity.spec.ts › built rows match the boards`, narrowed with `FIDELITY_ONLY` to the three interior rows.
-     - The proof doesn't touch PRV-6: `/home/seth/work/prv-6` keeps HEAD 989dae0 and a clean `git status`, and the remote branch is unchanged.
+     - The proof doesn't touch PRV-6: the local PRV-6 worktree keeps HEAD 989dae0 and a clean `git status`, and the remote branch is unchanged.
      - The scenario runs only when `PRV36_SCRATCH_MERGE` names the PRV-6 commit, and skips in CI. The writer runs it and attaches the logs for the work audit.
 
      T: `fidelity-harness.spec.ts › PRV-6 passes its interior rows after merging D19`.
