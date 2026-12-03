@@ -803,6 +803,41 @@ test("demos load on pick", async ({ page, request, browser }, testInfo) => {
   expect(load.bytes).toBeLessThanOrEqual(baseline.current["/"] * 1.03);
 });
 
+test("lab demos fit 390", async ({ page }, testInfo) => {
+  chromiumOnly(testInfo);
+  await open(page, 390);
+  for (const [n, lab] of LABS.entries()) {
+    await pick(page, lab.index);
+    // Measured once the demo itself has mounted, not just its plate's shell.
+    const root = demo(page, DEMO_IDS[n]);
+    await expect(root).toBeVisible();
+    await page.evaluate(() =>
+      Promise.all(
+        document
+          .getAnimations()
+          .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+          .map((a) => a.finished)
+      )
+    );
+    const over = await root.evaluate((el) => {
+      const html = document.documentElement;
+      const slide = el.closest('[aria-roledescription="slide"]')!;
+      return {
+        page: html.scrollWidth - html.clientWidth,
+        plate: slide.scrollWidth - slide.clientWidth,
+        demo: el.scrollWidth - el.clientWidth,
+        right: el.getBoundingClientRect().right - html.clientWidth,
+        left: el.getBoundingClientRect().left,
+      };
+    });
+    expect(over.page, lab.tab).toBe(0);
+    expect(over.plate, `${lab.tab} plate`).toBeLessThanOrEqual(0);
+    expect(over.demo, `${lab.tab} demo`).toBeLessThanOrEqual(0);
+    expect(over.right, `${lab.tab} right edge`).toBeLessThanOrEqual(0);
+    expect(over.left, `${lab.tab} left edge`).toBeGreaterThanOrEqual(0);
+  }
+});
+
 test("turntable copy describes the cube", async ({ page }, testInfo) => {
   chromiumOnly(testInfo);
   for (const width of [1440, 390] as const) {
