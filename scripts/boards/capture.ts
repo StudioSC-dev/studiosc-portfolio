@@ -5,7 +5,8 @@
  * accessible controls, records the motion that runs, settles every
  * animation, measures the rows and, for references, shoots each row.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { availableParallelism, loadavg } from "node:os";
 import path from "node:path";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 import {
@@ -119,6 +120,7 @@ export async function boardContext(
   refused: string[] = []
 ): Promise<BrowserContext> {
   const ctx = await newContext(browser, sections, opts);
+  if (sha256(runtime) === realRuntimePin()) realBoards.add(ctx);
   const fonts = path.join(dir, "fonts");
   await ctx.route("**/*", async (route) => {
     const url = new URL(route.request().url());
@@ -327,6 +329,7 @@ async function takeMotion(page: Page, rows: RowQuery[], sections: Sections) {
 
 type Fid = {
   __fidelity: {
+    drawOn(ms: number, frames: number): Promise<boolean>;
     motionStart(): void;
     holdArm(at: number): void;
     settle(): Promise<void>;
@@ -349,24 +352,107 @@ const fid = (page: Page) => ({
     page.evaluate((x) => (window as unknown as Fid).__fidelity.holdArm(x), at),
   hide: (e: { selector: string; mode?: string }[]) =>
     page.evaluate((x) => (window as unknown as Fid).__fidelity.hide(x), e),
+  drawOn: (ms: number, frames: number) =>
+    page.evaluate(
+      ([m, f]) => (window as unknown as Fid).__fidelity.drawOn(m, f),
+      [ms, frames] as const
+    ),
 });
 
 /**
- * A read of the viewport, then the page's first full-page shot, as one
- * driver step: both requests leave together, so no stall of the driver can
- * fall between them and let the page draw on before the full-page shot.
+ * How long, and for how many frames at least, the page draws on between
+ * the read of the viewport and the first full-page shot, when a finished
+ * animation still fills. On a quiet host the page had moved to its settled
+ * rendering in every shot taken 800 ms or more after the read; on a busy
+ * host no wait made sure of it (see PRV-33's root-cause record).
  */
-async function fixRendering(page: Page) {
+const DRAW_ON_MS = 1500;
+const DRAW_ON_FRAMES = 30;
+
+/** Contexts that draw the real boards (the pinned canvas runtime). */
+const realBoards = new WeakSet<BrowserContext>();
+
+/** The real boards' runtime pin, or null outside the repo. */
+function realRuntimePin(): string | null {
+  const file = path.join(__dirname, "../../docs/boards/manifest.json");
+  if (!existsSync(file)) return null;
+  return (JSON.parse(readFileSync(file, "utf8")) as Manifest).runtime.sha256;
+}
+
+/** The host counts as busy above this share of its cores (1-minute load). */
+const BUSY_SHARE = 0.5;
+
+/**
+ * Why the host is too busy for a real board's settled shot of a finished
+ * animation that still fills, or null when it is quiet enough. On a busy
+ * host Chromium draws such an element either way whatever the wait, so a
+ * reference shot of it taken there could hold the other rendering.
+ */
+export function hostBusy(): string | null {
+  const [load] = loadavg();
+  const cores = availableParallelism();
+  if (load <= BUSY_SHARE * cores) return null;
+  return (
+    `the host is busy (1-minute load ${load.toFixed(2)} on ${cores} cores, ` +
+    `over ${BUSY_SHARE * cores}): a finished animation that still fills is ` +
+    "drawn either way on a busy host, so its shot would depend on the load; " +
+    "capture the real boards on a quiet host"
+  );
+}
+
+/**
+ * The guard's refusal (`hostBusy`): a real board's capture of a finished
+ * animation that still fills, stopped because the host is busy. Its name
+ * leads the trace a regeneration prints when it stops on it.
+ */
+export class HostBusyError extends Error {}
+Object.defineProperty(HostBusyError.prototype, "name", {
+  value: "HostBusyError",
+});
+
+/**
+ * The exit status of a regeneration the guard stopped (EX_TEMPFAIL), which
+ * nothing else in a regeneration exits with: boards:regen exits 1 on any
+ * error, and a process where the guard refused turns that 1 into this.
+ * Nothing on the way up catches a HostBusyError, so such a regeneration
+ * stops on the refusal.
+ */
+export const HOST_BUSY_EXIT = 75;
+
+let refused = false;
+function noteRefusal() {
+  if (refused) return;
+  refused = true;
+  process.once("exit", (code) => {
+    if (code === 1) process.exitCode = HOST_BUSY_EXIT;
+  });
+}
+
+/**
+ * A read of the viewport, then, if a finished animation still fills, the
+ * page draws on for a while, then the page's first full-page shot. On a
+ * quiet host the page has moved to its settled rendering by the time that
+ * shot lands, so it fixes the same rendering. A real board's capture of
+ * such an animation on a busy host fails instead (`hostBusy`).
+ */
+async function fixRendering(page: Page, side: "board" | "site") {
   const cdp = await page.context().newCDPSession(page);
   try {
-    await Promise.all([
-      cdp.send("Page.captureScreenshot", { format: "png" }),
-      cdp.send("Page.captureScreenshot", {
-        format: "png",
-        captureBeyondViewport: true,
-        clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 },
-      }),
-    ]);
+    await cdp.send("Page.captureScreenshot", { format: "png" });
+    const fills = await fid(page).drawOn(DRAW_ON_MS, DRAW_ON_FRAMES);
+    const busy =
+      fills && side === "board" && realBoards.has(page.context())
+        ? hostBusy()
+        : null;
+    if (busy) {
+      noteRefusal();
+      throw new HostBusyError(busy);
+    }
+    await cdp.send("Page.captureScreenshot", {
+      format: "png",
+      captureBeyondViewport: true,
+      clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 },
+    });
   } finally {
     await cdp.detach();
   }
@@ -534,11 +620,13 @@ export async function captureState(
   if (opts.allMotion)
     everything.push(...(await takeMotion(page, rows, sections)));
   // The first full-page shot of a settled page fixes how every later shot
-  // draws an element whose finished animation still fills, and which way
-  // it draws it depends on how soon the shot lands. Straight after a read
-  // of the viewport it is always drawn one way, the way reduced motion
-  // draws it, so the capture takes that first full-page shot itself.
-  if (!def?.inFlight) await fixRendering(page);
+  // draws an element whose finished animation still fills (the opener's
+  // word on the "Sites" tab). Straight after a read of the viewport it is
+  // drawn one way, the way reduced motion draws it, and once the page has
+  // drawn on after that read it is drawn the other way. Which one a shot
+  // got used to depend on how soon it landed, so the capture takes that
+  // first full-page shot itself, once the page has drawn on.
+  if (!def?.inFlight) await fixRendering(page, side);
   const capture: Capture = {
     tokens: measured.tokens,
     rows: measured.rows,
