@@ -446,6 +446,19 @@ test("ledger", async ({ page }, testInfo) => {
   for (const width of [1440, 390] as const) {
     await open(page, width);
     await pick(page, width, FINANCE);
+    // The total sits in the Amount column: its label spans every column
+    // before Amount, and the total carries Amount's column index.
+    const columns = (
+      await ledger(page).getByRole("columnheader").allInnerTexts()
+    ).map(norm);
+    const amount = String(columns.indexOf("Amount") + 1);
+    const spanned = String(columns.indexOf("Amount"));
+    const total = ledger(page).getByRole("row").last().getByRole("cell");
+    await expect(total).toHaveCount(2);
+    await expect(total.first()).toHaveAttribute("aria-colindex", "1");
+    await expect(total.first()).toHaveAttribute("aria-colspan", spanned);
+    await expect(total.last()).toHaveAttribute("aria-colindex", amount);
+    expect(columns.at(-1)).toBe("Amount");
     const head = (key: Key) =>
       ledger(page).getByRole("button", { name: HEADS[key], exact: true });
     // The default is Due, ascending.

@@ -87,7 +87,10 @@ function Head({
 
 const RED = "font-semibold text-[var(--frag-tt-red)]";
 
-/** The ledger at 1440 (range-light-desktop). */
+/**
+ * The ledger at 1440 (range-light-desktop). The total row's label spans the
+ * first three columns, so the total itself sits in Amount's column.
+ */
 export function DesktopLedger() {
   const { sort, rows, pick } = useSort();
   const grid =
@@ -141,8 +144,10 @@ export function DesktopLedger() {
         role="row"
         className="grid min-h-14 grid-cols-[minmax(0,1fr)_7.5rem] items-center px-5 font-semibold"
       >
-        <span role="cell">{TOTAL_LABEL}</span>
-        <span role="cell" className="text-right">
+        <span role="cell" aria-colindex={1} aria-colspan={3}>
+          {TOTAL_LABEL}
+        </span>
+        <span role="cell" aria-colindex={4} className="text-right">
           {TOTAL}
         </span>
       </div>
@@ -150,7 +155,10 @@ export function DesktopLedger() {
   );
 }
 
-/** The ledger at 390 (range-phone). */
+/**
+ * The ledger at 390 (range-phone). The total row's label spans Bill and Due,
+ * so the total itself sits in Amount's column.
+ */
 export function PhoneLedger() {
   const { sort, rows, pick } = useSort();
   const grid =
@@ -203,8 +211,10 @@ export function PhoneLedger() {
         role="row"
         className="grid min-h-[3.25rem] grid-cols-[minmax(0,1fr)_6rem] items-center px-3.5 font-semibold"
       >
-        <span role="cell">{TOTAL_LABEL}</span>
-        <span role="cell" className="text-right">
+        <span role="cell" aria-colindex={1} aria-colspan={2}>
+          {TOTAL_LABEL}
+        </span>
+        <span role="cell" aria-colindex={3} className="text-right">
           {TOTAL}
         </span>
       </div>
