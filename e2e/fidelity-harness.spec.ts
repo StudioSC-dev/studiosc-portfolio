@@ -9693,17 +9693,6 @@ test.describe("motion and opener captures", () => {
               ).toBeGreaterThan(0);
               return found;
             };
-            const baseNormal = affected(
-              await observe(base, c, c.key, "normal"),
-              "base, normal"
-            );
-            const baseReproduced = affected(
-              await observe(base, c, c.key, "reproduced"),
-              "base, reproduced"
-            );
-            expect(baseReproduced, `${c.id} at the base`).not.toEqual(
-              baseNormal
-            );
             // The committed lines hold the direction at rest.
             const rested = committed.boards[c.board].captures[c.key].motion
               .filter(
@@ -9716,6 +9705,26 @@ test.describe("motion and opener captures", () => {
               .sort();
             expect(rested, `${c.id}: the committed direction`).toContain(
               c.affected.rested
+            );
+            // Both base captures hold every committed record, so the
+            // difference between them is a direction, not a missing record.
+            const baseNormal = affected(
+              await observe(base, c, c.key, "normal"),
+              "base, normal"
+            );
+            expect(baseNormal, `${c.id} at the base, normal`).toHaveLength(
+              rested.length
+            );
+            const baseReproduced = affected(
+              await observe(base, c, c.key, "reproduced"),
+              "base, reproduced"
+            );
+            expect(
+              baseReproduced,
+              `${c.id} at the base, reproduced`
+            ).toHaveLength(rested.length);
+            expect(baseReproduced, `${c.id} at the base`).not.toEqual(
+              baseNormal
             );
             for (const condition of ["normal", "reproduced"] as const)
               expect(
