@@ -60,9 +60,11 @@ const nextConfig: NextConfig = {
       },
     ],
   },
-  // The two resume PDFs are gone: their old URLs lead to the person pages.
   async redirects() {
     return [
+      // The combined list is retired: Writing is two views, and /blog opens the first.
+      { source: "/blog", destination: "/blog/work", permanent: true },
+      // The two resume PDFs are gone: their old URLs lead to the person pages.
       {
         source: "/resumes/seth-cv.pdf",
         destination: "/seth",
