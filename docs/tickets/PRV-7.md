@@ -143,9 +143,10 @@ PRV-7
     because no range test settles while the turntable's plate is open; a future test that does would hang the
     same way.
   - `lab.spec.ts › form helper` checks that drafting makes no requests, at full and reduced motion, apart from
-    framework traffic: Next's prefetch (the `Next-Router-Prefetch` header) of a route the page links to, and a
-    first-load chunk of the home route or a linked route, from the build's bundle stats. Planted controls are
-    caught: a plain request, a prefetch-marked request to an unlinked route, and the demo's own chunk.
+    framework traffic: Next's prefetch (the `Next-Router-Prefetch` header) of a route the page links to, a static
+    font or stylesheet (the demos load none, as `demos load on pick` checks), and a first-load script chunk of the
+    home route or a linked route, from the build's bundle stats. Planted controls are caught: a plain request, a
+    prefetch-marked request to an unlinked route, and the demo's own chunk.
   - The build exposes no module-to-chunk inventory, only each route's first-load chunks. `lab.spec.ts › demos
     load on pick` therefore records request starts against the picks and checks that no chunk outside the first
     loads starts before the first pick; demo code inside a chunk is still found by its marker.
