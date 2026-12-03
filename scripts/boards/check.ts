@@ -3,7 +3,13 @@
  * no runtime and no network: it reads docs/boards/ (spec.json, ref/,
  * sections.json, deviations.md, merged.json) and renders only the site.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import type { Browser, Page } from "@playwright/test";
 import {
@@ -25,6 +31,7 @@ import {
 } from "./capture";
 import {
   applyToReference,
+  boardTitles,
   boundMotion,
   compareControl,
   compareFrames,
@@ -40,12 +47,15 @@ import {
   framedMotion,
   framedRows,
   keyRowsFor,
+  listRowsFor,
   outsideFrames,
   resolveFrames,
+  resolveRows,
   rowMotion,
   suppress,
   type Failure,
   type Frame,
+  type Listed,
   type Where,
 } from "./compare";
 import {
@@ -638,13 +648,28 @@ export type FrameQuery = { id: string; selector: string };
  * reference names them. resolveFrames accepts the result only where its keys
  * and copy are the reference's.
  */
+/**
+ * The site's posts (PRV-35): `/blog/<slug>` for each post in the content
+ * directory beside the boards (`<repo>/content/blog`), none where it isn't.
+ */
+export function sitePosts(dir: string): Set<string> {
+  const content = path.resolve(dir, "..", "..", "content", "blog");
+  if (!existsSync(content)) return new Set();
+  return new Set(
+    readdirSync(content)
+      .filter((f) => /\.mdx?$/.test(f))
+      .map((f) => `/blog/${f.replace(/\.mdx?$/, "")}`)
+  );
+}
+
 export async function stillRow(
   browser: Browser,
   boards: BoardsDir,
   board: string,
   width: Width,
   row: Row,
-  frames: FrameQuery[]
+  frames: FrameQuery[],
+  lists: FrameQuery[] = []
 ): Promise<RowMeasure | null> {
   const ctx = await boardContext(
     browser,
@@ -660,6 +685,7 @@ export async function stillRow(
     const query = {
       ...rowQueries([row], boards.sections.rows, "board")[0],
       frames,
+      lists,
     };
     const measured = (await page.evaluate(
       async (spec) => {
@@ -691,6 +717,7 @@ async function siteCapture(
   rm: boolean,
   tokenNames: string[],
   framing: Map<string, Deviation[]>,
+  listing: Map<string, Deviation[]>,
   keep: (
     page: Page,
     capture: Capture,
@@ -711,16 +738,23 @@ async function siteCapture(
     const capture = await captureState(
       page,
       boards.sections,
-      rowQueries(queryRows, boards.sections.rows, "site").map((q) =>
-        framing.has(q.id)
+      rowQueries(queryRows, boards.sections.rows, "site").map((q) => ({
+        ...q,
+        ...(framing.has(q.id)
           ? {
-              ...q,
               frames: framing
                 .get(q.id)!
                 .map((d) => ({ id: d.id, selector: d.built })),
             }
-          : q
-      ),
+          : {}),
+        ...(listing.has(q.id)
+          ? {
+              lists: listing
+                .get(q.id)!
+                .map((d) => ({ id: d.id, selector: d.built })),
+            }
+          : {}),
+      })),
       { state, theme: g.theme, toggle: g.theme === "dark" },
       "site",
       { tokenNames, allMotion: rm }
@@ -760,6 +794,11 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
   const fontsSeen = new Set<string>();
   /** The committed boards' markup, measured once per row and frame rows. */
   const stills = new Map<string, Promise<RowMeasure | null>>();
+  /** Each board's title-to-post data, and each list's default row count. */
+  const titles = new Map<string, Map<string, string[]>>();
+  /** The site's posts, /blog/<slug>, from its content beside the boards. */
+  const posts = sitePosts(opts.dir);
+  const totals = new Map<string, number | null>();
 
   for (const g of groups(boards, built, only, result.undrawn)) {
     const ref0 = spec.boards[g.board];
@@ -830,6 +869,13 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           const f = frameRowsFor(active, r.id, where);
           if (f.length) framing.set(r.id, f);
         }
+        // The rows rows in force here (PRV-35), by row: each lets the
+        // site's list hold posts the board does not draw.
+        const listing = new Map<string, Deviation[]>();
+        for (const r of g.rows) {
+          const l = listRowsFor(active, r.id, where);
+          if (l.length) listing.set(r.id, l);
+        }
         const capture = await siteCapture(
           opts,
           boards,
@@ -839,6 +885,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           rm,
           Object.keys(ref.tokens),
           framing,
+          listing,
           async (page, cap, fonts) => {
             // In every state, motion on and reduced: a font a step or the
             // reduced-motion styles swap in is still the site's font. Each
@@ -1011,11 +1058,84 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
         );
         failures.push(...overlaps.failures);
         for (const section of overlaps.sections) framed.delete(section);
+        // Each rows row resolved (PRV-35): the list's default state gives
+        // the count line's total, in this run, motion on or reduced.
+        if (state === "default")
+          for (const [id, rows] of listing)
+            for (const d of rows)
+              totals.set(
+                `${g.board}|${g.width}|${g.theme}|${rm}|${id}|${d.id}`,
+                capture.rows[id]?.lists?.[d.id]?.length ?? null
+              );
+        const listed = new Map<string, Listed>();
+        for (const [id, rows] of listing) {
+          const refuse = (expected: string, actual: string) =>
+            failures.push({
+              section: id,
+              ...where,
+              property: `rows ${rows.map((d) => d.id).join(", ")}`,
+              expected,
+              actual,
+            });
+          const keyRows = keyRowsFor(active, id, where);
+          if (rows.length > 1) {
+            refuse("one rows row for the section here", `${rows.length}`);
+            continue;
+          }
+          if (framing.has(id)) {
+            refuse(
+              "a section no frame row is signed for here",
+              framing
+                .get(id)!
+                .map((d) => d.id)
+                .join(", ")
+            );
+            continue;
+          }
+          if (keyRows.length) {
+            refuse(
+              "a section no key, gap or motion row names here",
+              keyRows.map((d) => d.id).join(", ")
+            );
+            continue;
+          }
+          const d = rows[0];
+          const row = g.rows.find((r) => r.id === id)!;
+          const queries = [{ id: d.id, selector: d.board }];
+          const at = `${g.board}|${g.width}|${id}|lists|${JSON.stringify(queries)}`;
+          if (!stills.has(at))
+            stills.set(
+              at,
+              stillRow(opts.browser, boards, g.board, g.width, row, [], queries)
+            );
+          const still = await stills.get(at)!;
+          if (!titles.has(g.board))
+            titles.set(
+              g.board,
+              boardTitles(readFileSync(path.join(opts.dir, g.board), "utf8"))
+            );
+          const resolved = resolveRows(
+            id,
+            where,
+            d,
+            ref.rows[id] ?? null,
+            titles.get(g.board)!,
+            still,
+            capture.rows[id] ?? null,
+            totals.get(
+              `${g.board}|${g.width}|${g.theme}|${rm}|${id}|${d.id}`
+            ) ?? null,
+            posts
+          );
+          failures.push(...resolved.failures);
+          if (resolved.listed) listed.set(id, resolved.listed);
+        }
         for (const row of rowsHere) {
           result.checked.push(`${row.id} ${label} ${g.width} ${g.theme}`);
           if (!def?.inFlight) {
             const b = ref.rows[row.id];
             const f = framed.get(row.id);
+            const l = listed.get(row.id);
             const board = b
               ? applyToReference(f?.board ?? b, row.id, where, active)
               : null;
@@ -1026,7 +1146,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
                 board,
                 asBoardFamily(
                   board,
-                  f?.site ?? capture.rows[row.id] ?? null,
+                  f?.site ?? l?.site ?? capture.rows[row.id] ?? null,
                   rowAliases(active, row.id, where, b, pinned)
                 )
               )
@@ -1043,14 +1163,14 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
             ...compareReducedMotion(
               (rowsHere[0] ?? g.rows[0]).id,
               where,
-              outsideFrames(
-                capture.motion,
-                [...framed.values()].flatMap((f) =>
+              outsideFrames(capture.motion, [
+                ...[...framed.values()].flatMap((f) =>
                   f.frames.flatMap((x) =>
                     x.siteEl !== undefined ? [x.siteEl] : []
                   )
-                )
-              )
+                ),
+                ...[...listed.values()].flatMap((l) => l.held),
+              ])
             )
           );
         } else {
@@ -1058,6 +1178,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           // is one of its own (the opener's word follows the tabs).
           for (const row of g.rows) {
             const f = framed.get(row.id);
+            const l = listed.get(row.id);
             const board = rowMotion(ref.motion, row);
             const site = rowMotion(capture.motion, row);
             const bound = f
@@ -1071,7 +1192,16 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
                   ),
                   capture.rows[row.id]?.keyEls ?? {}
                 )
-              : null;
+              : l
+                ? boundMotion(
+                    row.id,
+                    where,
+                    site,
+                    l.siteNames,
+                    l.held,
+                    capture.rows[row.id]?.keyEls ?? {}
+                  )
+                : null;
             failures.push(
               ...(bound?.failures ?? []),
               ...compareMotion(
@@ -1107,14 +1237,18 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           const builtIds = new Set(rowsHere.map((r) => r.id));
           // The gap lines with every frame's height difference removed from
           // the edges that follow it.
-          const folded = foldCapture(
-            capture,
-            [...framed].map(([row, f]) => ({
+          const folded = foldCapture(capture, [
+            ...[...framed].map(([row, f]) => ({
               row,
               frames: f.frames,
               holders: holdersOf(sections.rows, row),
-            }))
-          );
+            })),
+            ...[...listed].map(([row, l]) => ({
+              row,
+              folds: l.folds,
+              holders: holdersOf(sections.rows, row),
+            })),
+          ]);
           for (const list of siblingLists(ref, allOnBoard))
             failures.push(...compareLayout(where, list, builtIds, ref, folded));
         }

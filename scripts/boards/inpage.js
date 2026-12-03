@@ -550,7 +550,7 @@
   };
 
   /** A row's visible text, whitespace normalised, child rows left out. */
-  const copyOf = (els, excluded, held = []) => {
+  const copyOf = (els, excluded, held = [], marks = null) => {
     let text = "";
     let lastBlock = null;
     for (const root of els) {
@@ -565,6 +565,8 @@
             if (node.nodeType === Node.ELEMENT_NODE) {
               const tag = node.tagName;
               if (tag === "BR") return NodeFilter.FILTER_ACCEPT;
+              // A list row (PRV-35) reads as its marker, its text left out.
+              if (marks && marks.has(node)) return NodeFilter.FILTER_ACCEPT;
               if (
                 tag === "SCRIPT" ||
                 tag === "STYLE" ||
@@ -583,6 +585,14 @@
       let n;
       while ((n = walker.nextNode())) {
         if (n.nodeType === Node.ELEMENT_NODE) {
+          if (marks && marks.has(n)) {
+            text += ` ${marks.get(n)} `;
+            lastBlock = null;
+            let last = n;
+            while (last.lastChild) last = last.lastChild;
+            walker.currentNode = last;
+            continue;
+          }
           // A line break reads as a space.
           text += " ";
           continue;
@@ -667,6 +677,165 @@
     return {
       frames,
       frameCopy: copyOf(els, excluded, held),
+      keyEls: Object.fromEntries(keys.map((k) => [k.key, idOf(k.el)])),
+    };
+  };
+
+  /** A list's count line (PRV-35): "N posts", or "n of N posts" filtered. */
+  const COUNT_LINE = /^\d+ posts$|^\d+ of \d+ posts$/;
+
+  /**
+   * The post a title link names (PRV-35): its path on this site, or null
+   * with why it names none (a fragment, this page, another site or an
+   * address that does not resolve).
+   */
+  const postOf = (link) => {
+    const raw = (link.getAttribute("href") || "").trim();
+    if (!raw || raw.startsWith("#")) return { post: null, why: "a fragment" };
+    let url;
+    try {
+      url = new URL(raw, location.href);
+    } catch {
+      return { post: null, why: "an address that does not resolve" };
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:")
+      return { post: null, why: "an address that does not resolve" };
+    if (url.origin !== location.origin)
+      return { post: null, why: "another site" };
+    if (url.pathname === location.pathname)
+      return { post: null, why: "this page" };
+    return { post: url.pathname.replace(/\/+$/, "") || "/", why: null };
+  };
+
+  /** The box of an element's rendered text, relative to the row, or null. */
+  const textBox = (el, origin) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const rects = [...range.getClientRects()].filter(
+      (r) => r.width > 0 && r.height > 0
+    );
+    if (!rects.length) return null;
+    const x = Math.min(...rects.map((r) => r.left));
+    const y = Math.min(...rects.map((r) => r.top));
+    const right = Math.max(...rects.map((r) => r.right));
+    const bottom = Math.max(...rects.map((r) => r.bottom));
+    return [
+      round(x + scrollX - origin.x),
+      round(y + scrollY - origin.y),
+      round(right - x),
+      round(bottom - y),
+    ];
+  };
+
+  /**
+   * A row's `rows` deviations (PRV-35): for each, the shown elements its
+   * selector matches in the row, in document order, each with its id
+   * (idOf), its title link (the first link in its first heading: its href
+   * as written, the post it names, or why it names none), how many headings
+   * in it hold a link, whether a board repeats it (its parent is an
+   * sc-for), its box (relative to the row), the keys inside it and its own
+   * copy. `keyText` is each key's rendered text box. `listCounts` are the
+   * row's count lines outside those elements: each shown element whose
+   * visible text (never its label) reads as one and holds no element that
+   * does, with its key, text, box and text box. `listCopy` is the row's
+   * copy with each listed element and count line read as a marker (rows
+   * \u0001<n>\u0001, count lines \u0002<n>\u0002), so the check can leave
+   * out or replace each of them alone; `keyEls` each key's element id,
+   * which motion is bound to.
+   */
+  const listsOf = (row, els, excluded, keys, origin) => {
+    const lists = {};
+    const marks = new Map();
+    const boxOf = (el) => {
+      const r = el.getBoundingClientRect();
+      return [
+        round(r.left + scrollX - origin.x),
+        round(r.top + scrollY - origin.y),
+        round(r.width),
+        round(r.height),
+      ];
+    };
+    const HEADINGS = "h1, h2, h3, h4, h5, h6";
+    let next = 0;
+    for (const q of row.lists) {
+      lists[q.id] = frameMatches(els, excluded, q.selector)
+        .filter(visible)
+        .map((el) => {
+          if (!marks.has(el)) marks.set(el, { n: next++, row: true });
+          const head = el.querySelector(HEADINGS);
+          const link = head && head.querySelector("a[href]");
+          const heads = [
+            ...(el.matches(HEADINGS) ? [el] : []),
+            ...el.querySelectorAll(HEADINGS),
+          ];
+          const inside = keys.filter((k) => k.el === el || el.contains(k.el));
+          return {
+            el: idOf(el),
+            mark: marks.get(el).n,
+            href: link ? link.getAttribute("href") : null,
+            ...(link ? postOf(link) : { post: null, why: null }),
+            titles: heads.filter((h) => h.querySelector("a[href]")).length,
+            repeated:
+              !!el.parentElement && el.parentElement.localName === "sc-for",
+            box: boxOf(el),
+            keys: inside.map((k) => k.key),
+            copy: copyOf([el], excluded),
+          };
+        });
+    }
+    const listedEls = [...marks.keys()];
+    const counts = [];
+    for (const root of els)
+      for (const el of [root, ...root.querySelectorAll("*")]) {
+        if (!/posts/.test(el.textContent || "")) continue;
+        if (listedEls.some((x) => x === el || x.contains(el))) continue;
+        if (excluded.some((x) => x === el || x.contains(el))) continue;
+        if (!visible(el)) continue;
+        const text = copyOf([el], excluded);
+        if (!COUNT_LINE.test(text)) continue;
+        // The innermost: none of its own elements reads as a count line.
+        if (
+          [...el.querySelectorAll("*")].some(
+            (c) => visible(c) && COUNT_LINE.test(copyOf([c], excluded))
+          )
+        )
+          continue;
+        if (counts.some((c) => c.node === el)) continue;
+        const hit = keys.find((k) => k.el === el);
+        counts.push({
+          node: el,
+          key: hit ? hit.key : null,
+          text,
+          label: el.getAttribute("aria-label"),
+        });
+      }
+    const listCounts = counts.map((c, i) => {
+      marks.set(c.node, { n: i, row: false });
+      return {
+        mark: i,
+        key: c.key,
+        text: c.text,
+        label: c.label,
+        box: boxOf(c.node),
+        textBox: textBox(c.node, origin),
+      };
+    });
+    const markers = new Map(
+      [...marks].map(([el, m]) => [
+        el,
+        m.row ? `\u0001${m.n}\u0001` : `\u0002${m.n}\u0002`,
+      ])
+    );
+    return {
+      lists,
+      listCounts,
+      keyText: Object.fromEntries(
+        keys.flatMap((k) => {
+          const t = textBox(k.el, origin);
+          return t ? [[k.key, t]] : [];
+        })
+      ),
+      listCopy: copyOf(els, excluded, [], markers),
       keyEls: Object.fromEntries(keys.map((k) => [k.key, idOf(k.el)])),
     };
   };
@@ -901,12 +1070,14 @@
         } else if (rec.pseudo) {
           key = "page";
         }
-        // In a row with frame rows (PRV-34), the ids of the element's
+        // In a row with `frame` or `rows` deviations (PRV-34, PRV-35), the ids of the element's
         // ancestors: the check leaves its motion out only when the frame it
         // finally measures is one of them. And the id of its key element,
         // which the check binds the record to by element.
         const within =
-          best && best.row.frames && best.row.frames.length
+          best &&
+          ((best.row.frames && best.row.frames.length) ||
+            (best.row.lists && best.row.lists.length))
             ? pathOf(target)
             : null;
         const now = asPlayed(rec);
@@ -1150,6 +1321,11 @@
           Object.assign(
             out.rows[row.id],
             framesOf(row, els, excluded, keys, origin)
+          );
+        if (row.lists && row.lists.length)
+          Object.assign(
+            out.rows[row.id],
+            listsOf(row, els, excluded, keys, origin)
           );
         all.push({ id: row.id, x, y });
       }
