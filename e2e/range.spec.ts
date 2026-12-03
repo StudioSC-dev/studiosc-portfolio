@@ -15,6 +15,7 @@ import {
   RANGE_CATEGORIES,
   validateRange,
   type RangeCategory,
+  type RealPlate,
 } from "../content/range";
 import { flags } from "../lib/flags";
 import { getProjects } from "../lib/mdx";
@@ -327,6 +328,46 @@ function renderPlate(plate: RangeCategory["plate"]): string {
   );
 }
 
+/**
+ * Each built fragment's captions and peek drawing, as server markup, by
+ * category id: what a completed interior and its desktop peek must show.
+ */
+const INTERIORS = [
+  'import { createElement } from "react";',
+  'import { renderToStaticMarkup } from "react-dom/server";',
+  'import { FRAGMENTS } from "./components/range/fragments";',
+  'import { RANGE_CATEGORIES } from "./content/range";',
+  "const out = {};",
+  "for (const c of RANGE_CATEGORIES) { const f = FRAGMENTS[c.plate.fragmentId]; if (f) out[c.id] = { caption: f.caption, phoneCaption: f.phoneCaption, peek: renderToStaticMarkup(createElement(f.Peek)) }; }",
+  "console.log(JSON.stringify(out));",
+].join(" ");
+
+interface Interior {
+  caption: string;
+  phoneCaption: string;
+  peek: string;
+}
+
+function interiors(): Record<string, Interior> {
+  return JSON.parse(
+    execFileSync(path.join(ROOT, "node_modules/.bin/tsx"), ["-e", INTERIORS], {
+      cwd: ROOT,
+      encoding: "utf8",
+    })
+  ) as Record<string, Interior>;
+}
+
+/** Whether a peek's one displayed drawing is exactly the given markup. */
+const peekDraws = (page: Page, side: "left" | "right", markup: string) =>
+  peek(page, side)
+    .locator("svg:visible")
+    .evaluateAll((svgs, html) => {
+      const want = document.createElement("template");
+      want.innerHTML = html;
+      const drawn = want.content.firstElementChild;
+      return svgs.length === 1 && !!drawn && svgs[0].isEqualNode(drawn);
+    }, markup);
+
 // ---------------------------------------------------------------------------
 // The PR this suite was written for, as PRV-1's convention binds it.
 
@@ -371,18 +412,44 @@ test("the whole shell", async ({ page, browser }, testInfo) => {
     ...FRAGMENT_IDS,
   ]);
 
+  // The interiors PRV-6 and PRV-7 complete, once their rows are built.
+  const drawn = interiors();
+  const built = [1, 2, 3, 4, 5, 6].filter((i) => interiorBuilt(IDS[i]));
+  for (const i of built) expect(drawn[IDS[i]], IDS[i]).toBeDefined();
+  const prv6 = expect.arrayContaining(["finance", "sites", "testing"]);
+  expect(built.map((i) => IDS[i])).toEqual(prv6);
+
   for (const width of [1440, 390] as const) {
     await open(page, width);
     await expect(tabs(page)).toHaveText(TABS);
     await expect(slides(page)).toHaveCount(1);
     await expect(slides(page)).toHaveAttribute("aria-label", label(0));
     expect(await counterText(page)).toBe("1 of 7");
-    // Each plate whose interior is not built yet is its frame and title only.
     for (let i = 1; i < 7; i++) {
-      if (interiorBuilt(IDS[i])) continue;
       await tabs(page).nth(i).click();
       await expect(slides(page)).toHaveAttribute("aria-label", label(i));
-      const text = norm(await slides(page).innerText());
+      const slide = slides(page);
+      if (built.includes(i)) {
+        // A completed interior: its title, description, drawn fragment,
+        // the board's caption for this width and the credit.
+        const plate = RANGE_CATEGORIES[i].plate as RealPlate;
+        const { caption, phoneCaption } = drawn[IDS[i]];
+        const fragment = `[data-fragment="${plate.fragmentId}"]:visible`;
+        const interior = `[data-board-section="home/plate-${IDS[i]}-interior"]:visible`;
+        const wide = width === 1440;
+        const about = wide ? plate.desktopDescription : plate.phoneDescription;
+        const shown = wide ? caption : phoneCaption;
+        const credit = "Built by Seth · Tested by Christine";
+        await expect(slide.locator("h2:visible")).toHaveText(NAMES[i]);
+        await expect(slide.locator(fragment)).toHaveCount(1);
+        await expect(slide.locator(interior).first()).toBeVisible();
+        await expect(slide.locator("figcaption:visible")).toHaveText(shown);
+        await expect(slide).toContainText(about);
+        await expect(slide).toContainText(credit);
+        continue;
+      }
+      // A plate whose interior is not built yet is its frame and title only.
+      const text = norm(await slide.innerText());
       expect(text).toBe(LAB[i] ? `${NAMES[i]} Lab demo` : NAMES[i]);
     }
   }
@@ -394,6 +461,20 @@ test("the whole shell", async ({ page, browser }, testInfo) => {
   await tabs(page).nth(6).click();
   expect(await peekText(page, "left")).toContain("Sites");
   expect(await peekText(page, "right")).toContain("Dashboards");
+  // Each completed interior's drawing shows in both its desktop peeks: the
+  // right one from the plate before it, the left one from the plate after.
+  for (const i of built) {
+    const { peek: markup } = drawn[IDS[i]];
+    const [before, after] = [(i + 6) % 7, (i + 1) % 7];
+    await tabs(page).nth(before).click();
+    const right = await peekDraws(page, "right", markup);
+    expect(await peekText(page, "right")).toContain(TABS[i]);
+    expect(right, `${IDS[i]} in the right peek`).toBe(true);
+    await tabs(page).nth(after).click();
+    const left = await peekDraws(page, "left", markup);
+    expect(await peekText(page, "left")).toContain(TABS[i]);
+    expect(left, `${IDS[i]} in the left peek`).toBe(true);
+  }
   // 390: no side peeks.
   await open(page, 390);
   await expect(peek(page, "left")).toBeHidden();

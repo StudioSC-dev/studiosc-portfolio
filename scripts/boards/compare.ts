@@ -8,6 +8,7 @@ import type {
   Deviation,
   FrameMeasure,
   KeyMeasure,
+  ListRowMeasure,
   Motion,
   Row,
   RowMeasure,
@@ -1096,12 +1097,17 @@ export function compareFrames(
  */
 export function foldCapture(
   capture: Capture,
-  framed: { row: string; frames: Frame[]; holders?: string[] }[]
+  framed: {
+    row: string;
+    frames?: Frame[];
+    folds?: Fold[];
+    holders?: string[];
+  }[]
 ): Capture {
-  const folds = framed.flatMap(({ row, frames, holders }) => {
+  const folds = framed.flatMap(({ row, frames, folds, holders }) => {
     const at = capture.rows[row];
     if (!at) return [];
-    return rowFolds(frames).map((f) => ({
+    return [...rowFolds(frames ?? []), ...(folds ?? [])].map((f) => ({
       end: at.box[1] + f.frame[1] + f.frame[3],
       delta: f.delta,
       holders: holders ?? [row],
@@ -1128,5 +1134,645 @@ export function foldCapture(
         r ? { ...r, box: fold(id, r.box) } : r,
       ])
     ),
+  };
+}
+
+// --- rows deviations (PRV-35) -----------------------------------------------
+
+/**
+ * The `rows` deviations in force for a section here: accepted, unexpired
+ * deviations of property `rows` that name the section, state, width and
+ * theme exactly. Their board value is a row selector on the board, their
+ * built value one on the site, each scoped to the section.
+ */
+export const listRowsFor = (
+  active: Deviation[],
+  section: string,
+  where: Where
+) =>
+  active.filter(
+    (d) => d.property === "rows" && matchesWhere(d, section, where)
+  );
+
+/**
+ * Each post a board's own data links to, by title as a key's label reads
+ * it (its first 40 characters): the board's script holds its list rows as
+ * objects with a `title` and an `href` (the blog boards' `posts`). A label
+ * two titles share maps to both hrefs.
+ */
+export function boardTitles(html: string): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const str = (o: string, field: string) => {
+    const m = new RegExp(`"${field}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`).exec(o);
+    return m ? (JSON.parse(m[1]) as string) : null;
+  };
+  for (const [o] of html.matchAll(/\{[^{}]*\}/g)) {
+    const title = str(o, "title");
+    const href = str(o, "href");
+    if (title === null || href === null) continue;
+    // As a key's label reads it: the first 40 characters (inpage.js).
+    const label = norm(title).slice(0, 40);
+    out.set(label, [...(out.get(label) ?? []), href]);
+  }
+  return out;
+}
+
+/** A post's path on the site: /blog/<slug>. */
+const POST = /^\/blog\/[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/** A list's count line: "N posts", or "n of N posts" while filtered. */
+const COUNT = /^(\d+) posts$|^(\d+) of (\d+) posts$/;
+
+/** The vertical extent of a set of boxes, with their left and right edges. */
+const extent = (boxes: Box[]): Box | null => {
+  if (!boxes.length) return null;
+  const x = Math.min(...boxes.map((b) => b[0]));
+  const y = Math.min(...boxes.map((b) => b[1]));
+  const r = Math.max(...boxes.map((b) => b[0] + b[2]));
+  const bottom = Math.max(...boxes.map((b) => b[1] + b[3]));
+  return [round(x), round(y), round(r - x), round(bottom - y)];
+};
+
+/** A row's key elements by role: category and place in the row, `text 2`. */
+const rolesOf = (keys: KeyMeasure[]): Map<string, KeyMeasure> => {
+  const out = new Map<string, KeyMeasure>();
+  const count: Record<string, number> = {};
+  for (const k of keys) {
+    const cat = k.key.split(":")[0];
+    count[cat] = (count[cat] ?? 0) + 1;
+    out.set(`${cat} ${count[cat]}`, k);
+  }
+  return out;
+};
+
+/**
+ * Each role's top, less the bottom of the role above it in its column (the
+ * nearest role that ends at or above its top and shares some of its width),
+ * or less the row's top where none is: the spacing a wrapped line above it
+ * keeps.
+ */
+const spacings = (roles: Map<string, KeyMeasure>, top: number) => {
+  const out = new Map<string, { above: string | null; space: number }>();
+  for (const [name, k] of roles) {
+    let above: [string, KeyMeasure] | null = null;
+    for (const [other, o] of roles) {
+      if (other === name) continue;
+      const end = o.box[1] + o.box[3];
+      const shares =
+        o.box[0] < k.box[0] + k.box[2] && k.box[0] < o.box[0] + o.box[2];
+      if (!shares || end > k.box[1] + CONTAIN) continue;
+      if (!above || end > above[1].box[1] + above[1].box[3]) above = [other, o];
+    }
+    out.set(name, {
+      above: above ? above[0] : null,
+      space: round(
+        k.box[1] - (above ? above[1].box[1] + above[1].box[3] : top)
+      ),
+    });
+  }
+  return out;
+};
+
+/** A `rows` deviation applied to a section here (resolveRows). */
+export interface Listed {
+  /** The site's row with its extra rows taken out (withoutFrames). */
+  site: RowMeasure;
+  /** Each extra row's band plus one board row gap, in row coordinates. */
+  folds: Fold[];
+  siteNames: Map<string, string | null>;
+  /** The extra rows' elements, by page id, whose motion is left out. */
+  held: number[];
+}
+
+/**
+ * The post a board's data links to (PRV-35): its path, without a trailing
+ * slash, or null for a fragment, an address on another site or one that
+ * does not resolve.
+ */
+const postPath = (href: string): string | null => {
+  const raw = href.trim();
+  if (!raw || raw.startsWith("#")) return null;
+  try {
+    const url = new URL(raw, "http://board.invalid/");
+    if (url.origin !== "http://board.invalid") return null;
+    return url.pathname.replace(/\/+$/, "") || "/";
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * A `rows` deviation in a section here (PRV-35).
+ *
+ * The board's post rows are the reference's title links (a control inside
+ * a heading with its label), each resolved through the board's own data
+ * (`titles`, boardTitles) to the post it links to; that data, every post
+ * under every filter, is the board's inventory. The board selector must
+ * match the board's post-row template in the committed board (`still`,
+ * measured with it): each match is an element the board repeats for each
+ * post (an sc-for's child) holding one title link, and together they hold
+ * every key between their first top and last bottom. The site's rows are the rows its built selector matches, each
+ * with one title link naming a post on the site (never a fragment, this
+ * page or another site). Each side's rows must resolve, once each; every
+ * board row must have its built row, in the board's order.
+ *
+ * A built row whose post the board does not draw here is an extra row. It
+ * must be a post of the site's content (`posts`, each `/blog/<slug>`: never
+ * the page itself, an alias of the list or any other path) outside the
+ * board's inventory, and look like a board row:
+ * its own left edge and width as the drawn row's, exactly the roles of a
+ * board row here, each role's type, colour and the edges the board's rows
+ * hold for it (its left and right edges, and, where only the right one is
+ * held, its rendered text's right edge), the spacing between roles, the
+ * board's row gap to its neighbours. It is then taken out of the site's row, and every edge below
+ * it moves up by its band plus one board row gap.
+ *
+ * The count line, where the reference has one, is the site's one count
+ * line outside its rows (RowMeasure.listCounts): its visible text must
+ * count the rows shown and, filtered, the `total` (the rows of the list's
+ * default state measured in this run); its box keeps the board's right
+ * edge, its text sits in it as the board template's does (at its right
+ * edge, its left, or centred), and it then reads as the board's. Any failure but an extra
+ * row's own look leaves the section compared as if nothing were signed.
+ */
+export function resolveRows(
+  section: string,
+  where: Where,
+  d: Deviation,
+  ref: RowMeasure | null,
+  titles: Map<string, string[]>,
+  still: RowMeasure | null,
+  site: RowMeasure | null,
+  total: number | null,
+  posts: Set<string> = new Set()
+): { listed: Listed | null; failures: Failure[] } {
+  const failures: Failure[] = [];
+  const fail = (
+    what: string,
+    expected: string | number,
+    actual: string | number
+  ) =>
+    failures.push({
+      section,
+      ...where,
+      property: `rows ${d.id}${what ? ` ${what}` : ""}`,
+      expected,
+      actual,
+    });
+  if (!ref) fail("board", "the section on the board", "not drawn here");
+  if (!site) fail("built", "the section on the site", "missing");
+  if (!ref || !site) return { listed: null, failures };
+
+  // The board's inventory: every post its data links to.
+  const inventory = new Set(
+    [...titles.values()].flat().flatMap((h) => {
+      const p = postPath(h);
+      return p === null ? [] : [p];
+    })
+  );
+  // The board selector, on the committed board: its post-row template,
+  // the element the board repeats for each post, with one title link.
+  const drawn = still?.lists?.[d.id] ?? [];
+  if (!drawn.length)
+    fail(
+      "board",
+      `post rows matching ${d.board} in the committed board`,
+      "none"
+    );
+  drawn.forEach((r, i) => {
+    if (!r.repeated)
+      fail(
+        "board",
+        `post rows matching ${d.board}, each one the board repeats`,
+        `match ${i + 1} is not repeated`
+      );
+    else if (r.titles !== 1)
+      fail(
+        "board",
+        `post rows matching ${d.board}, one title link in each`,
+        `match ${i + 1} holds ${r.titles}`
+      );
+  });
+  const span = extent(drawn.map((r) => r.box));
+  if (still && span) {
+    const held = new Set(drawn.flatMap((r) => r.keys));
+    const loose = still.keys.filter((k) => {
+      if (held.has(k.key)) return false;
+      const cx = k.box[0] + k.box[2] / 2;
+      const cy = k.box[1] + k.box[3] / 2;
+      return (
+        cx >= span[0] &&
+        cx <= span[0] + span[2] &&
+        cy >= span[1] &&
+        cy <= span[1] + span[3]
+      );
+    });
+    if (loose.length)
+      fail(
+        "board",
+        `post rows matching ${d.board} that hold every key between them`,
+        `${loose.map((k) => k.key).join(", ")} outside them`
+      );
+  }
+
+  // The board's rows: its title links, in order, each through its data.
+  const headings = ref.keys.filter((k) => k.key.startsWith("heading:"));
+  const anchors = ref.keys.filter(
+    (k) =>
+      k.key.startsWith("control:") &&
+      headings.some(
+        (h) =>
+          h.label === k.label &&
+          encloses(h.box, [
+            k.box[0] + k.box[2] / 2,
+            k.box[1] + k.box[3] / 2,
+            0,
+            0,
+          ])
+      )
+  );
+  if (!anchors.length)
+    fail("board", "post rows (title links) in the reference", "none");
+  const boardIds: string[] = [];
+  for (const a of anchors) {
+    const hrefs = titles.get(a.label) ?? [];
+    const post = hrefs.length === 1 ? postPath(hrefs[0]) : null;
+    if (hrefs.length !== 1)
+      fail(
+        "board",
+        "a title the board's data links to one post",
+        `${quote(a.label)} ${hrefs.length ? `links ${hrefs.length} posts` : "is not in the board's data"}`
+      );
+    else if (post === null)
+      fail(
+        "board",
+        "a title the board's data links to one post",
+        `${quote(a.label)} links ${quote(hrefs[0])}, no post`
+      );
+    else if (boardIds.includes(post))
+      fail("board", "each post once", `${post} twice`);
+    else boardIds.push(post);
+  }
+  const rows = site.lists?.[d.id] ?? [];
+  if (!rows.length) fail("built", `a row matching ${d.built}`, "none");
+  const siteIds: string[] = [];
+  rows.forEach((r, i) => {
+    if (r.href === null || r.titles !== 1)
+      fail(
+        "built",
+        "one title link on every row",
+        `row ${i + 1} ${r.href === null ? "links nothing" : `holds ${r.titles}`}`
+      );
+    else if (r.post === null)
+      fail(
+        "built",
+        "a title link to a post on every row",
+        `row ${i + 1} links ${quote(r.href)}, ${r.why ?? "no post"}`
+      );
+    else if (siteIds.includes(r.post))
+      fail("built", "each post once", `${r.post} twice`);
+    else siteIds.push(r.post);
+  });
+  if (failures.length) return { listed: null, failures };
+  for (const id of boardIds)
+    if (!siteIds.includes(id))
+      fail("", `${id}, as on the board`, "no built row");
+  const order = boardIds.filter((id) => siteIds.includes(id));
+  const built = siteIds.filter((id) => boardIds.includes(id));
+  if (order.join(" ") !== built.join(" "))
+    fail("order", order.join(", "), built.join(", "));
+  // An extra row is a post the board does not hold at all: one its data
+  // holds is drawn under another state, and is compared as it is.
+  const extras = rows.filter((r) => !boardIds.includes(r.post!));
+  for (const r of extras)
+    if (!POST.test(r.post!) || !posts.has(r.post!))
+      fail(
+        `extra ${r.post}`,
+        "a post of the site's content, /blog/<slug>",
+        "no post"
+      );
+    else if (inventory.has(r.post!))
+      fail(
+        `extra ${r.post}`,
+        "a post the board's data does not hold",
+        "a post the board draws in another state"
+      );
+  if (failures.length) return { listed: null, failures };
+
+  const matched = rows.filter((r) => boardIds.includes(r.post!));
+  const siteNames = frameRenames(
+    site.keys.map((k) => k.key),
+    extras.map((r) => ({ id: r.post!, key: null, inner: r.keys }))
+  );
+  const siteKey = new Map(site.keys.map((k) => [k.key, k]));
+  const refKey = new Map(ref.keys.map((k) => [k.key, k]));
+  const stillKey = new Map((still?.keys ?? []).map((k) => [k.key, k]));
+  const siteKeys = (r: ListRowMeasure) =>
+    r.keys.flatMap((k) => (siteKey.has(k) ? [siteKey.get(k)!] : []));
+  // Each matched row's keys on the board: the reference's keys under the
+  // names its site keys take once the extra rows are out.
+  const boardKeys = (r: ListRowMeasure) =>
+    r.keys.flatMap((k) => {
+      const name = siteNames.get(k) ?? k;
+      return refKey.has(name) ? [refKey.get(name)!] : [];
+    });
+  const bands = matched.map((r) => extent(boardKeys(r).map((k) => k.box)));
+  if (matched.length < 2 || !bands[0] || !bands[1]) {
+    fail(
+      "gap",
+      "two board rows or more, for the board's row gap",
+      matched.length
+    );
+    return { listed: null, failures };
+  }
+  const gap = round(bands[1][1] - (bands[0][1] + bands[0][3]));
+
+  // The count line: the one outside the rows, by its visible text.
+  let count: {
+    mark: number;
+    key: string;
+    label: string;
+    box: Box;
+  } | null = null;
+  // On the board, a key of no post row: a title may read like a count.
+  const inRows = new Set(matched.flatMap((m) => boardKeys(m)));
+  const refCounts = ref.keys.filter(
+    (k) => !inRows.has(k) && COUNT.test(k.label)
+  );
+  const counts = site.listCounts ?? [];
+  if (refCounts.length > 1)
+    fail("board", "one count line", `${refCounts.length} count lines`);
+  const refCount = refCounts.length === 1 ? refCounts[0] : null;
+  if (refCount) {
+    const m = COUNT.exec(refCount.label)!;
+    const expected =
+      m[1] !== undefined
+        ? `${rows.length} posts`
+        : total === null
+          ? null
+          : `${rows.length} of ${total} posts`;
+    const c = counts[0];
+    if (counts.length !== 1)
+      fail(
+        "count",
+        `one count line, like ${quote(refCount.label)}`,
+        `${counts.length} count lines`
+      );
+    else if (expected === null)
+      fail(
+        "count",
+        "the total, from the list's default state in this run",
+        "not measured"
+      );
+    else if (c.text !== expected) fail("count", expected, c.text);
+    else if (c.label !== null && norm(c.label) !== c.text)
+      fail("count label", c.text, norm(c.label));
+    else if (c.key === null)
+      fail("count", "a count line that is a key", "none");
+    else {
+      const right = refCount.box[0] + refCount.box[2];
+      const at = c.box[0] + c.box[2];
+      // Its text sits in its box as the board's template's does: ending at
+      // its right edge, starting at its left, or else centred.
+      const tb = stillKey.get(refCount.key)?.box;
+      const tt = still?.keyText?.[refCount.key];
+      const anchor =
+        !tb || !tt
+          ? null
+          : within(tt[0] + tt[2], tb[0] + tb[2], TOLERANCE.key)
+            ? "right edge"
+            : within(tt[0], tb[0], TOLERANCE.key)
+              ? "x"
+              : "centre";
+      const edgeOf = (b: Box) =>
+        anchor === "right edge"
+          ? b[0] + b[2]
+          : anchor === "x"
+            ? b[0]
+            : b[0] + b[2] / 2;
+      const want = edgeOf(refCount.box);
+      const got = c.textBox ? edgeOf(c.textBox) : null;
+      if (!within(right, at, TOLERANCE.key))
+        fail("count right edge", round(right), round(at));
+      else if (anchor === null)
+        fail(
+          "count",
+          "the count line's text in the committed board",
+          "not measured"
+        );
+      else if (got === null || !within(want, got, TOLERANCE.key))
+        fail(
+          `count text ${anchor}`,
+          round(want),
+          got === null ? "no text" : round(got)
+        );
+      else {
+        const k = siteKey.get(c.key)!;
+        count = {
+          mark: c.mark,
+          key: c.key,
+          label: refCount.label,
+          box: [refCount.box[0], k.box[1], refCount.box[2], k.box[3]],
+        };
+      }
+    }
+  }
+
+  // Each extra row against a board row of the same roles.
+  const folds: Fold[] = [];
+  const siteBands = rows.map((r) => extent(siteKeys(r).map((k) => k.box)));
+  const sig = (m: Map<string, KeyMeasure>) => [...m.keys()].sort().join("|");
+  const candidates = matched.map((m) => rolesOf(boardKeys(m)));
+  // The board's drawn rows by post, each with its roles' keys in the still.
+  const drawnRoles = drawn.map((r) => ({
+    r,
+    roles: rolesOf(
+      r.keys.flatMap((k) => (stillKey.has(k) ? [stillKey.get(k)!] : []))
+    ),
+  }));
+  // The right edge of a role's rendered text on the board: in the drawn row
+  // of the reference's post, else the first drawn row that has the role.
+  const boardTextRight = (post: string, role: string): number | null => {
+    const order = [
+      ...drawnRoles.filter((x) => x.r.post === post),
+      ...drawnRoles.filter((x) => x.r.post !== post),
+    ];
+    for (const { roles } of order) {
+      const k = roles.get(role);
+      const t = k ? still?.keyText?.[k.key] : undefined;
+      if (t) return round(t[0] + t[2]);
+    }
+    return null;
+  };
+  for (const r of extras) {
+    const at = rows.indexOf(r);
+    const band = siteBands[at];
+    const name = (what: string) => `extra ${r.post}${what ? ` ${what}` : ""}`;
+    if (!band) {
+      fail(name(""), "key elements, as a board row has", "none");
+      continue;
+    }
+    // Its band and the board's row gap above it (below it, for a first
+    // row): what follows moves up by both.
+    folds.push({
+      frame: [
+        band[0],
+        at > 0 ? band[1] - gap : band[1],
+        band[2],
+        band[3] + gap,
+      ],
+      delta: band[3] + gap,
+    });
+    const roles = rolesOf(siteKeys(r));
+    // A board row of exactly its roles; failing one, the closest, and
+    // every role it has that no board row here has is reported.
+    const exact = candidates.findIndex((c) => sig(c) === sig(roles));
+    const shared = (c: Map<string, KeyMeasure>) =>
+      [...roles.keys()].filter((x) => c.has(x)).length * 2 -
+      [...c.keys()].length;
+    const index =
+      exact >= 0
+        ? exact
+        : candidates.reduce(
+            (best, c, i) => (shared(c) > shared(candidates[best]) ? i : best),
+            0
+          );
+    const reference = candidates[index];
+    const refPost = matched[index].post!;
+    if (exact < 0)
+      for (const [role, k] of roles)
+        if (!reference.has(role))
+          fail(
+            name(role),
+            "only roles a board row here has",
+            `a ${role} ${quote(k.label)}`
+          );
+    // Its own box against the drawn row's: the row's left edge and width.
+    const drawnRow = drawn.find((x) => x.post === refPost) ?? drawn[0] ?? null;
+    if (!drawnRow) fail(name(""), "a drawn row on the board", "none");
+    else {
+      if (!within(drawnRow.box[0], r.box[0], TOLERANCE.key))
+        fail(name("x"), drawnRow.box[0], r.box[0]);
+      if (!within(drawnRow.box[2], r.box[2], TOLERANCE.key))
+        fail(name("width"), drawnRow.box[2], r.box[2]);
+    }
+    const refBand = extent([...reference.values()].map((k) => k.box))!;
+    // The edges the board's rows hold for each role: its left edge, its
+    // right edge, and where only the right one is held (a right-aligned
+    // label of any length), its rendered text's right edge too; where
+    // neither is held, its left edge as the reference row's.
+    const held = (role: string) => {
+      const keep = candidates.flatMap((c) =>
+        c.has(role) ? [c.get(role)!] : []
+      );
+      const same = (at: (k: KeyMeasure) => number) =>
+        keep.every((k) => within(at(k), at(keep[0]), TOLERANCE.key));
+      const left = same((k) => k.box[0]);
+      const right = same((k) => k.box[0] + k.box[2]);
+      // Neither held: the left edge, as against the reference row.
+      return { left: left || !right, right, text: right && !left };
+    };
+    const refSpace = spacings(reference, refBand[1]);
+    const space = spacings(roles, band[1]);
+    for (const [role, b] of reference) {
+      const s = roles.get(role);
+      if (!s) {
+        fail(
+          name(role),
+          `a ${role}, as the board row's ${quote(b.label)}`,
+          "none"
+        );
+        continue;
+      }
+      const e = held(role);
+      if (e.left && !within(b.box[0], s.box[0], TOLERANCE.key))
+        fail(name(`${role} x`), round(b.box[0]), round(s.box[0]));
+      if (
+        e.right &&
+        !within(b.box[0] + b.box[2], s.box[0] + s.box[2], TOLERANCE.key)
+      )
+        fail(
+          name(`${role} right edge`),
+          round(b.box[0] + b.box[2]),
+          round(s.box[0] + s.box[2])
+        );
+      if (e.text) {
+        // Where its rendered text ends, on both sides.
+        const want = boardTextRight(refPost, role);
+        const t = site.keyText?.[s.key];
+        const got = t ? round(t[0] + t[2]) : null;
+        if (want === null || got === null || !within(want, got, TOLERANCE.key))
+          fail(
+            name(`${role} text right edge`),
+            want ?? "no text on the board",
+            got ?? "no text"
+          );
+      }
+      if (b.color !== s.color) fail(name(`${role} color`), b.color, s.color);
+      if (b.type && s.type) {
+        if (b.type.family !== s.type.family)
+          fail(name(`${role} font-family`), b.type.family, s.type.family);
+        if (b.type.size !== s.type.size)
+          fail(name(`${role} font-size`), b.type.size, s.type.size);
+        if (b.type.weight !== s.type.weight)
+          fail(name(`${role} font-weight`), b.type.weight, s.type.weight);
+      }
+      const want = refSpace.get(role)!;
+      const got = space.get(role)!;
+      if (
+        want.above === got.above &&
+        !within(want.space, got.space, TOLERANCE.key)
+      )
+        fail(
+          name(`${role} spacing`),
+          `${want.space} below ${want.above ?? "the row's top"}`,
+          got.space
+        );
+      else if (
+        want.above !== got.above &&
+        (!want.above || roles.has(want.above))
+      )
+        fail(
+          name(`${role} spacing`),
+          `below ${want.above ?? "the row's top"}`,
+          `below ${got.above ?? "the row's top"}`
+        );
+    }
+    const prev = siteBands[at - 1];
+    const next = siteBands[at + 1];
+    if (prev && !within(gap, band[1] - (prev[1] + prev[3]), TOLERANCE.gap))
+      fail(name("gap above"), gap, round(band[1] - (prev[1] + prev[3])));
+    if (next && !within(gap, next[1] - (band[1] + band[3]), TOLERANCE.gap))
+      fail(name("gap below"), gap, round(next[1] - (band[1] + band[3])));
+  }
+
+  // The site's row without its extra rows: the copy rebuilt from its
+  // markers, the count line read as the board's, every edge folded.
+  const keep = new Set(matched.map((r) => r.mark));
+  let copy = (site.listCopy ?? site.copy)
+    .replace(/\u0001(\d+)\u0001/g, (_, n: string) => {
+      const r = rows.find((x) => x.mark === Number(n));
+      return r && keep.has(r.mark) ? r.copy : "";
+    })
+    .replace(/\u0002(\d+)\u0002/g, (_, n: string) => {
+      if (count && count.mark === Number(n)) return count.label;
+      return counts.find((c) => c.mark === Number(n))?.text ?? "";
+    });
+  copy = copy.replace(/\s+/g, " ").trim();
+  let keys = site.keys;
+  if (count) {
+    const c = count;
+    keys = keys.map((k) =>
+      k.key === c.key ? { ...k, label: c.label, box: c.box } : k
+    );
+  }
+  const out = withoutFrames({ ...site, keys }, siteNames, copy, folds);
+  delete out.lists;
+  delete out.listCounts;
+  delete out.keyText;
+  delete out.listCopy;
+  return {
+    listed: { site: out, folds, siteNames, held: extras.map((r) => r.el) },
+    failures,
   };
 }
