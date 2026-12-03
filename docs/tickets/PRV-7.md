@@ -82,3 +82,36 @@
 ## Known gaps
 
 - Script B and the two Q17 turntable strings are approved by the owner in the PR, not by an automated check; the PR diff auditor should confirm the approval is recorded and the strings match the Scope text exactly.
+
+## Amendment (orchestrator, 2026-12-03)
+
+- **Why:** merging main (PRV-5's squash, PRV-6, PRV-29/30, PRV-34 to PRV-36) into this branch showed three things
+  the ACs didn't foresee.
+  - Two inherited tests assume the lab interiors are not built. `range.spec.ts › the whole shell` checks every
+    built interior as a real plate (exact title, credit, desktop description). In `fidelity-harness.spec.ts ›
+    credit links deferred on the interiors until PRV-8`, the planted control picks a `+pre-D14` capture. Once
+    PRV-7 merges, D14 expires, the check no longer plans that capture, and the plant goes unseen.
+  - With PRV-6's ledger and the lab demos together, the Range's client JS is 8,317 bytes gzip, over the epic's
+    8 KiB budget (`range.spec.ts › small client, LCP holds`, `real-plates.spec.ts › static, phone-fit, small`).
+    The budget stays.
+- **Change:**
+  - In `e2e/range.spec.ts`, `the whole shell` checks only the non-lab plates' built interiors. A built lab interior
+    is left to `lab.spec.ts`.
+  - In `e2e/fidelity-harness.spec.ts`, `credit links deferred on the interiors until PRV-8` picks its planted key
+    only from captures the check plans at the head's register.
+  - The trim stays inside PRV-7's own files and touches no PRV-6 file. The form helper's message, scripts and labels
+    and the habit names now come from the plates' server modules as a `text` prop. The habit tracker's static
+    status bar is a server component (`habit-tracker/StatusBar.tsx`), passed to the demo as `chrome`. The demos
+    render the same markup. The Range's client JS is now 7,885 bytes gzip. Because the copy no longer sits in the
+    demo chunks, `lab.spec.ts › demos load on pick` uses each demo's animation string as its chunk marker.
+- **AC9 extended:** besides the paths it lists, the diff may change `e2e/range.spec.ts` and
+  `e2e/fidelity-harness.spec.ts`, each by exactly the lines above. Each edit must sit inside its named test. The
+  ticket may add this amendment after its own text. T: `lab.spec.ts › changes stay within PRV-7 scope`
+  (extended, with planted controls: an extra added line, and a hunk moved out of its test).
+- **Known gaps:**
+  - This amendment was added after the ticket audit, under the orchestrator's decision, and was not
+    ticket-audited; the diff audit covers it.
+  - The demo copy now travels in the page's server payload rather than in the demo chunks. The demos still load
+    and mount only on first pick, and no demo root is in the initial HTML (AC6).
+  - The fidelity mismatches on `home/plate-3d` and `home/range` in `tab-3d` and `tab-3d-rm` are the owner's call
+    (extending P7-4 to those rows), and are not covered here.

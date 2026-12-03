@@ -117,6 +117,81 @@ const SCOPE = [
   "docs/tickets/PRV-7.md",
 ];
 
+/**
+ * The two edits outside PRV-7's own files its amendment allows (orchestrator,
+ * 2026-12-03): each file, the test the edit sits in, and the exact lines it
+ * removes and adds. Merging PRV-7 expires D12 and D14 and builds the lab
+ * interiors, which those two inherited tests had not foreseen.
+ */
+const ALLOWED_EDITS = [
+  {
+    file: "e2e/range.spec.ts",
+    test: "the whole shell",
+    removed: [],
+    added: [
+      "      // A built lab interior is lab.spec's to check (PRV-7).",
+      "      if (LAB[i] && built.includes(i)) continue;",
+    ],
+  },
+  {
+    file: "e2e/fidelity-harness.spec.ts",
+    test: "credit links deferred on the interiors until PRV-8",
+    removed: ["    // out until PRV-6, so its stages draw none)."],
+    added: [
+      "    // out until PRV-6, so its stages draw none), and one the check plans at",
+      "    // the head's register: a stage whose rows have expired (D14 once PRV-7",
+      "    // merges) is never read, so a plant there would go unseen.",
+      "    const planned = new Set(",
+      "      boardThemes(",
+      "        head.sections,",
+      "        RANGE_LIGHT,",
+      "        head.manifest.boards[RANGE_LIGHT].width",
+      "      ).flatMap((bt) =>",
+      "        plannedCaptures(head.sections, bt, head.register).map((p) => p.key)",
+      "      )",
+      "    );",
+      "          planned.has(k) &&",
+    ],
+  },
+] as const;
+
+/**
+ * What an allowed edit's diff (`git diff -U0`) does beyond its amendment: lines
+ * removed or added other than its own, or a hunk outside its test's block in
+ * the head's text.
+ */
+function editProblems(
+  edit: (typeof ALLOWED_EDITS)[number],
+  diff: string,
+  headText: string
+): string[] {
+  const out: string[] = [];
+  const lines = diff.split("\n");
+  const removed = lines
+    .filter((l) => l.startsWith("-") && !l.startsWith("---"))
+    .map((l) => l.slice(1));
+  const added = lines
+    .filter((l) => l.startsWith("+") && !l.startsWith("+++"))
+    .map((l) => l.slice(1));
+  if (JSON.stringify(removed) !== JSON.stringify(edit.removed))
+    out.push(`${edit.file}: removes other lines than the amendment's`);
+  if (JSON.stringify(added) !== JSON.stringify(edit.added))
+    out.push(`${edit.file}: adds other lines than the amendment's`);
+  const head = headText.split("\n");
+  const start = head.findIndex((l) => l.includes(`test("${edit.test}"`));
+  const indent = start < 0 ? "" : /^ */.exec(head[start])![0];
+  const end = head.findIndex((l, i) => i > start && l === `${indent}});`);
+  for (const m of diff.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const from = Number(m[1]);
+    const to = from + Math.max(Number(m[2] ?? 1), 1) - 1;
+    if (start < 0 || end < 0 || from <= start + 1 || to >= end + 1)
+      out.push(
+        `${edit.file}: a hunk at line ${from} is outside "${edit.test}"`
+      );
+  }
+  return out;
+}
+
 const read = (file: string) => readFileSync(path.join(ROOT, file), "utf8");
 const norm = (s: string) => s.replace(/\s+/g, " ").trim();
 
@@ -637,16 +712,51 @@ test("changes stay within PRV-7 scope", async ({ page }, testInfo) => {
   const files = git(["diff", "--name-only", "--no-renames", base, head])
     .split("\n")
     .filter(Boolean);
-  expect(outsideScope(files)).toEqual([]);
+  expect(
+    outsideScope(files).filter((f) => !ALLOWED_EDITS.some((e) => e.file === f))
+  ).toEqual([]);
+  // The amendment's two edits, exactly, each inside its own test.
+  for (const edit of ALLOWED_EDITS) {
+    if (!files.includes(edit.file)) continue;
+    const diff = git([
+      "diff",
+      "-U0",
+      "--no-renames",
+      base,
+      head,
+      "--",
+      edit.file,
+    ]);
+    const headText = git(["show", `${head}:${edit.file}`]);
+    expect(editProblems(edit, diff, headText)).toEqual([]);
+    // Controls: a further added line, and the edit moved out of its test.
+    expect(editProblems(edit, `${diff}\n+    extra();`, headText)).toContain(
+      `${edit.file}: adds other lines than the amendment's`
+    );
+    const moved = diff.replace(/^@@ -(\d+)(,\d+)? \+\d+/gm, "@@ -$1$2 +1");
+    expect(editProblems(edit, moved, headText)).toContain(
+      `${edit.file}: a hunk at line 1 is outside "${edit.test}"`
+    );
+  }
   // Control: a file outside Scope is caught.
   expect(
     outsideScope(["app/page.tsx", "components/range/x.tsx", "lib/flags.ts"])
   ).toEqual(["app/page.tsx", "lib/flags.ts"]);
 
-  // The ticket: only its id line is dropped.
+  // The ticket: its id line is dropped, and only the 2026-12-03 amendment is
+  // added after its own text.
   const before = git(["show", `${base}:docs/tickets/PRV-7.md`]);
   expect(before.startsWith("PRV-7\n")).toBe(true);
-  expect(read("docs/tickets/PRV-7.md")).toBe(before.slice("PRV-7\n".length));
+  const ticket = read("docs/tickets/PRV-7.md");
+  const ownText = before.slice("PRV-7\n".length);
+  expect(ticket.startsWith(ownText)).toBe(true);
+  const amended = ticket.slice(ownText.length);
+  expect(
+    amended.startsWith("\n## Amendment (orchestrator, 2026-12-03)\n")
+  ).toBe(true);
+  expect(amended.split("\n").filter((l) => l.startsWith("## "))).toHaveLength(
+    1
+  );
 
   // merged.json gains only PRV-7.
   expect(JSON.parse(read(MERGED))).toEqual([
