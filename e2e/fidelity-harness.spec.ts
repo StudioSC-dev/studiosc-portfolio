@@ -5315,10 +5315,22 @@ test.describe("fidelity harness", () => {
     // Planted: an interior keeps a link, and an out-of-cell entry differs.
     const planted = structuredClone(head);
     // A D19 variant whose interior is drawn (D11 leaves the plates' contents
-    // out until PRV-6, so its stages draw none).
+    // out until PRV-6, so its stages draw none), and one the check plans at
+    // the head's register: a stage whose rows have expired (D14 once PRV-7
+    // merges) is never read, so a plant there would go unseen.
+    const planned = new Set(
+      boardThemes(
+        head.sections,
+        RANGE_LIGHT,
+        head.manifest.boards[RANGE_LIGHT].width
+      ).flatMap((bt) =>
+        plannedCaptures(head.sections, bt, head.register).map((p) => p.key)
+      )
+    );
     const [firstKey] = Object.entries(planted.spec.boards[RANGE_LIGHT].captures)
       .filter(
         ([k, c]) =>
+          planned.has(k) &&
           keyParts(k).pending.includes("D19") &&
           D19_INTERIORS.some((id) => c.rows[id])
       )
