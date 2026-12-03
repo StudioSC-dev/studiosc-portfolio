@@ -674,28 +674,19 @@ test("lines are real", async ({ page }, testInfo) => {
     expect(got).toEqual({ desktop: 1, phone: 1, text: [text, text] });
     expect(full).not.toContain("Illustrative wording");
 
-    // Incomplete provenance omits the whole line, and the credit stays.
+    // Incomplete provenance omits the whole line, and the credit stays. The
+    // build rejects each broken check, and the plate renders it as given.
     for (const broken of [
       undefined,
       { ...shipped.christineCheck, sha: "8d6a4d4" },
       { ...shipped.christineCheck, sha: undefined },
       { ...shipped.christineCheck, test: "" },
+      { ...shipped.christineCheck, path: undefined },
     ]) {
-      if (broken)
-        expect(() =>
-          validateRange(
-            [
-              {
-                ...category(id),
-                plate: { ...shipped, christineCheck: broken },
-              },
-            ],
-            slugs
-          )
-        ).toThrow();
-      const { christineCheck: _drop, ...rest } = shipped;
-      void _drop;
-      const html = renderPlate(id, rest as typeof shipped);
+      const plate = { ...shipped, christineCheck: broken } as typeof shipped;
+      const build = () => validateRange([{ ...category(id), plate }], slugs);
+      if (broken) expect(build).toThrow();
+      const html = renderPlate(id, plate);
       expect(await lines(html)).toEqual({ desktop: 0, phone: 0, text: [] });
       expect(html).not.toContain("Checked by Christine");
       expect(html).toContain("Built by Seth");

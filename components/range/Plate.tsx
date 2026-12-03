@@ -1,6 +1,23 @@
 import { Fragment } from "react";
-import type { ChristineCheck, RangeCategory } from "@/content/range";
+import {
+  rangeCategorySchema,
+  type ChristineCheck,
+  type RangeCategory,
+} from "@/content/range";
 import type { Fragment as PlateFragment } from "./fragments/types";
+
+/** The provenance schema content/range.ts validates a Christine line with. */
+const christineCheckSchema =
+  rangeCategorySchema.shape.plate.options[0].shape.christineCheck.unwrap();
+
+/**
+ * A plate's Christine check, only when its provenance is complete: a check
+ * missing its pinned SHA, file or test title draws no line at all.
+ */
+function completeCheck(check: unknown): ChristineCheck | undefined {
+  const parsed = christineCheckSchema.safeParse(check);
+  return parsed.success ? parsed.data : undefined;
+}
 
 /** The dashed tag a lab plate's title carries (range-light-desktop). */
 export function LabTag() {
@@ -183,6 +200,7 @@ export function Plate({
     ? `home/plate-${category.id}-interior`
     : undefined;
   const phoneFacts = plate.facts.filter((fact) => fact.label !== "Started");
+  const check = completeCheck(plate.christineCheck);
   return (
     <>
       <div className="hidden md:grid md:grid-cols-[19rem_minmax(0,1fr)] md:gap-x-12 md:gap-y-8">
@@ -209,9 +227,7 @@ export function Plate({
             {fragment.caption}
           </figcaption>
         </figure>
-        {plate.christineCheck && (
-          <ChristineLine check={plate.christineCheck} section={section} />
-        )}
+        {check && <ChristineLine check={check} section={section} />}
       </div>
       <div className="md:hidden">
         {title}
@@ -243,9 +259,7 @@ export function Plate({
           className="mt-4 justify-center"
           section={section}
         />
-        {plate.christineCheck && (
-          <ChristineLine check={plate.christineCheck} phone section={section} />
-        )}
+        {check && <ChristineLine check={check} phone section={section} />}
       </div>
     </>
   );
