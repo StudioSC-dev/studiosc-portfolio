@@ -880,6 +880,13 @@ test("no stale CVs", async ({ browser, request, baseURL }, testInfo) => {
 // ---------------------------------------------------------------------------
 // The scope, the fidelity rows.
 
+/** The one guards.spec.ts change the amendment allows, as added lines. */
+const AMENDED_GUARDS = [
+  "      // Leave the last page before resizing: a resize on a live page queues",
+  "      // prefetches that WebKit refuses when the next navigation unloads it.",
+  '      await page.goto("about:blank");',
+];
+
 const SECTIONS = "docs/boards/sections.json";
 const MERGED = "docs/boards/merged.json";
 const URLS_FILE = "e2e/fixtures/urls.json";
@@ -1157,12 +1164,31 @@ test("changes stay within PRV-10 scope", async ({
         /^\s*\["(Seth|Christine)", "\/(seth|christine)"\],$/.test(text),
       `${sign}${text}`
     ).toBe(true);
-  // guards.spec.ts: only the URL-inventory expectation.
-  for (const [sign, text] of changedLines(base, head, "e2e/guards.spec.ts"))
+  // guards.spec.ts: only the URL-inventory expectation, and the one
+  // amendment (orchestrator, 2026-12-03): "marathon post embeds as links"
+  // leaves the page with about:blank before it resizes for the next width.
+  const guards = changedLines(base, head, "e2e/guards.spec.ts");
+  const amended = guards.filter(([, text]) => AMENDED_GUARDS.includes(text));
+  for (const [sign, text] of guards.filter((l) => !amended.includes(l)))
     expect(
       /\/(seth|christine)\b|urls?\b|inventory/i.test(text),
       `${sign}${text}`
     ).toBe(true);
+  // Exactly the amendment's three added lines, nothing removed, and in place.
+  expect(
+    amended.map(([sign, text]) => `${sign}${text}`),
+    "the guards.spec.ts amendment"
+  ).toEqual(AMENDED_GUARDS.map((text) => `+${text}`));
+  const guardsAfter = git(["show", `${head}:e2e/guards.spec.ts`]);
+  const marathon = guardsAfter.slice(
+    guardsAfter.indexOf('test("marathon post embeds as links"')
+  );
+  expect(marathon.indexOf('await page.goto("about:blank");')).toBeGreaterThan(
+    0
+  );
+  expect(marathon.indexOf('await page.goto("about:blank");')).toBeLessThan(
+    marathon.indexOf("await page.setViewportSize(expected.viewport);")
+  );
 
   // sections.json changes only the PRV-10 rows' built flags, and merged.json
   // gains only PRV-10.
