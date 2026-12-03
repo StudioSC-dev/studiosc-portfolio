@@ -9744,15 +9744,16 @@ test.describe("motion and opener captures", () => {
           // its first full-page shot is held back while the page draws on
           // (the reproduction), so that is the frame the head must file.
           const expected = baseReproduced;
+          // The committed reference holds that frame: checked before the
+          // head captures, which a busy host may refuse.
+          const ref =
+            committed.boards[c.board].captures[c.key].rows[c.row]?.shotSha;
+          expect(ref, `${c.id}: the committed shot`).toBe(expected);
           for (const condition of ["normal", "reproduced"] as const)
             expect(
               await observe(head, c, c.key, condition),
               `${c.id} at the head, ${condition}`
             ).toBe(expected);
-          // The committed reference holds that frame.
-          const ref =
-            committed.boards[c.board].captures[c.key].rows[c.row]?.shotSha;
-          expect(ref, `${c.id}: the committed shot`).toBe(expected);
         });
     } finally {
       await browser.close();
