@@ -39,7 +39,8 @@ const SHEET =
  * The table in the desktop plate. Route and Page need about 526px of figure
  * at their widest content (one line each, at 1.4fr to 1fr, beside the two
  * fixed result columns); below 33.5rem, as near the 768px breakpoint, the
- * figure keeps the compact 390 table instead of squeezing them.
+ * figure keeps the same six checks and ticks in two columns instead of
+ * squeezing them.
  */
 export function DesktopTable() {
   return (
@@ -48,8 +49,59 @@ export function DesktopTable() {
         <WideTable />
       </div>
       <div className="@min-[33.5rem]:hidden">
-        <PhoneTable />
+        <CompactTable />
       </div>
+    </div>
+  );
+}
+
+/**
+ * The desktop table in two columns, for a figure narrower than its four:
+ * each route over its page, and both results with their ticks, landing in
+ * the same order and 70 ms apart.
+ */
+function CompactTable() {
+  const grid =
+    "grid grid-cols-[minmax(0,1fr)_5.5rem] items-center gap-x-3 px-3.5";
+  const pass = "flex items-center gap-2";
+  return (
+    <div
+      data-fragment="route-checks"
+      role="table"
+      aria-label={TABLE_LABEL}
+      className={`${SHEET} rounded-fragment text-[0.875rem] leading-5`}
+    >
+      <div
+        role="row"
+        className={`${grid} box-content min-h-10 border-b border-[var(--frag-site-ink)] text-[0.8125rem] text-[var(--frag-site-muted)]`}
+      >
+        <span role="columnheader">Route</span>
+        <span role="columnheader">Passed at</span>
+      </div>
+      {ROUTES.map((r, i) => (
+        <div
+          key={r.path}
+          role="row"
+          className={`${grid} py-2.5 ${i < ROUTES.length - 1 ? "border-b border-[var(--frag-site-rule)]" : ""}`}
+        >
+          <span role="cell">
+            <span className="block font-semibold">{r.path}</span>
+            <span className="block text-[0.8125rem] text-[var(--frag-site-muted)]">
+              {r.page}
+            </span>
+          </span>
+          <span role="cell">
+            <span className={pass}>
+              <Tick n={i * 2} />
+              Desktop
+            </span>
+            <span className={`mt-1 ${pass}`}>
+              <Tick n={i * 2 + 1} />
+              Phone
+            </span>
+          </span>
+        </div>
+      ))}
     </div>
   );
 }

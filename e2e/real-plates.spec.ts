@@ -611,10 +611,75 @@ test("columns fit between the boards", async ({ page }, testInfo) => {
   }
 });
 
+/** Each tick's animation, delay and opacity once all have finished. */
+const tickRun = (ticks: Locator) =>
+  ticks.evaluateAll(async (els) => {
+    const out: { name: string; delay: number; opacity: string }[] = [];
+    for (const el of els) {
+      const style = getComputedStyle(el);
+      out.push({
+        name: style.animationName,
+        delay: parseFloat(style.animationDelay) * 1000,
+        opacity: "",
+      });
+    }
+    await Promise.all(
+      els.flatMap((e) => e.getAnimations().map((a) => a.finished))
+    );
+    return out.map((o, i) => ({
+      ...o,
+      opacity: getComputedStyle(els[i]).opacity,
+    }));
+  });
+
+test("six checks between the boards", async ({ page }, testInfo) => {
+  chromiumOnly(testInfo);
+  // Between the board widths the desktop plate keeps all six checks and
+  // their ticks, so its caption stays true, in whichever layout fits.
+  for (const motion of ["no-preference", "reduce"] as const) {
+    await page.emulateMedia({ reducedMotion: motion });
+    for (const width of [768, 1024]) {
+      const at = `${width} ${motion}`;
+      await page.setViewportSize({ width, height: 900 });
+      await stubVercelInsights(page);
+      await page.goto(HOME_ROUTE);
+      await tabs(page).nth(TESTING).click();
+      const shown = new RegExp(`^${TESTING + 1} of 7`);
+      await expect(slides(page)).toHaveAttribute("aria-label", shown);
+      const caption = slides(page).locator("figcaption:visible");
+      await expect(caption).toHaveText(boardCaption(1440, TESTING));
+      const table = slides(page).locator('[role="table"]:visible');
+      await expect(table).toHaveCount(1);
+      const rows = table.locator('[role="row"]');
+      await expect(rows).toHaveCount(ROUTES.length + 1);
+      const firsts = await rows
+        .locator('[role="cell"]:first-child')
+        .allInnerTexts();
+      const paths = firsts.map((t) => t.split("\n")[0].trim());
+      expect(paths, `${at} routes`).toEqual(ROUTES.map((r) => r.path));
+      const ticks = slides(page).locator("[data-tick]:visible");
+      await expect(ticks).toHaveCount(12);
+      const seen = await tickRun(ticks);
+      const names = seen.map((s) => s.name);
+      const opacities = seen.map((s) => s.opacity);
+      expect(opacities, `${at} landed`).toEqual(Array(12).fill("1"));
+      if (motion === "reduce") {
+        expect(names, `${at} still`).toEqual(Array(12).fill("none"));
+        continue;
+      }
+      expect(names, `${at} animated`).toEqual(Array(12).fill("tick-in"));
+      const steps = seen.slice(1).map((s, i) => s.delay - seen[i].delay);
+      expect(steps, `${at} steps`).toHaveLength(11);
+      for (const step of steps) expect(step, `${at} step`).toBeCloseTo(70, 0);
+    }
+  }
+});
+
 test("ticks land", async ({ page }, testInfo) => {
   chromiumOnly(testInfo);
   await open(page, 1440);
-  const ticks = () => slides(page).locator("[data-tick]");
+  // The displayed ticks: the compact layout's own are hidden at 1440.
+  const ticks = () => slides(page).locator("[data-tick]:visible");
   for (let round = 0; round < 2; round++) {
     const t0 = await page.evaluate(() => performance.now());
     await pick(page, 1440, TESTING);
