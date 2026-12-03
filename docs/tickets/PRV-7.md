@@ -115,11 +115,22 @@ PRV-7
   height, in `tab-3d` and `tab-3d-rm`, at 1440 and 390, light and dark. Each row is one section, width and
   property, with the exact board and built values the check reported. No tolerance is widened, and the site does
   not change.
+- **Loader (orchestrator, 2026-12-03):** the Loading scope's `next/dynamic` is replaced by what is built: a plain
+  dynamic `import()` per demo, awaited in an effect behind the first-pick gate inside the `LabDemoMount` client
+  component. `next/dynamic` suspends, and React holds a newly revealed Suspense boundary back about 300 ms, so the
+  demo would show late. Visitor behaviour, the separate demo chunks and AC6 are unchanged.
+- **Paused cube (diff audit, 2026-12-03):** a paused cube keeps its angle when its plate is closed and opened again.
+  Closing the plate drops the cube's animation; the turntable remembers where the pause held it and starts the
+  reopened turn there, still paused. T: `lab.spec.ts › turntable` (the transform matrix is unchanged on return
+  while the button reads Play).
+- **Owner approvals:** Script B approved as written by the owner on 2026-12-03. The two turntable strings (the
+  description and the caption) were approved by the owner on 2026-11-27 (D1, P7-3).
 - **AC9 extended:** besides the paths it lists, the diff may change `e2e/range.spec.ts`,
-  `e2e/fidelity-harness.spec.ts` and `e2e/real-plates.spec.ts`, each by exactly the lines above. Each edit must sit inside its named test. The
-  ticket may add this amendment after its own text, and `docs/boards/deviations.md` may add exactly the 22 parent
-  rows above, right after P7-4v. T: `lab.spec.ts › changes stay within PRV-7 scope`
-  (extended, with planted controls: an extra added line, and a hunk moved out of its test).
+  `e2e/fidelity-harness.spec.ts` and `e2e/real-plates.spec.ts`, each by exactly the lines above. Each edit must sit
+  inside its named test. The ticket keeps its whole text and may add this amendment after it, and
+  `docs/boards/deviations.md` may add exactly the 22 parent rows above, right after P7-4v. T: `lab.spec.ts ›
+  changes stay within PRV-7 scope` (extended, with planted controls: an extra added line, and a hunk moved out of
+  its test).
 - **Known gaps:**
   - This amendment was added after the ticket audit, under the orchestrator's decision, and was not
     ticket-audited; the diff audit covers it.
@@ -131,6 +142,13 @@ PRV-7
   - `range.spec.ts`'s `settle()` has the same wait on every animation and is left unchanged. It passes today
     because no range test settles while the turntable's plate is open; a future test that does would hang the
     same way.
-  - `lab.spec.ts › form helper` ignores Next's own route prefetches (the `Next-Router-Prefetch` header) and
-    `/_next/static/` files when it checks that drafting makes no requests; a planted request from the page is
-    still caught.
+  - `lab.spec.ts › form helper` checks that drafting makes no requests, at full and reduced motion, apart from
+    framework traffic: Next's prefetch (the `Next-Router-Prefetch` header) of a route the page links to, and a
+    first-load chunk of the home route or a linked route, from the build's bundle stats. Planted controls are
+    caught: a plain request, a prefetch-marked request to an unlinked route, and the demo's own chunk.
+  - The build exposes no module-to-chunk inventory, only each route's first-load chunks. `lab.spec.ts › demos
+    load on pick` therefore records request starts against the picks and checks that no chunk outside the first
+    loads starts before the first pick; demo code inside a chunk is still found by its marker.
+  - Demo state resets when the viewport crosses 768 px: the desktop and phone plates are separate blocks, each
+    with its own demo, as with PRV-6's ledger sort. Within one layout it holds. A follow-up ticket keeps visitor
+    state across the breakpoint for both.
