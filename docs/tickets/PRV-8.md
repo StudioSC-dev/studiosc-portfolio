@@ -87,3 +87,19 @@
       adds only `PRV-8`. Existing routes,
       redirects, navigation and page content outside the scoped changes match the PR base, and the live `/`
       keeps its existing content until PRV-11. T: `people.spec.ts › changes stay within scope`.
+
+## Amendment (orchestrator, 2026-12-03)
+
+- **Why:** PRV-8 expires D15. PRV-30's scenario `fidelity-harness.spec.ts › expiry-stage variants hide only pending
+  rows` passes on main but fails with PRV-8 in `merged.json`: its last assertion names Sol's case as the literal key
+  `light/default+pre-D15`, and once D15 has expired that same plan is keyed `light/default`.
+- **Change:** in that one scenario only, the expected key for Sol's case comes from the register at the head:
+  `light/default+pre-D15` while D15 is pending, `light/default` once its expiring ticket has merged. The edit
+  boundary gains `e2e/fidelity-harness.spec.ts` for that assertion, and `e2e/people.spec.ts` accepts this amendment
+  appended to the ticket.
+- **AC extended:** AC11 also allows that assertion's change in `e2e/fidelity-harness.spec.ts` and this amendment.
+  The scenario passes with PRV-8 merged and with the PR base's `merged.json`; it fails with the literal key at the
+  head, and fails when Sol's case is missing from the planted-missing plans. T:
+  `fidelity-harness.spec.ts › expiry-stage variants hide only pending rows`;
+  `people.spec.ts › changes stay within scope`.
+- **Known gaps:** none.

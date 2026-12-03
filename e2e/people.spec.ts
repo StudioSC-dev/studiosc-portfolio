@@ -1322,7 +1322,7 @@ const MERGED = "docs/boards/merged.json";
 const TICKET = "docs/tickets/PRV-8.md";
 /** SHA-256 of the audited ticket as committed, without its id line. */
 const TICKET_SHA256 =
-  "3ac178a75f78c7fff2ea19be169338b242b9a8e9963d8e7cf42d1ed656015ed6";
+  "0c823bdf2512137393b4c71c1ac2cb7559890296f486e3e8539cfc467ce32623";
 const PRV8_ROWS = [
   "home/people",
   "about/title",
@@ -1475,6 +1475,8 @@ const SCOPE = [
   MERGED,
   SPEC_FILE,
   "e2e/navigation.spec.ts",
+  // Amendment (orchestrator, 2026-12-03): the expiry-stage scenario's key.
+  "e2e/fidelity-harness.spec.ts",
   // The ticket itself, without its id line (orchestrator), pinned below.
   TICKET,
 ];
@@ -1691,13 +1693,32 @@ test("changes stay within scope", async ({ browser }, testInfo) => {
     "docs/tickets/PRV-9.md",
   ]);
 
-  // The ticket: the only change is dropping its "PRV-8" id line.
+  // The ticket: the only changes are dropping its "PRV-8" id line and
+  // appending the orchestrator's amendment of 2026-12-03.
   const ticketBefore = git(["show", `${base}:${TICKET}`]);
   expect(ticketBefore.startsWith("PRV-8\n")).toBe(true);
   const ticketAfter = git(["show", `${head}:${TICKET}`]);
-  expect(ticketAfter).toBe(ticketBefore.slice("PRV-8\n".length));
+  const kept = ticketBefore.slice("PRV-8\n".length);
+  expect(ticketAfter.startsWith(kept)).toBe(true);
+  expect(ticketAfter.slice(kept.length)).toMatch(
+    /^\n## Amendment \(orchestrator, 2026-12-03\)\n/
+  );
   const ticketSha = createHash("sha256").update(ticketAfter).digest("hex");
   expect(ticketSha).toBe(TICKET_SHA256);
+  // The amendment changes one assertion in fidelity-harness.spec.ts: one
+  // hunk, removing only the literal key of Sol's case.
+  const harness = git([
+    "diff",
+    "-U0",
+    base,
+    head,
+    "--",
+    "e2e/fidelity-harness.spec.ts",
+  ]);
+  expect(harness.match(/^@@ /gm) ?? []).toHaveLength(1);
+  expect(
+    harness.split("\n").filter((l) => l.startsWith("-") && !l.startsWith("---"))
+  ).toEqual(['-      expect(dropped).toContain("light/default+pre-D15");']);
 
   // sections.json changes only the PRV-8 rows' built flags, and merged.json
   // gains only PRV-8.
