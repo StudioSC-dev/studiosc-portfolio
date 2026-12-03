@@ -157,6 +157,24 @@ function boardBills(width: Width): [string, string][] {
   ].map((m) => [m[1], m[2]]);
 }
 
+/**
+ * The due date the board draws for each bill, by the bill's name at that
+ * width: the 1440 label ("28 Nov, overdue"), or the 390 date with "Overdue"
+ * on its own line.
+ */
+function boardDues(width: Width): Map<string, string> {
+  const html = read(BOARDS[width]);
+  const bills = html.matchAll(
+    /\{ name: '([^']+)',[^}]*dueLabel: '([^']+)', dueDate: '([^']+)'(, overdue: true)?/g
+  );
+  return new Map(
+    [...bills].map(([, name, label, date, overdue]) => [
+      name,
+      width === 1440 ? label : overdue ? `${date} Overdue` : date,
+    ])
+  );
+}
+
 /** The route paths the board's Testing table draws for a width. */
 function boardRoutes(width: Width): string[] {
   const html = read(BOARDS[width]);
@@ -188,6 +206,13 @@ async function ledgerRows(table: Locator, width: Width) {
     const rows = [...el.querySelectorAll('[role="row"]')];
     const text = (n: Element | undefined) =>
       (n?.textContent ?? "").replace(/\s+/g, " ").trim();
+    // What the cell shows, with its stacked lines apart.
+    const shown = (n: Element | undefined) =>
+      ((n as HTMLElement | undefined)?.innerText ?? "")
+        .replace(/\s+/g, " ")
+        .trim();
+    const numeric = (n: Element | undefined) =>
+      n ? getComputedStyle(n).fontVariantNumeric : "";
     const edge = (n: Element | undefined) => {
       if (!n) return NaN;
       const range = document.createRange();
@@ -199,9 +224,10 @@ async function ledgerRows(table: Locator, width: Width) {
       const amount = cells[w === 1440 ? 3 : 2];
       return {
         name: text(w === 1440 ? cells[0] : cells[0].firstElementChild!),
-        due: text(cells[w === 1440 ? 2 : 1]),
+        due: shown(cells[w === 1440 ? 2 : 1]),
         amount: text(amount),
         edge: edge(amount),
+        numeric: numeric(amount),
       };
     });
     const total = rows[rows.length - 1];
@@ -233,6 +259,7 @@ async function ledgerRows(table: Locator, width: Width) {
       data,
       total: text(totalCell),
       totalEdge: edge(totalCell),
+      totalNumeric: numeric(totalCell),
       red,
       redOutside,
       sorts,
@@ -268,6 +295,17 @@ async function checkLedger(
     got.data.map((r) => centavos(r.amount)),
     `${step} amounts`
   ).toEqual(want.map((b) => b.centavos));
+  // Each row shows the due date the board draws for that bill.
+  const dues = boardDues(width);
+  const wantDues = got.data.map((r) => dues.get(r.name));
+  const shownDues = got.data.map((r) => r.due);
+  expect(shownDues, `${step} due dates`).toEqual(wantDues);
+  expect(wantDues.every(Boolean), `${step} board dues`).toBe(true);
+  // Every amount and the total compute tabular numerals.
+  const numerals = [...got.data.map((r) => r.numeric), got.totalNumeric];
+  const tabular = numerals.map(() => "tabular-nums");
+  expect(numerals, `${step} numerals`).toEqual(tabular);
+  expect(numerals).toHaveLength(BILLS.length + 1);
   // One right edge for every amount and the total (±1px).
   const edges = [...got.data.map((r) => r.edge), got.totalEdge];
   expect(
