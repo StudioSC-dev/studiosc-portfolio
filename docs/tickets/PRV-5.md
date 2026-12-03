@@ -111,3 +111,21 @@
 ## Known gaps
 
 - The day-feed module could still enter the client graph through an import while its HTML renders: the PR diff auditor should confirm no client component or chunk on `/preview/home`, including chunks loaded during selection, imports `fragments/central-command/`.
+
+## Amendment (owner, 2026-12-02)
+
+- **Why:** at 390, `home/range` is compared in the `chips-forward` and `chips-back` states, but D4 and D6 named only
+  `default` and `default-rm` for the Dashboards plate. Those phone chip captures still drew the unsourced Christine
+  line and its "Illustrative wording" marker, which the site never ships, so the range measured 117 px shorter than
+  its reference.
+- **Change (owner, 2026-12-02):** D4 and D6 extend to `chips-forward, chips-forward-rm, chips-back, chips-back-rm`.
+  Their reasons and `accepted` cells are unchanged. The `range-phone.dc.html` references are regenerated, so those
+  captures measure `home/range` at 907 px and `home/plate-dashboards` at 731 px, as the default captures do.
+- **AC13 extended:** besides the paths it lists, the diff may change only D4's and D6's `state` cells in
+  `docs/boards/deviations.md`, the eight phone chip captures (`chips-forward`, `chips-forward-rm`, `chips-back`,
+  `chips-back-rm`, light and dark) of `range-phone.dc.html` in `docs/boards/spec.json`, and files under
+  `docs/boards/ref/range-phone/`. Every other capture keeps its measurements and shot bytes. Only a shot's file
+  path may move, because regeneration files each distinct shot under the first capture, in state order, that
+  draws it. T: `range.spec.ts › changes stay within scope` (extended).
+- **Known gaps:** this amendment was added after the ticket audit, under the owner's signature, and was not
+  ticket-audited; the diff audit covers it.
