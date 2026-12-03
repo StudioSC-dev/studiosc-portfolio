@@ -62,7 +62,7 @@ const LABS = [
     name: "Pocket habit tracker",
     builtWith: "React",
     // A string only the demo's own chunk holds.
-    marker: "Walk 20 minutes",
+    marker: "tick-in 200ms ease-out both",
   },
   {
     index: 3,
@@ -70,7 +70,7 @@ const LABS = [
     tab: "AI features",
     name: "Form helper",
     builtWith: "React",
-    marker: "Thanks for flagging the late invoices",
+    marker: "stream-in 140ms ease-out both",
   },
   {
     index: 4,

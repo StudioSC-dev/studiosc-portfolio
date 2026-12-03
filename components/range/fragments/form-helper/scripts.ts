@@ -9,3 +9,11 @@ export const SCRIPT_A =
 /** Script B: the second reply; the draft button alternates A, B, A. */
 export const SCRIPT_B =
   "Thanks for flagging the late invoices. I'll check what held them up and follow up with an update today.";
+
+/** The demo's fixed labels, as the boards draw them. */
+export const LABELS = [
+  "Customer message",
+  "Reply draft",
+  "The draft appears here as it is written.",
+  "Nothing is sent until you say so.",
+] as const;

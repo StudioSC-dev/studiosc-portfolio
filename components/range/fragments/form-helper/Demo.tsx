@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { MESSAGE, SCRIPT_A, SCRIPT_B } from "./scripts";
+import type { LabDemoProps } from "../../LabDemoMount";
 
 /** The board staggers its words 45ms apart. */
 const WORD_MS = 45;
@@ -11,11 +11,13 @@ const reduced = () =>
 
 /**
  * The form helper (range-light-desktop, range-phone): a scripted draft that
- * streams in word by word. Nothing is requested: the two replies are text in
- * this file. The stream is for the eye, so it is hidden from assistive
- * technology, and a polite region says the whole reply once it has ended.
+ * streams in word by word. Nothing is requested: the message, the two
+ * replies and the labels (scripts.ts) arrive with the page, as `text`. The stream is for the
+ * eye, so it is hidden from assistive technology, and a polite region says
+ * the whole reply once it has ended.
  */
-export default function FormHelper() {
+export default function FormHelper({ text }: LabDemoProps) {
+  const [message, scriptA, scriptB, asked, reply, empty, note] = text;
   /** Drafts completed, and so which script comes next. */
   const [drafts, setDrafts] = useState(0);
   const [script, setScript] = useState<string | null>(null);
@@ -29,7 +31,7 @@ export default function FormHelper() {
   const draft = () => {
     // A draft already streaming keeps running.
     if (streaming) return;
-    const next = drafts % 2 === 0 ? SCRIPT_A : SCRIPT_B;
+    const next = drafts % 2 === 0 ? scriptA : scriptB;
     const words = next.split(" ");
     const finish = () => {
       window.clearInterval(timer.current);
@@ -60,14 +62,14 @@ export default function FormHelper() {
       className="rounded-fragment border border-[var(--frag-form-line)] bg-[var(--frag-form-bg)] p-5 text-left text-[var(--frag-form-ink)]"
     >
       <p className="text-[0.8125rem] leading-5 font-semibold text-[var(--frag-form-muted)]">
-        Customer message
+        {asked}
       </p>
       <p className="mt-1.5 rounded-[6px] border border-[var(--frag-form-line)] bg-[var(--frag-form-field)] px-4 py-3 text-[0.9375rem] leading-6">
-        {MESSAGE}
+        {message}
       </p>
       <div className="mt-4 flex items-center justify-between gap-4">
         <p className="text-[0.8125rem] leading-5 font-semibold text-[var(--frag-form-muted)]">
-          Reply draft
+          {reply}
         </p>
         <button
           type="button"
@@ -82,9 +84,7 @@ export default function FormHelper() {
         className="mt-2 box-border min-h-[7.5rem] rounded-[6px] border border-[var(--frag-form-draft-line)] bg-[var(--frag-form-field)] px-4 py-3 text-[0.9375rem] leading-6"
       >
         {script === null ? (
-          <p className="text-[var(--frag-form-muted)]">
-            The draft appears here as it is written.
-          </p>
+          <p className="text-[var(--frag-form-muted)]">{empty}</p>
         ) : (
           <p data-draft="">
             {words.map((word, i) => (
@@ -105,7 +105,7 @@ export default function FormHelper() {
         {announced}
       </div>
       <p className="mt-2.5 text-[0.8125rem] leading-5 text-[var(--frag-form-muted)]">
-        Nothing is sent until you say so.
+        {note}
       </p>
     </div>
   );

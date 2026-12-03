@@ -5,6 +5,7 @@ import {
   useState,
   useSyncExternalStore,
   type ComponentType,
+  type ReactNode,
 } from "react";
 import { useRangeIndex } from "./RangeSwitch";
 
@@ -28,6 +29,13 @@ export interface LabDemoProps {
   variant: LabVariant;
   /** True while this demo's plate is the picked one. */
   active: boolean;
+  /**
+   * The demo's copy, in the order its Demo.tsx names. It comes from the
+   * plate's server module, so it travels with the page, not the demo's chunk.
+   */
+  text: readonly string[];
+  /** Static markup the demo draws as is, rendered on the server. */
+  chrome: ReactNode;
 }
 
 type Loaded = { default: ComponentType<LabDemoProps> };
@@ -60,12 +68,18 @@ export function LabDemoMount({
   demo,
   index,
   variant,
+  text,
+  chrome,
 }: {
   demo: LabDemoId;
   /** The plate's position in the Range. */
   index: number;
   /** The layout this mount sits in; only the displayed layout mounts a demo. */
   variant: LabVariant;
+  /** The demo's copy (LabDemoProps). */
+  text: readonly string[];
+  /** The demo's static markup (LabDemoProps). */
+  chrome: ReactNode;
 }) {
   const picked = useRangeIndex();
   const wide = useWide();
@@ -87,5 +101,5 @@ export function LabDemoMount({
   }, [shown, Demo, demo]);
 
   if (!shown || !Demo) return null;
-  return <Demo variant={variant} active={active} />;
+  return <Demo variant={variant} active={active} text={text} chrome={chrome} />;
 }
