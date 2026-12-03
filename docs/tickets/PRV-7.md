@@ -143,13 +143,16 @@ PRV-7
     because no range test settles while the turntable's plate is open; a future test that does would hang the
     same way.
   - `lab.spec.ts › form helper` checks that drafting makes no requests, at full and reduced motion, apart from
-    framework traffic: Next's prefetch (the `Next-Router-Prefetch` header) of a route the page links to, a static
-    font or stylesheet (the demos load none, as `demos load on pick` checks), and a first-load script chunk of the
-    home route or a linked route, from the build's bundle stats. Planted controls are caught: a plain request, a
-    prefetch-marked request to an unlinked route, and the demo's own chunk.
+    framework traffic, which is only ever a GET or HEAD: Next's prefetch (the `Next-Router-Prefetch` header) of a
+    route the page links to, a static font or stylesheet (the demos load none, as `demos load on pick` checks), and
+    a first-load script chunk of the home route or a linked route, from the build's bundle stats. Planted controls
+    are caught: a plain request, a prefetch-marked request to an unlinked route, the demo's own chunk, a POST to a
+    static path, and a prefetch-marked POST to a linked route.
   - The build exposes no module-to-chunk inventory, only each route's first-load chunks. `lab.spec.ts › demos
     load on pick` therefore records request starts against the picks and checks that no chunk outside the first
-    loads starts before the first pick; demo code inside a chunk is still found by its marker.
+    loads starts before the first pick; demo code inside a chunk is still found by its marker. Without that map,
+    a shared chunk with no marker, fetched at the first pick but used only by a later plate's demo, cannot be
+    attributed to the plate that uses it.
   - Demo state resets when the viewport crosses 768 px: the desktop and phone plates are separate blocks, each
     with its own demo, as with PRV-6's ledger sort. Within one layout it holds. A follow-up ticket keeps visitor
     state across the breakpoint for both.
