@@ -309,9 +309,10 @@ const linkedPaths = (page: Page) =>
 
 /**
  * The framework traffic the home page may make at any moment: Next's prefetch
- * of a route the page links to (marked Next-Router-Prefetch), and a first-load
- * chunk of the page's own route or of a linked one. Anything else, a demo
- * chunk among it, is not.
+ * of a route the page links to (marked Next-Router-Prefetch), a static font or
+ * stylesheet (the demos import none), and a first-load script chunk of the
+ * page's own route or of a linked one. Anything else, a demo chunk among it,
+ * is not.
  */
 function frameworkTraffic(linked: readonly string[]) {
   const chunks = firstLoadChunks();
@@ -324,7 +325,9 @@ function frameworkTraffic(linked: readonly string[]) {
   );
   expect(routes).toContain(HOME_ROUTE);
   const allowed = new Set(routes.flatMap((r) => [...chunks.get(r)!]));
-  const chunk = (pathname: string) => allowed.has(pathname);
+  const chunk = (pathname: string) =>
+    pathname.startsWith("/_next/static/") &&
+    (!pathname.endsWith(".js") || allowed.has(pathname));
   const request = (r: Request) => {
     const { pathname } = new URL(r.url());
     return r.headers()["next-router-prefetch"]
@@ -762,6 +765,10 @@ test("demos load on pick", async ({ page, request, browser }, testInfo) => {
     );
   expect(onDemand(0)).toEqual([]);
   for (const n of [1, 2, 3]) expect(onDemand(n).length).toBeGreaterThan(0);
+  // The demos bring no stylesheet of their own.
+  expect(starts.filter((s) => s.picks > 0 && s.path.endsWith(".css"))).toEqual(
+    []
+  );
   // A chunk holding demo code is first requested on a pick of a plate that uses it.
   for (const [url, at] of Object.entries(stages)) {
     const body = await bodyOf(url);
