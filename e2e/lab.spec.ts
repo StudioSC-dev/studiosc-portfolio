@@ -990,11 +990,13 @@ test("changes stay within PRV-7 scope", async ({ page }, testInfo) => {
     1
   );
 
-  // merged.json gains only PRV-7.
-  expect(JSON.parse(read(MERGED))).toEqual([
-    ...showJson<string[]>(base, MERGED),
-    "PRV-7",
-  ]);
+  // merged.json gains only PRV-7, kept in ticket-number order.
+  const ticketNumber = (id: string) => Number(id.replace("PRV-", ""));
+  expect(JSON.parse(read(MERGED))).toEqual(
+    [...showJson<string[]>(base, MERGED), "PRV-7"].sort(
+      (a, b) => ticketNumber(a) - ticketNumber(b)
+    )
+  );
 
   // sections.json changes only the three lab interior rows' built flags.
   const sectionsBefore = showJson<Sections>(base, SECTIONS);
