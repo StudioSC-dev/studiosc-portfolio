@@ -905,7 +905,9 @@ test("lines are real", async ({ page }, testInfo) => {
       const html = renderPlate(id, plate);
       expect(await lines(html)).toEqual({ desktop: 0, phone: 0, text: [] });
       expect(html).not.toContain("Checked by Christine");
-      expect(html).toContain("Built by Seth");
+      expect(await page.locator("body").textContent()).toContain(
+        "Built by Seth"
+      );
       expect(html).not.toContain("Illustrative wording");
     }
     // Each line stands alone: the other plate's line is unaffected.

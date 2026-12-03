@@ -6903,7 +6903,14 @@ test.describe("fidelity harness", () => {
       !boards.merged.includes(d5.expires!)
     ) {
       expect(named).toBe(d9.width.length * d9.theme.length * 2);
-      expect(dropped).toContain("light/default+pre-D15");
+      // Sol's case, keyed from the register: light/default+pre-D15 while D15
+      // is pending, light/default once its ticket (PRV-8) has merged.
+      const d15 = byId("D15");
+      expect(dropped).toContain(
+        `light/${stateName("default", {
+          pending: boards.merged.includes(d15.expires!) ? [] : [d15.id],
+        })}`
+      );
     }
   });
 

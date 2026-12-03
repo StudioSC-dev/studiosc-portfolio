@@ -83,7 +83,10 @@ export function ChristineLine({
   );
 }
 
-/** The credit line. The names are plain text until PRV-8 links them. */
+const LINK =
+  "text-ink underline decoration-1 underline-offset-[0.2em] hover:text-muted";
+
+/** The credit line: each name links to that person's panel in "The two of us". */
 function Credit({
   className,
   section,
@@ -93,13 +96,17 @@ function Credit({
 }) {
   return (
     <p data-board-section={section} className={className}>
-      Built by Seth · Tested by Christine
+      {"Built by "}
+      <a href="#seth" className={LINK}>
+        Seth
+      </a>
+      {" · Tested by "}
+      <a href="#christine" className={LINK}>
+        Christine
+      </a>
     </p>
   );
 }
-
-const LINK =
-  "text-ink underline decoration-1 underline-offset-[0.2em] hover:text-muted";
 
 function Facts({
   facts,
