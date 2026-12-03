@@ -87,18 +87,25 @@ const TESTING_PIN = {
 };
 
 const FRAGMENTS_DIR = "components/range/fragments";
-/** What the diff against the PR base may touch (PRV-6 Scope, edit boundary). */
+/**
+ * What the diff against the PR base may touch (PRV-6 Scope, edit boundary):
+ * the three fragment folders, the Range files that wire fragments into the
+ * plates and peeks, and the named content, board and spec files. The ticket
+ * and the other plates' fragments stay as they are.
+ */
 const SCOPE = [
   `${FRAGMENTS_DIR}/tallyandtrace/`,
   `${FRAGMENTS_DIR}/portfolio-site/`,
   `${FRAGMENTS_DIR}/route-checks/`,
-  "components/range/",
+  `${FRAGMENTS_DIR}/index.ts`,
+  `${FRAGMENTS_DIR}/types.ts`,
+  "components/range/Plate.tsx",
+  "components/range/Range.tsx",
   RANGE_CONTENT,
   SECTIONS,
   MERGED,
   "e2e/range.spec.ts",
   SPEC_FILE,
-  "docs/tickets/PRV-6.md",
 ];
 
 const read = (file: string) => readFileSync(path.join(ROOT, file), "utf8");
@@ -791,19 +798,39 @@ test("changes stay within scope", async ({}, testInfo) => {
   expect(
     outsideScope([
       "components/range/fragments/tallyandtrace/Ledger.tsx",
+      "components/range/fragments/portfolio-site/Site.tsx",
+      "components/range/fragments/route-checks/Table.tsx",
+      "components/range/fragments/index.ts",
+      "components/range/fragments/types.ts",
       "components/range/Plate.tsx",
+      "components/range/Range.tsx",
       "content/range.ts",
+      "docs/boards/sections.json",
+      "docs/boards/merged.json",
+      "e2e/range.spec.ts",
       "e2e/real-plates.spec.ts",
       "e2e/homepage.spec.ts",
       "lib/flags.ts",
       "e2e/fixtures/urls.json",
       "docs/tickets/PRV-7.md",
+      "docs/tickets/PRV-6.md",
+      "components/range/fragments/central-command/Feed.tsx",
+      "components/range/fragments/central-command/fixture.ts",
+      "components/range/fragments/habit-tracker/index.ts",
+      "components/range/RangeSwitch.tsx",
+      "components/range/fragments/route-checks-old/Table.tsx",
     ])
   ).toEqual([
     "e2e/homepage.spec.ts",
     "lib/flags.ts",
     "e2e/fixtures/urls.json",
     "docs/tickets/PRV-7.md",
+    "docs/tickets/PRV-6.md",
+    "components/range/fragments/central-command/Feed.tsx",
+    "components/range/fragments/central-command/fixture.ts",
+    "components/range/fragments/habit-tracker/index.ts",
+    "components/range/RangeSwitch.tsx",
+    "components/range/fragments/route-checks-old/Table.tsx",
   ]);
   // Control: the content check ignores the three entries and nothing else.
   const sample = read(RANGE_CONTENT);
