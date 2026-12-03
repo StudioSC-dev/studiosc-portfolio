@@ -1659,7 +1659,8 @@ export function resolveRows(
     const refBand = extent([...reference.values()].map((k) => k.box))!;
     // The edges the board's rows hold for each role: its left edge, its
     // right edge, and where only the right one is held (a right-aligned
-    // label of any length), its rendered text's right edge too.
+    // label of any length), its rendered text's right edge too; where
+    // neither is held, its left edge as the reference row's.
     const held = (role: string) => {
       const keep = candidates.flatMap((c) =>
         c.has(role) ? [c.get(role)!] : []
@@ -1668,7 +1669,8 @@ export function resolveRows(
         keep.every((k) => within(at(k), at(keep[0]), TOLERANCE.key));
       const left = same((k) => k.box[0]);
       const right = same((k) => k.box[0] + k.box[2]);
-      return { left, right, text: right && !left };
+      // Neither held: the left edge, as against the reference row.
+      return { left: left || !right, right, text: right && !left };
     };
     const refSpace = spacings(reference, refBand[1]);
     const space = spacings(roles, band[1]);

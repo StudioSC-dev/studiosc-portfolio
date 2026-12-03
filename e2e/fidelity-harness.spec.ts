@@ -7051,6 +7051,24 @@ test.describe("fidelity harness", () => {
     ).toEqual([
       's [default, 1440, light] rows R1 extra /blog/y image 1: expected only roles a board row here has, got a image 1 ""',
     ]);
+    // Final pass, r1#3: a role whose edges the board's rows don't share
+    // keeps the left-edge check against the reference row: the project at
+    // x 650 against rows at 700 to 720 fails.
+    const shifted = (n: string, left: number) =>
+      listPost(n, { p: `margin-left:${left}px;width:50px` });
+    const loose = [shifted("a", 60), shifted("b", 70), shifted("c", 80)];
+    expect(
+      await listLines(
+        browser,
+        { posts: loose, count: "3 posts" },
+        {
+          posts: [loose[0], shifted("y", 10), loose[1], loose[2]],
+          count: "4 posts",
+        }
+      )
+    ).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y text 3 x: expected 700, got 650",
+    ]);
     // A right-aligned role (the project link) is held at the right edge the
     // board's rows keep, whatever its length; planted, 12px off it fails.
     const named = (n: string, project: string, more: Partial<ListPost> = {}) =>
