@@ -675,7 +675,12 @@ test("changes stay within PRV-7 scope", async ({ page }, testInfo) => {
   const copyRows = ["P7-1", "P7-2", "P7-3"];
   const geometry = "abcdefghijklmnopqrstuv".split("").map((c) => `P7-4${c}`);
   const added = [...copyRows, ...geometry];
-  expect(now.map((d) => d.id)).toEqual([...was.map((d) => d.id), ...added]);
+  // The PRV-7 rows sit together and every base row keeps its order. They sit
+  // before the base's last rows, since D19 stays the register's last (PRV-36).
+  const ids = now.map((d) => d.id);
+  expect(ids.filter((id) => !added.includes(id))).toEqual(was.map((d) => d.id));
+  const at = ids.indexOf(added[0]);
+  expect(ids.slice(at, at + added.length)).toEqual(added);
   // D1 differs from the base only by the owner's signature; D2 is narrowed;
   // every other row is untouched.
   for (const d of was.filter((x) => x.id !== "D2" && x.id !== "D1"))
