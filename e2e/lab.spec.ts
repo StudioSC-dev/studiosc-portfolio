@@ -390,12 +390,23 @@ test("form helper", async ({ page, browser }, testInfo) => {
   // Nothing went over the network while drafting. Next's own prefetch of the
   // footer's links (marked Next-Router-Prefetch, plus the route's static
   // chunks) can land at any moment; it is the page's, not the demo's.
-  const own = requests.filter(
-    (r) =>
-      !r.headers()["next-router-prefetch"] &&
-      !new URL(r.url()).pathname.startsWith("/_next/static/")
+  const own = (all: Request[]) =>
+    all
+      .filter(
+        (r) =>
+          !r.headers()["next-router-prefetch"] &&
+          !new URL(r.url()).pathname.startsWith("/_next/static/")
+      )
+      .map((r) => new URL(r.url()).pathname);
+  expect(own(requests)).toEqual([]);
+  // Control: a request the demo could make, planted from the page, is caught.
+  const sent = requests.length;
+  await page.evaluate(() =>
+    fetch("/planted-draft", { method: "POST", body: "hi" }).catch(() => null)
   );
-  expect(own.map((r) => r.url())).toEqual([]);
+  await expect
+    .poll(() => own(requests.slice(sent)))
+    .toEqual(["/planted-draft"]);
 
   // Under reduced motion the whole reply shows at once.
   const context = await browser.newContext({
