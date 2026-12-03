@@ -85,12 +85,15 @@
 
 ## Amendment (orchestrator, 2026-12-03)
 
-- **Why:** merging main (PRV-5's squash, PRV-6, PRV-29/30, PRV-34 to PRV-36) into this branch showed three things
+- **Why:** merging main (PRV-5's squash, PRV-6, PRV-29/30, PRV-34 to PRV-36) into this branch showed four things
   the ACs didn't foresee.
   - Two inherited tests assume the lab interiors are not built. `range.spec.ts › the whole shell` checks every
     built interior as a real plate (exact title, credit, desktop description). In `fidelity-harness.spec.ts ›
     credit links deferred on the interiors until PRV-8`, the planted control picks a `+pre-D14` capture. Once
     PRV-7 merges, D14 expires, the check no longer plans that capture, and the plant goes unseen.
+  - `real-plates.spec.ts › static, phone-fit, small` waits for every animation on the page to finish after each
+    pick. The turntable's cube turns endlessly while its plate is open (AC4), so once the turntable demo has
+    mounted the wait never settles and the test times out.
   - With PRV-6's ledger and the lab demos together, the Range's client JS is 8,317 bytes gzip, over the epic's
     8 KiB budget (`range.spec.ts › small client, LCP holds`, `real-plates.spec.ts › static, phone-fit, small`).
     The budget stays.
@@ -99,6 +102,8 @@
     is left to `lab.spec.ts`.
   - In `e2e/fidelity-harness.spec.ts`, `credit links deferred on the interiors until PRV-8` picks its planted key
     only from captures the check plans at the head's register.
+  - In `e2e/real-plates.spec.ts`, `static, phone-fit, small` waits only on animations that end (an animation whose
+    iterations are not `Infinity`).
   - The trim stays inside PRV-7's own files and touches no PRV-6 file. The form helper's message, scripts and labels
     and the habit names now come from the plates' server modules as a `text` prop. The habit tracker's static
     status bar is a server component (`habit-tracker/StatusBar.tsx`), passed to the demo as `chrome`. The demos
@@ -109,8 +114,8 @@
   height, in `tab-3d` and `tab-3d-rm`, at 1440 and 390, light and dark. Each row is one section, width and
   property, with the exact board and built values the check reported. No tolerance is widened, and the site does
   not change.
-- **AC9 extended:** besides the paths it lists, the diff may change `e2e/range.spec.ts` and
-  `e2e/fidelity-harness.spec.ts`, each by exactly the lines above. Each edit must sit inside its named test. The
+- **AC9 extended:** besides the paths it lists, the diff may change `e2e/range.spec.ts`,
+  `e2e/fidelity-harness.spec.ts` and `e2e/real-plates.spec.ts`, each by exactly the lines above. Each edit must sit inside its named test. The
   ticket may add this amendment after its own text, and `docs/boards/deviations.md` may add exactly the 22 parent
   rows above, right after P7-4v. T: `lab.spec.ts › changes stay within PRV-7 scope`
   (extended, with planted controls: an extra added line, and a hunk moved out of its test).
@@ -122,3 +127,9 @@
   - Two of the parent rows, P7-4am and P7-4an (`home/range` at 1440, `gap peek-right to text:0` and
     `gap text:5 to control:7`), move by 18.2 px, not 20: the text keys at their ends shift 1.8 px, inside the key
     tolerance. They sign the exact values the check reported.
+  - `range.spec.ts`'s `settle()` has the same wait on every animation and is left unchanged. It passes today
+    because no range test settles while the turntable's plate is open; a future test that does would hang the
+    same way.
+  - `lab.spec.ts › form helper` ignores Next's own route prefetches (the `Next-Router-Prefetch` header) and
+    `/_next/static/` files when it checks that drafting makes no requests; a planted request from the page is
+    still caught.

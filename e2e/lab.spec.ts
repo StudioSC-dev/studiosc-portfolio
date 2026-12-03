@@ -150,10 +150,10 @@ const PARENT_REASON =
   "the 3D plate's owner wording (D1, P7-3) wraps differently from the board; the parent rows follow the interior's accepted height (PRV-7 scope)";
 
 /**
- * The two edits outside PRV-7's own files its amendment allows (orchestrator,
- * 2026-12-03): each file, the test the edit sits in, and the exact lines it
- * removes and adds. Merging PRV-7 expires D12 and D14 and builds the lab
- * interiors, which those two inherited tests had not foreseen.
+ * The three edits outside PRV-7's own files its amendment allows
+ * (orchestrator, 2026-12-03): each file, the test the edit sits in, and the
+ * exact lines it removes and adds. Merging PRV-7 expires D12 and D14 and builds
+ * the lab interiors, which those inherited tests had not foreseen.
  */
 const ALLOWED_EDITS = [
   {
@@ -183,6 +183,23 @@ const ALLOWED_EDITS = [
       "      )",
       "    );",
       "          planned.has(k) &&",
+    ],
+  },
+  {
+    file: "e2e/real-plates.spec.ts",
+    test: "static, phone-fit, small",
+    removed: [
+      "      Promise.all(document.getAnimations().map((a) => a.finished))",
+    ],
+    added: [
+      "      // The turntable's cube turns for as long as its plate is open (PRV-7);",
+      "      // an endless animation never finishes, so wait only on the rest.",
+      "      Promise.all(",
+      "        document",
+      "          .getAnimations()",
+      "          .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)",
+      "          .map((a) => a.finished)",
+      "      )",
     ],
   },
 ] as const;
@@ -765,7 +782,7 @@ test("changes stay within PRV-7 scope", async ({ page }, testInfo) => {
   expect(
     outsideScope(files).filter((f) => !ALLOWED_EDITS.some((e) => e.file === f))
   ).toEqual([]);
-  // The amendment's two edits, exactly, each inside its own test.
+  // The amendment's three edits, exactly, each inside its own test.
   for (const edit of ALLOWED_EDITS) {
     if (!files.includes(edit.file)) continue;
     const diff = git([

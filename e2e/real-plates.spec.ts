@@ -787,7 +787,14 @@ test("static, phone-fit, small", async ({
   for (let i = 0; i < 7; i++) {
     await pick(page, 390, i);
     await page.evaluate(() =>
-      Promise.all(document.getAnimations().map((a) => a.finished))
+      // The turntable's cube turns for as long as its plate is open (PRV-7);
+      // an endless animation never finishes, so wait only on the rest.
+      Promise.all(
+        document
+          .getAnimations()
+          .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+          .map((a) => a.finished)
+      )
     );
     const over = await page.evaluate(() => {
       const root = document.documentElement;
