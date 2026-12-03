@@ -429,6 +429,8 @@ test("the whole shell", async ({ page, browser }, testInfo) => {
       await tabs(page).nth(i).click();
       await expect(slides(page)).toHaveAttribute("aria-label", label(i));
       const slide = slides(page);
+      // A built lab interior is lab.spec's to check (PRV-7).
+      if (LAB[i] && built.includes(i)) continue;
       if (built.includes(i)) {
         // A completed interior: its title, description, drawn fragment,
         // the board's caption for this width and the credit.
