@@ -7328,6 +7328,15 @@ test.describe("fidelity harness", () => {
       "s [default, 1440, light] rows R1 extra /blog/e: expected a post the board's data does not hold, got a post the board draws in another state",
       ...(await unsigned(shownElsewhere)),
     ]);
+    // Final pass, sol#1: a new post must be a post of the site's content,
+    // /blog/<slug>; the site's root and an alias of the list page are not.
+    for (const href of ["/", "/blog/work/"]) {
+      const aliased = [B[0], { ...y, href }, B[1], B[2], B[3]];
+      expect(await lines(aliased), href).toEqual([
+        `s [default, 1440, light] rows R1 extra ${href.replace(/\/$/, "") || "/"}: expected a post of the site's content, /blog/<slug>, got no post`,
+        ...(await unsigned(aliased)),
+      ]);
+    }
     // A motion change on a matched row: the board's fade is 300ms, the
     // site's 600ms; the extra row's own fade is left out.
     const fades = (n: number, ms: number): [string, number][] => [
@@ -9227,6 +9236,10 @@ const LIST_KEYS = {
   text: "p",
   image: "img",
 };
+/** The synthetic site's posts: /blog/a to /blog/z. */
+const LIST_POSTS = new Set(
+  [..."abcdefghijklmnopqrstuvwxyz"].map((n) => `/blog/${n}`)
+);
 /** The synthetic pages' site, served by the browser, never a server. */
 const LIST_ORIGIN = "http://list.invalid";
 const LIST_WHERE: Where = { state: "default", width: "1440", theme: "light" };
@@ -9405,7 +9418,8 @@ async function listLines(
       listTitles(opts.titles ?? board.posts),
       ref.rows.s!,
       cap.rows.s!,
-      opts.total === undefined ? site.posts.length : opts.total
+      opts.total === undefined ? site.posts.length : opts.total,
+      LIST_POSTS
     );
     failures.push(...r.failures);
     listed = r.listed;

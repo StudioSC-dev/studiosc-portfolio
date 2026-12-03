@@ -3,7 +3,13 @@
  * no runtime and no network: it reads docs/boards/ (spec.json, ref/,
  * sections.json, deviations.md, merged.json) and renders only the site.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import type { Browser, Page } from "@playwright/test";
 import {
@@ -642,6 +648,20 @@ export type FrameQuery = { id: string; selector: string };
  * reference names them. resolveFrames accepts the result only where its keys
  * and copy are the reference's.
  */
+/**
+ * The site's posts (PRV-35): `/blog/<slug>` for each post in the content
+ * directory beside the boards (`<repo>/content/blog`), none where it isn't.
+ */
+export function sitePosts(dir: string): Set<string> {
+  const content = path.resolve(dir, "..", "..", "content", "blog");
+  if (!existsSync(content)) return new Set();
+  return new Set(
+    readdirSync(content)
+      .filter((f) => /\.mdx?$/.test(f))
+      .map((f) => `/blog/${f.replace(/\.mdx?$/, "")}`)
+  );
+}
+
 export async function stillRow(
   browser: Browser,
   boards: BoardsDir,
@@ -776,6 +796,8 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
   const stills = new Map<string, Promise<RowMeasure | null>>();
   /** Each board's title-to-post data, and each list's default row count. */
   const titles = new Map<string, Map<string, string[]>>();
+  /** The site's posts, /blog/<slug>, from its content beside the boards. */
+  const posts = sitePosts(opts.dir);
   const totals = new Map<string, number | null>();
 
   for (const g of groups(boards, built, only, result.undrawn)) {
@@ -1102,7 +1124,8 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
             capture.rows[id] ?? null,
             totals.get(
               `${g.board}|${g.width}|${g.theme}|${rm}|${id}|${d.id}`
-            ) ?? null
+            ) ?? null,
+            posts
           );
           failures.push(...resolved.failures);
           if (resolved.listed) listed.set(id, resolved.listed);

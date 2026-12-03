@@ -1177,6 +1177,9 @@ export function boardTitles(html: string): Map<string, string[]> {
   return out;
 }
 
+/** A post's path on the site: /blog/<slug>. */
+const POST = /^\/blog\/[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
 /** A list's count line: "N posts", or "n of N posts" while filtered. */
 const COUNT = /^(\d+) posts$|^(\d+) of (\d+) posts$/;
 
@@ -1274,7 +1277,9 @@ const postPath = (href: string): string | null => {
  * board row must have its built row, in the board's order.
  *
  * A built row whose post the board does not draw here is an extra row. It
- * must be a post outside the board's inventory, and look like a board row:
+ * must be a post of the site's content (`posts`, each `/blog/<slug>`: never
+ * the page itself, an alias of the list or any other path) outside the
+ * board's inventory, and look like a board row:
  * its own left edge and width as the drawn row's, exactly the roles of a
  * board row here, each role's type, colour and the edges the board's rows
  * hold for it (its left and right edges, and, where only the right one is
@@ -1298,7 +1303,8 @@ export function resolveRows(
   titles: Map<string, string[]>,
   still: RowMeasure | null,
   site: RowMeasure | null,
-  total: number | null
+  total: number | null,
+  posts: Set<string> = new Set()
 ): { listed: Listed | null; failures: Failure[] } {
   const failures: Failure[] = [];
   const fail = (
@@ -1439,7 +1445,13 @@ export function resolveRows(
   // holds is drawn under another state, and is compared as it is.
   const extras = rows.filter((r) => !boardIds.includes(r.post!));
   for (const r of extras)
-    if (inventory.has(r.post!))
+    if (!POST.test(r.post!) || !posts.has(r.post!))
+      fail(
+        `extra ${r.post}`,
+        "a post of the site's content, /blog/<slug>",
+        "no post"
+      );
+    else if (inventory.has(r.post!))
       fail(
         `extra ${r.post}`,
         "a post the board's data does not hold",
