@@ -951,14 +951,12 @@ test("changes stay within PRV-7 scope", async ({ page }, testInfo) => {
     outsideScope(["app/page.tsx", "components/range/x.tsx", "lib/flags.ts"])
   ).toEqual(["app/page.tsx", "lib/flags.ts"]);
 
-  // The ticket: its id line is dropped, and only the 2026-12-03 amendment is
-  // added after its own text.
+  // The ticket: its whole text stays, and only the 2026-12-03 amendment is
+  // added after it.
   const before = git(["show", `${base}:docs/tickets/PRV-7.md`]);
-  expect(before.startsWith("PRV-7\n")).toBe(true);
   const ticket = read("docs/tickets/PRV-7.md");
-  const ownText = before.slice("PRV-7\n".length);
-  expect(ticket.startsWith(ownText)).toBe(true);
-  const amended = ticket.slice(ownText.length);
+  expect(ticket.startsWith(before)).toBe(true);
+  const amended = ticket.slice(before.length);
   expect(
     amended.startsWith("\n## Amendment (orchestrator, 2026-12-03)\n")
   ).toBe(true);
