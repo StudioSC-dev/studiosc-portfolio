@@ -95,6 +95,10 @@ PRV-7
   - `real-plates.spec.ts › static, phone-fit, small` waits for every animation on the page to finish after each
     pick. The turntable's cube turns endlessly while its plate is open (AC4), so once the turntable demo has
     mounted the wait never settles and the test times out.
+  - Merging PRV-8 (2026-12-04) showed a fifth: `people.spec.ts › credit lines link the people` requires a credit
+    line on every plate that draws a figure. The lab plates draw their demo but carry no credit line: D19 signs the
+    credit links for "Only the three with the line" (owner, 2026-12-02), and this ticket's Scope omits credit lines
+    on both widths.
   - With PRV-6's ledger and the lab demos together, the Range's client JS is 8,317 bytes gzip, over the epic's
     8 KiB budget (`range.spec.ts › small client, LCP holds`, `real-plates.spec.ts › static, phone-fit, small`).
     The budget stays.
@@ -105,6 +109,8 @@ PRV-7
     only from captures the check plans at the head's register.
   - In `e2e/real-plates.spec.ts`, `static, phone-fit, small` waits only on animations that end (an animation whose
     iterations are not `Infinity`).
+  - In `e2e/people.spec.ts`, `credit lines link the people` checks that a lab plate (Mobile, AI features, 3D &
+    motion) shows no credit line, then skips it for the link checks.
   - The trim stays inside PRV-7's own files and touches no PRV-6 file. The form helper's message, scripts and labels
     and the habit names now come from the plates' server modules as a `text` prop. The habit tracker's static
     status bar is a server component (`habit-tracker/StatusBar.tsx`), passed to the demo as `chrome`. The demos
@@ -126,7 +132,8 @@ PRV-7
 - **Owner approvals:** Script B approved as written by the owner on 2026-12-03. The two turntable strings (the
   description and the caption) were approved by the owner on 2026-11-27 (D1, P7-3).
 - **AC9 extended:** besides the paths it lists, the diff may change `e2e/range.spec.ts`,
-  `e2e/fidelity-harness.spec.ts` and `e2e/real-plates.spec.ts`, each by exactly the lines above. Each edit must sit
+  `e2e/fidelity-harness.spec.ts`, `e2e/real-plates.spec.ts` and `e2e/people.spec.ts`, each by exactly the lines
+  above. Each edit must sit
   inside its named test. The ticket keeps its whole text and may add this amendment after it, and
   `docs/boards/deviations.md` may add exactly the 22 parent rows above, right after P7-4v. T: `lab.spec.ts ›
   changes stay within PRV-7 scope` (extended, with planted controls: an extra added line, and a hunk moved out of
