@@ -104,14 +104,21 @@
     status bar is a server component (`habit-tracker/StatusBar.tsx`), passed to the demo as `chrome`. The demos
     render the same markup. The Range's client JS is now 7,885 bytes gzip. Because the copy no longer sits in the
     demo chunks, `lab.spec.ts › demos load on pick` uses each demo's animation string as its chunk marker.
+- **Owner signature 2026-12-03: P7-4 extended to the parent rows** (22 rows, P7-4w to P7-4z and P7-4aa to
+  P7-4ar). The 3D plate's frame (`home/plate-3d`) and the Range (`home/range`) follow the interior's accepted
+  height, in `tab-3d` and `tab-3d-rm`, at 1440 and 390, light and dark. Each row is one section, width and
+  property, with the exact board and built values the check reported. No tolerance is widened, and the site does
+  not change.
 - **AC9 extended:** besides the paths it lists, the diff may change `e2e/range.spec.ts` and
   `e2e/fidelity-harness.spec.ts`, each by exactly the lines above. Each edit must sit inside its named test. The
-  ticket may add this amendment after its own text. T: `lab.spec.ts › changes stay within PRV-7 scope`
+  ticket may add this amendment after its own text, and `docs/boards/deviations.md` may add exactly the 22 parent
+  rows above, right after P7-4v. T: `lab.spec.ts › changes stay within PRV-7 scope`
   (extended, with planted controls: an extra added line, and a hunk moved out of its test).
 - **Known gaps:**
   - This amendment was added after the ticket audit, under the orchestrator's decision, and was not
     ticket-audited; the diff audit covers it.
   - The demo copy now travels in the page's server payload rather than in the demo chunks. The demos still load
     and mount only on first pick, and no demo root is in the initial HTML (AC6).
-  - The fidelity mismatches on `home/plate-3d` and `home/range` in `tab-3d` and `tab-3d-rm` are the owner's call
-    (extending P7-4 to those rows), and are not covered here.
+  - Two of the parent rows, P7-4am and P7-4an (`home/range` at 1440, `gap peek-right to text:0` and
+    `gap text:5 to control:7`), move by 18.2 px, not 20: the text keys at their ends shift 1.8 px, inside the key
+    tolerance. They sign the exact values the check reported.

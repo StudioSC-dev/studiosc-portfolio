@@ -118,6 +118,38 @@ const SCOPE = [
 ];
 
 /**
+ * P7-4's parent rows (owner, 2026-12-03): the 3D plate's frame and the Range
+ * follow the interior's accepted height. Each is id, section, width, property,
+ * board value and built value; each covers both 3D states and both themes.
+ */
+const PARENT_ROWS = [
+  "P7-4w|home/plate-3d|1440|box height|482|462",
+  "P7-4x|home/plate-3d|1440|key frame:0 height|482|462",
+  "P7-4y|home/plate-3d|1440|key frame:0 aspect ratio|2.1909|2.2857",
+  "P7-4z|home/plate-3d|1440|gap frame:0 to heading:0|-429|-409",
+  "P7-4aa|home/plate-3d|390|key frame:0 height|511|515",
+  "P7-4ab|home/plate-3d|390|key frame:0 aspect ratio|0.7006|0.6951",
+  "P7-4ac|home/plate-3d|390|gap frame:0 to heading:0|-494|-498",
+  "P7-4ad|home/range|1440|box height|630|610",
+  "P7-4ae|home/range|1440|key peek-left height|482|462",
+  "P7-4af|home/range|1440|key peek-left aspect ratio|0.3485|0.3636",
+  "P7-4ag|home/range|1440|key peek-right height|482|462",
+  "P7-4ah|home/range|1440|key peek-right aspect ratio|0.3485|0.3636",
+  "P7-4ai|home/range|1440|key control:7 y|586|566",
+  "P7-4aj|home/range|1440|key control:8 y|586|566",
+  "P7-4ak|home/range|1440|key text:6 y|596|576",
+  "P7-4al|home/range|1440|gap peek-left to peek-right|-482|-462",
+  "P7-4am|home/range|1440|gap peek-right to text:0|-397.62|-379.42",
+  "P7-4an|home/range|1440|gap text:5 to control:7|321.62|303.42",
+  "P7-4ao|home/range|390|key control:9 y|643|647",
+  "P7-4ap|home/range|390|key control:10 y|643|647",
+  "P7-4aq|home/range|390|key text:0 y|653|657",
+  "P7-4ar|home/range|390|gap control:7 to control:9|547|551",
+];
+const PARENT_REASON =
+  "the 3D plate's owner wording (D1, P7-3) wraps differently from the board; the parent rows follow the interior's accepted height (PRV-7 scope)";
+
+/**
  * The two edits outside PRV-7's own files its amendment allows (orchestrator,
  * 2026-12-03): each file, the test the edit sits in, and the exact lines it
  * removes and adds. Merging PRV-7 expires D12 and D14 and builds the lab
@@ -784,7 +816,8 @@ test("changes stay within PRV-7 scope", async ({ page }, testInfo) => {
   const SIGNED = "owner, 2026-11-27";
   const copyRows = ["P7-1", "P7-2", "P7-3"];
   const geometry = "abcdefghijklmnopqrstuv".split("").map((c) => `P7-4${c}`);
-  const added = [...copyRows, ...geometry];
+  const parents = PARENT_ROWS.map((row) => row.split("|")[0]);
+  const added = [...copyRows, ...geometry, ...parents];
   // The PRV-7 rows sit together and every base row keeps its order. They sit
   // before the base's last rows, since D19 stays the register's last (PRV-36).
   const ids = now.map((d) => d.id);
@@ -820,6 +853,23 @@ test("changes stay within PRV-7 scope", async ({ page }, testInfo) => {
     expect(d.property).toMatch(
       /^(box height|gap \S+ to \S+|key (text:\d|frame:0|control:0) (x|y|width|height|aspect ratio))$/
     );
+  }
+  // The parent rows: exactly these, as the owner signed them.
+  for (const row of PARENT_ROWS) {
+    const [id, section, width, property, board, built] = row.split("|");
+    expect(now.find((x) => x.id === id)).toEqual({
+      id,
+      section: [section],
+      state: ["tab-3d", "tab-3d-rm"],
+      width: [width],
+      theme: ["light", "dark"],
+      property,
+      board,
+      built,
+      from: PARENT_REASON,
+      accepted: "owner, 2026-12-03",
+      expires: null,
+    });
   }
 
   // The public home and the non-lab plates keep their content: none shows a
