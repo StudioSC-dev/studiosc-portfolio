@@ -38,6 +38,11 @@ export interface RowQuery {
    * its selector on this side. The check alone asks for them.
    */
   frames?: { id: string; selector: string }[];
+  /**
+   * The `rows` deviations to measure in this row (PRV-35): each deviation's
+   * id and its row selector on this side. The check alone asks for them.
+   */
+  lists?: { id: string; selector: string }[];
 }
 
 export function rowQueries(
