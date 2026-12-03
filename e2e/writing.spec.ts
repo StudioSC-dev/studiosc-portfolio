@@ -595,6 +595,20 @@ main();
     expect(await slugsOf("/blog/work")).toEqual(WORK().map((p) => p.slug));
     // Life: exactly the life posts, newest first.
     expect(await slugsOf("/blog/life")).toEqual(LIFE().map((p) => p.slug));
+    // The post that was written as `technical` (STU-792) is migrated to `work`:
+    // it lists under work only, and its back link targets the work view.
+    const WISHLIST = "tallyandtrace-wishlist-free-flow";
+    expect(await slugsOf("/blog/work")).toContain(WISHLIST);
+    expect(await slugsOf("/blog/life")).not.toContain(WISHLIST);
+    expect(posts().find((p) => p.slug === WISHLIST)?.category, WISHLIST).toBe(
+      "work"
+    );
+    // Its page leads back to the work view, not to a list that does not exist.
+    await open(page, `/blog/${WISHLIST}`);
+    await expect(
+      page.locator("main a[href='/blog/work']").first()
+    ).toBeVisible();
+    await expect(page.locator("main a[href='/blog/life']")).toHaveCount(0);
     for (const p of posts()) {
       const res = await request.get(`/blog/${p.slug}`, { maxRedirects: 0 });
       expect(res.status(), p.slug).toBe(200);
