@@ -329,6 +329,8 @@ function frameworkTraffic(linked: readonly string[]) {
     pathname.startsWith("/_next/static/") &&
     (!pathname.endsWith(".js") || allowed.has(pathname));
   const request = (r: Request) => {
+    // The framework only reads: anything that sends a body is never its.
+    if (r.method() !== "GET" && r.method() !== "HEAD") return false;
     const { pathname } = new URL(r.url());
     return r.headers()["next-router-prefetch"]
       ? linked.includes(pathname)
@@ -481,8 +483,11 @@ test("form helper", async ({ page, browser }, testInfo) => {
       .map((r) => new URL(r.url()).pathname);
   expect(own(requests)).toEqual([]);
   // Controls, each caught: a request the demo could make; a prefetch-marked
-  // request to a route the page does not link to; and the demo's own chunk.
+  // request to a route the page does not link to; the demo's own chunk; and
+  // a POST to an exempt-looking static path, and to a linked route with the
+  // prefetch mark.
   expect(await linkedPaths(page)).not.toContain("/planted-route");
+  expect(await linkedPaths(page)).toContain("/about");
   const sent = requests.length;
   await page.evaluate(
     (chunk) =>
@@ -490,12 +495,26 @@ test("form helper", async ({ page, browser }, testInfo) => {
         fetch("/planted-draft", { method: "POST", body: "hi" }),
         fetch("/planted-route", { headers: { "Next-Router-Prefetch": "1" } }),
         fetch(`${chunk}?planted`),
+        fetch("/_next/static/draft.json", { method: "POST", body: "hi" }),
+        fetch("/about", {
+          method: "POST",
+          body: "hi",
+          headers: { "Next-Router-Prefetch": "1" },
+        }),
       ]).catch(() => null),
     demoChunk!
   );
   await expect
     .poll(() => own(requests.slice(sent)).sort())
-    .toEqual([demoChunk!, "/planted-draft", "/planted-route"].sort());
+    .toEqual(
+      [
+        demoChunk!,
+        "/planted-draft",
+        "/planted-route",
+        "/_next/static/draft.json",
+        "/about",
+      ].sort()
+    );
 
   // Under reduced motion the whole reply shows at once.
   const context = await browser.newContext({
