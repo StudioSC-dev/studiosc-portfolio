@@ -712,13 +712,15 @@ test("changes stay within PRV-7 scope", async ({ page }, testInfo) => {
     );
   }
 
-  // The public home and the non-lab plates keep their content.
+  // The public home and the non-lab plates keep their content: none shows a
+  // lab interior (PRV-6 draws their own).
   await open(page, 1440);
+  const labInteriors = PRV7_ROWS.map(
+    (id) => `[data-board-section="${id}"]:visible`
+  ).join(", ");
   for (const i of [0, 1, 5, 6]) {
     await pick(page, i);
-    await expect(
-      page.locator('[data-board-section$="-interior"]:visible')
-    ).toHaveCount(0);
+    await expect(page.locator(labInteriors)).toHaveCount(0);
     await expect(page.locator("[data-lab-demo]")).toHaveCount(0);
   }
   const home = await (await page.request.get("/")).text();
