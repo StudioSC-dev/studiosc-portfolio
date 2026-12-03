@@ -1,17 +1,27 @@
 import type { ImageLoaderProps } from "next/image";
+import {
+  getImgProps,
+  type ImageProps,
+  type ImgProps,
+} from "next/dist/shared/lib/get-img-props";
+import type { ImageConfigComplete } from "next/dist/shared/lib/image-config";
 import manifestJson from "../scripts/photos/manifest.json";
+import cloudinaryLoader, { unsupported } from "./cloudinary-loader";
 
 /**
- * The site's `next/image` loader (next.config.ts `images.loaderFile`), so
- * Vercel's metered image optimisation is never used (§6 Q7). It branches by
- * source:
+ * The site's image loader for server components, so Vercel's metered image
+ * optimisation is never used (§6 Q7). It branches by source:
  *
  * - a local photo (`/img/<name>`) gets the narrowest committed variant at
  *   least as wide as asked, or the widest there is, from the manifest
  *   scripts/image-variants.ts writes;
- * - a Cloudinary image on the studio's account gets `f_auto,q_auto,w_<width>`
- *   right after `/upload/`, so Cloudinary sizes it and keeps the asset;
+ * - a Cloudinary image on the studio's account goes to lib/cloudinary-loader.ts,
+ *   the site-wide `next/image` loader (next.config.ts `images.loaderFile`);
  * - anything else throws, which fails the build on the page that uses it.
+ *
+ * It is server-only: a server component renders a plain `<img>` from
+ * `photoProps()`, so neither the manifest nor the variant lookup reaches the
+ * client bundle (PRV-37). A client component must never import it.
  */
 
 interface Variant {
@@ -26,16 +36,6 @@ interface Manifest {
 
 const manifest: Manifest = manifestJson;
 
-/**
- * Fails the render, and so the build, on a source the site does not serve:
- * a local path with no committed variants (run scripts/image-variants.ts), or
- * a remote image off the studio's Cloudinary uploads. Kept short, since it
- * ships in the client bundle.
- */
-function unsupported(src: string): never {
-  throw new Error(`Unsupported image source ${src}`);
-}
-
 /** The committed variants of a local photo, narrowest first (as written). */
 export function variantsOf(src: string): Variant[] {
   const entry = manifest.images[src];
@@ -49,22 +49,29 @@ export function nearestVariant(src: string, width: number): Variant {
   return variants.find((v) => v.width >= width) ?? variants.at(-1)!;
 }
 
-/**
- * A Cloudinary upload on the studio's account: exactly
- * `https://res.cloudinary.com/dg0t8ipwi/`, then path segments up to the first
- * `upload/`, then the asset's segments. A segment is plain characters
- * (letters, digits, `_`, `.`, `,`, `-`) and never starts with a dot, so no
- * port, credentials, query, fragment, percent-encoding, backslash, empty or
- * dot segment can let a browser or Cloudinary normalise the request out of
- * the account. Group 1 ends at `/upload/`, where the transform goes; group 2
- * is the asset path, kept byte for byte.
- */
-const CLOUDINARY =
-  /^(https:\/\/res\.cloudinary\.com\/dg0t8ipwi\/(?:(?!\.)[\w.,-]+\/)*?upload\/)((?:(?!\.)[\w.,-]+\/)*(?!\.)[\w.,-]+)$/;
-
-export default function imageLoader({ src, width }: ImageLoaderProps): string {
+export default function imageLoader(props: ImageLoaderProps): string {
+  const { src, width } = props;
   if (src[0] === "/" && src[1] !== "/") return nearestVariant(src, width).src;
-  const upload = CLOUDINARY.exec(src);
-  if (!upload) unsupported(src);
-  return `${upload[1]}f_auto,q_auto,w_${width}/${upload[2]}`;
+  return cloudinaryLoader(props);
+}
+
+/**
+ * The `<img>` props `next/image` renders for `props`, through this loader:
+ * what `getImageProps()` from `next/image` returns, from the same function
+ * (`getImgProps`) and the same build-time image config. It is imported from
+ * its own module because `next/image` also exports the client `<Image>`, and
+ * importing it from a server component ships that component, and the
+ * site-wide loader with it, to the page's client bundle.
+ */
+export function photoProps(props: Omit<ImageProps, "loader">): ImgProps {
+  return getImgProps(
+    { ...props, loader: imageLoader },
+    {
+      defaultLoader: imageLoader,
+      // Replaced at build time by Next with the configured image sizes, as
+      // in next/image's own getImageProps(); undefined outside a Next build,
+      // where getImgProps falls back to Next's defaults.
+      imgConf: process.env.__NEXT_IMAGE_OPTS as unknown as ImageConfigComplete,
+    }
+  ).props;
 }
