@@ -1525,6 +1525,8 @@ export function resolveRows(
         "not measured"
       );
     else if (c.text !== expected) fail("count", expected, c.text);
+    else if (c.label !== null && norm(c.label) !== c.text)
+      fail("count label", c.text, norm(c.label));
     else if (c.key === null)
       fail("count", "a count line that is a key", "none");
     else {

@@ -7164,6 +7164,19 @@ test.describe("fidelity harness", () => {
         count,
       });
     expect(await site("4 posts")).toEqual([]);
+    // Final pass, r1#1: an explicit label must agree with the visible
+    // text, which alone counts the rows: "4 posts" shown, "3 posts" in its
+    // label, fails.
+    expect(
+      await listLines(browser, three, {
+        posts: withY,
+        count: "4 posts",
+        countLabel: "3 posts",
+      })
+    ).toEqual([
+      "s [default, 1440, light] rows R1 count label: expected 4 posts, got 3 posts",
+      's [default, 1440, light] copy: expected "Writing 3 posts a Sep Post A and more About a. Project b Sep Post B and more and more About b. Project c Sep Post C About c. Project", got "Writing 4 posts a Sep Post A and more About a. Project b Sep Post B and more and more About b. Project c Sep Post C About c. Project"',
+    ]);
     expect(await site("5 posts")).toEqual([
       "s [default, 1440, light] rows R1 count: expected 4 posts, got 5 posts",
       's [default, 1440, light] copy: expected "Writing 3 posts a Sep Post A and more About a. Project b Sep 4 posts About b. Project c Sep Post C About c. Project", got "Writing 5 posts a Sep Post A and more About a. Project b Sep 4 posts About b. Project c Sep Post C About c. Project"',

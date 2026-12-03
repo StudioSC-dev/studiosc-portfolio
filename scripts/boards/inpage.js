@@ -802,7 +802,12 @@
           continue;
         if (counts.some((c) => c.node === el)) continue;
         const hit = keys.find((k) => k.el === el);
-        counts.push({ node: el, key: hit ? hit.key : null, text });
+        counts.push({
+          node: el,
+          key: hit ? hit.key : null,
+          text,
+          label: el.getAttribute("aria-label"),
+        });
       }
     const listCounts = counts.map((c, i) => {
       marks.set(c.node, { n: i, row: false });
@@ -810,6 +815,7 @@
         mark: i,
         key: c.key,
         text: c.text,
+        label: c.label,
         box: boxOf(c.node),
         textBox: textBox(c.node, origin),
       };

@@ -238,6 +238,8 @@ export interface ListCountMeasure {
   key: string | null;
   /** Its visible text, never its label. */
   text: string;
+  /** Its explicit aria-label, or null: it must agree with the text. */
+  label: string | null;
   box: [number, number, number, number];
   /** Its rendered text's box, or null. */
   textBox: [number, number, number, number] | null;
