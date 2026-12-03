@@ -1,4 +1,4 @@
-import { DesktopLedger, PhoneLedger } from "./Ledger";
+import { DesktopLedger, LedgerSort, PhoneLedger } from "./Ledger";
 import { AVAILABLE, LEDGER_TITLE } from "./fixture";
 
 /**
@@ -6,17 +6,20 @@ import { AVAILABLE, LEDGER_TITLE } from "./fixture";
  * figure at their widest content (Bill and Paid from on one line, at 1.7fr to
  * 1fr, beside the fixed Due and Amount); below 36rem, as near the 768px
  * breakpoint, the figure keeps the compact 390 pad instead of squeezing them.
+ * Both layouts share one sort order, so a resize keeps the visitor's sort.
  */
 export function DesktopPad() {
   return (
-    <div className="@container">
-      <div className="hidden @min-[36rem]:block">
-        <WidePad />
+    <LedgerSort>
+      <div className="@container">
+        <div className="hidden @min-[36rem]:block">
+          <WidePad />
+        </div>
+        <div className="@min-[36rem]:hidden">
+          <PhonePad />
+        </div>
       </div>
-      <div className="@min-[36rem]:hidden">
-        <PhonePad />
-      </div>
-    </div>
+    </LedgerSort>
   );
 }
 

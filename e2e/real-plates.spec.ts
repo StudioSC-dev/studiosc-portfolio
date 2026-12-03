@@ -518,6 +518,26 @@ test("ledger", async ({ page }, testInfo) => {
   }
 });
 
+test("sort survives a resize", async ({ page }, testInfo) => {
+  chromiumOnly(testInfo);
+  // Sorted at 1440, the ledger keeps its order and aria-sort when the figure
+  // narrows to the compact layout (1024) and widens back.
+  await open(page, 1440);
+  await pick(page, 1440, FINANCE);
+  const amount = () =>
+    ledger(page).getByRole("button", { name: "Amount", exact: true });
+  await amount().click();
+  await amount().click();
+  await checkLedger(page, 1440, "amount", -1, "1440 sorted");
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await expect(ledger(page).getByRole("columnheader")).toHaveCount(3);
+  // The compact layout is the 390 one, so it is read as 390.
+  await checkLedger(page, 390, "amount", -1, "1024 compact");
+  await page.setViewportSize(SIZES[1440]);
+  await expect(ledger(page).getByRole("columnheader")).toHaveCount(4);
+  await checkLedger(page, 1440, "amount", -1, "1440 again");
+});
+
 /** One table cell's box and what its content needs, as laid out. */
 interface CellFit {
   text: string;

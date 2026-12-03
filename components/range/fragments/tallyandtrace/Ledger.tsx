@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import {
   BILLS,
   money,
@@ -13,11 +13,26 @@ import {
 type Key = "name" | "due" | "amount";
 type Dir = 1 | -1;
 
+type Sort = { key: Key; dir: Dir };
+
+/** One sort order shared by every ledger layout inside a LedgerSort. */
+const SortContext = createContext<
+  [Sort, (update: (s: Sort) => Sort) => void] | null
+>(null);
+
+/**
+ * Holds the sort order for the ledgers inside it, so the wide and compact
+ * layouts of one plate keep the same order when the figure changes width.
+ */
+export function LedgerSort({ children }: { children: ReactNode }) {
+  const state = useState<Sort>({ key: "due", dir: 1 });
+  return <SortContext value={state}>{children}</SortContext>;
+}
+
 function useSort() {
-  const [sort, setSort] = useState<{ key: Key; dir: Dir }>({
-    key: "due",
-    dir: 1,
-  });
+  const shared = useContext(SortContext);
+  const own = useState<Sort>({ key: "due", dir: 1 });
+  const [sort, setSort] = shared ?? own;
   const rows = BILLS.slice().sort((a, b) => {
     if (sort.key === "name") return a.name.localeCompare(b.name) * sort.dir;
     const x = sort.key === "due" ? a.due : a.centavos;
