@@ -1,0 +1,31 @@
+{
+  "measured_sha": "c40b91b9973ce8a541a2883d2b0bec92914967db",
+  "route": "/preview/home",
+  "lighthouse_version": "13.6.0",
+  "runs": [
+    {
+      "perf": 90,
+      "a11y": 100,
+      "lcp_ms": 912.3,
+      "cls": 0.000151
+    },
+    {
+      "perf": 100,
+      "a11y": 100,
+      "lcp_ms": 909.4,
+      "cls": 0.000151
+    },
+    {
+      "perf": 100,
+      "a11y": 100,
+      "lcp_ms": 906.9,
+      "cls": 0.000151
+    }
+  ],
+  "median": {
+    "perf": 100,
+    "a11y": 100,
+    "lcp_ms": 909.4,
+    "cls": 0.000151
+  }
+}

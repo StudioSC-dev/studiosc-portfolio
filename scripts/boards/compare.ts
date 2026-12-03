@@ -6,7 +6,9 @@
 import type {
   Capture,
   Deviation,
+  FrameMeasure,
   KeyMeasure,
+  ListRowMeasure,
   Motion,
   Row,
   RowMeasure,
@@ -182,14 +184,19 @@ export function compareRow(
     push("copy", JSON.stringify(ref.copy), JSON.stringify(site.copy));
 
   const siteKeys = new Map(site.keys.map((k) => [k.key, k]));
+  // A frame row's anchor (`frame <id>`, withoutFrames) is compared on its
+  // own (compareFrames) and only anchors the gap lines here.
+  const anchor = (k: KeyMeasure) => k.key.startsWith("frame ");
   for (const b of ref.keys) {
+    if (anchor(b)) continue;
     const s = siteKeys.get(b.key);
     if (!s) push(`key ${b.key}`, b.label || "present", "missing");
     else compareKey(push, b, s);
   }
   const refKeys = new Set(ref.keys.map((k) => k.key));
   for (const s of site.keys)
-    if (!refKeys.has(s.key)) push(`key ${s.key}`, "none", s.label || "present");
+    if (!anchor(s) && !refKeys.has(s.key))
+      push(`key ${s.key}`, "none", s.label || "present");
 
   // Vertical gaps between each key element and the next, in board order.
   const ordered = [...ref.keys].sort(
@@ -416,4 +423,1356 @@ export function compareControl(
       );
   }
   return out;
+}
+
+// --- frame rows (PRV-34) ----------------------------------------------------
+
+type Box = [number, number, number, number];
+
+/**
+ * The frame rows in force for a section here: accepted, unexpired
+ * deviations of property `frame` that name the section, state, width and
+ * theme exactly. Their board value is a selector on the board, their built
+ * value one on the site, each scoped to the section.
+ */
+export const frameRowsFor = (
+  active: Deviation[],
+  section: string,
+  where: Where
+) =>
+  active.filter(
+    (d) => d.property === "frame" && matchesWhere(d, section, where)
+  );
+
+/**
+ * The deviations here that name a key by its number (a key, a gap between
+ * keys, or a key's motion): frame rows renumber the keys, so a section and
+ * state that has any of them takes no frame row (PRV-34 fix #7).
+ */
+export const keyRowsFor = (
+  active: Deviation[],
+  section: string,
+  where: Where
+) =>
+  active.filter(
+    (d) =>
+      /^(key|motion) |^gap (?!after )/.test(d.property) &&
+      matchesWhere(d, section, where)
+  );
+
+/**
+ * Why a frame row is refused where it is signed (PRV-34 final round): the
+ * row fails closed, and the section is compared as if it were not signed.
+ */
+export interface Refusal {
+  expected: string;
+  actual: string;
+}
+
+/** A frame row resolved on both sides: one element each. */
+export interface Frame {
+  id: string;
+  /** The board's element: its key in the reference, and that key's box. */
+  boardKey: string;
+  board: Box;
+  /** The reference's keys inside it. */
+  boardInner: string[];
+  /** The site's element, its key (null when it is none) and the keys inside it. */
+  siteKey: string | null;
+  site: Box;
+  siteInner: string[];
+  /** The site element's page id, as finally measured. */
+  siteEl?: number;
+}
+
+/**
+ * Where the committed board's markup, measured without the canvas runtime,
+ * differs from the reference's own measure of the row: the keys, in order,
+ * with their labels, and the copy. Null when they agree, so the static
+ * measure names the reference's elements.
+ */
+export function stillDiffers(
+  ref: RowMeasure,
+  still: RowMeasure
+): string | null {
+  const n = Math.max(ref.keys.length, still.keys.length);
+  for (let i = 0; i < n; i++) {
+    const a = ref.keys[i];
+    const b = still.keys[i];
+    if (a?.key !== b?.key || a?.label !== b?.label)
+      return `key ${i}: ${a ? `${a.key} ${JSON.stringify(a.label)}` : "none"} in spec.json, ${b ? `${b.key} ${JSON.stringify(b.label)}` : "none"} in the markup`;
+  }
+  if (ref.copy !== still.copy) return "the copy differs from spec.json's";
+  return null;
+}
+
+/**
+ * Why a dark reference is not the light one recoloured (PRV-34 final round,
+ * rule 4): its keys, labels, boxes and copy order must equal the light
+ * reference's for the same state and width, or a frame row is refused in
+ * the dark capture. Null when they are equal or the dark one is missing.
+ */
+export function themeDiffers(
+  dark: RowMeasure | null,
+  light: RowMeasure | null,
+  lightKey: string
+): string | null {
+  if (!dark) return null;
+  if (!light) return `no light reference ${lightKey}`;
+  if (dark.keys.length !== light.keys.length)
+    return `${dark.keys.length} keys dark, ${light.keys.length} light`;
+  for (let i = 0; i < dark.keys.length; i++) {
+    const d = dark.keys[i];
+    const l = light.keys[i];
+    if (
+      d.key !== l.key ||
+      d.label !== l.label ||
+      d.box.some((n, j) => n !== l.box[j])
+    )
+      return `key ${i}: ${d.key} ${JSON.stringify(d.label)} at ${d.box.join(",")} dark, ${l.key} ${JSON.stringify(l.label)} at ${l.box.join(",")} light`;
+  }
+  if (dark.copy !== light.copy) return "the copy differs from the light one's";
+  return null;
+}
+
+const elements = (n: number) =>
+  n === 0 ? "no element" : n === 1 ? "1 element" : `${n} elements`;
+
+/**
+ * How one frame row's element stands to another's on the same page: the
+ * same element, inside it, holding it, or with boxes that overlap at all
+ * (PRV-34 final round, rule 3), each box moved by its row's place (`at`,
+ * x and y) when the two are in different rows. Null when they are apart,
+ * so each height difference is folded once.
+ */
+export function frameOverlap(
+  a: FrameMeasure,
+  b: FrameMeasure,
+  aAt: [number, number] = [0, 0],
+  bAt: [number, number] = [0, 0]
+): string | null {
+  if (a.el !== undefined && b.el !== undefined) {
+    if (a.el === b.el) return "the same element as";
+    if (a.path?.includes(b.el)) return "inside the element of";
+    if (b.path?.includes(a.el)) return "holding the element of";
+  }
+  if (!a.box || !b.box) return null;
+  const ax = aAt[0] + a.box[0];
+  const ay = aAt[1] + a.box[1];
+  const bx = bAt[0] + b.box[0];
+  const by = bAt[1] + b.box[1];
+  const w = Math.min(ax + a.box[2], bx + b.box[2]) - Math.max(ax, bx);
+  const h = Math.min(ay + a.box[3], by + b.box[3]) - Math.max(ay, by);
+  return w > 0 && h > 0 ? "a box overlapping the box of" : null;
+}
+
+/**
+ * The frame rows whose elements overlap another section's on either page
+ * (frameOverlap, page coordinates from each row's box): each pair is named
+ * on the first row, by side, and the sections those rows are in are
+ * compared without their frames.
+ */
+export function frameOverlaps(
+  where: Where,
+  entries: {
+    section: string;
+    id: string;
+    site: FrameMeasure;
+    siteAt: Box;
+    board?: FrameMeasure;
+    boardAt?: Box;
+  }[]
+): { failures: Failure[]; sections: Set<string> } {
+  const failures: Failure[] = [];
+  const sections = new Set<string>();
+  const at = (b: Box): [number, number] => [b[0], b[1]];
+  for (let i = 0; i < entries.length; i++)
+    for (let j = i + 1; j < entries.length; j++) {
+      const a = entries[i];
+      const b = entries[j];
+      if (a.section === b.section) continue;
+      const sides: [string, string | null][] = [
+        [
+          "board",
+          a.board && b.board && a.boardAt && b.boardAt
+            ? frameOverlap(a.board, b.board, at(a.boardAt), at(b.boardAt))
+            : null,
+        ],
+        ["built", frameOverlap(a.site, b.site, at(a.siteAt), at(b.siteAt))],
+      ];
+      for (const [side, how] of sides) {
+        if (!how) continue;
+        sections.add(a.section).add(b.section);
+        failures.push({
+          section: a.section,
+          ...where,
+          property: `frame ${a.id} ${side}`,
+          expected:
+            "an element no other frame row's element holds, is in or overlaps",
+          actual: `${how} frame ${b.id} (${b.section})`,
+        });
+      }
+    }
+  return { failures, sections };
+}
+
+/**
+ * The frame rows of a section here, resolved: each selector must match
+ * exactly one element on its side, the board's must be a key element of the
+ * reference, and the board's markup must be the one the reference measured
+ * (`still`, the committed board measured without the runtime), in a state
+ * that markup shows (`unproven` says why not), with every key inside the
+ * frame in the markup inside it in the reference too, and no deviation here
+ * naming a key by its number (`keyed`, keyRowsFor), and no other reason
+ * to refuse it here (`refusals`). Every failure names the frame row. A section any frame row of which fails is
+ * compared as if no frame row applied.
+ */
+export function resolveFrames(
+  section: string,
+  where: Where,
+  rows: Deviation[],
+  ref: RowMeasure | null,
+  still: RowMeasure | null,
+  site: RowMeasure | null,
+  unproven: string | null = null,
+  keyed: Deviation[] = [],
+  refusals: Refusal[] = []
+): { frames: Frame[]; failures: Failure[] } {
+  const failures: Failure[] = [];
+  const frames: Frame[] = [];
+  const push = (d: Deviation, side: string, expected: string, actual: string) =>
+    failures.push({
+      section,
+      ...where,
+      property: `frame ${d.id} ${side}`,
+      expected,
+      actual,
+    });
+  // A side without the section has no element for any frame row.
+  const differs = !ref
+    ? null
+    : still
+      ? stillDiffers(ref, still)
+      : "the board does not draw the section";
+  for (const d of rows) {
+    const b = ref ? still?.frames?.[d.id] : undefined;
+    const s = site?.frames?.[d.id];
+    const bCount = b?.count ?? 0;
+    const sCount = s?.count ?? 0;
+    let ok = true;
+    // A scenario the frame row is not made for: refused, by name.
+    for (const r of refusals) {
+      failures.push({
+        section,
+        ...where,
+        property: `frame ${d.id}`,
+        expected: r.expected,
+        actual: r.actual,
+      });
+      ok = false;
+    }
+    // A key deviation names a key by its number, which a frame changes.
+    for (const k of keyed) {
+      failures.push({
+        section,
+        ...where,
+        property: `frame ${d.id}`,
+        expected: "no deviation naming a key by its number here",
+        actual: `${k.id} (${k.property})`,
+      });
+      ok = false;
+    }
+    // The static markup stands for the reference only where the board
+    // draws the section as committed: no state step, nothing hidden.
+    if (unproven) {
+      push(d, "board", "a state the committed markup shows", unproven);
+      ok = false;
+    }
+    if (differs) {
+      push(d, "board", "the committed markup spec.json measured", differs);
+      ok = false;
+    }
+    if (bCount !== 1) {
+      push(d, "board", `one element matching ${d.board}`, elements(bCount));
+      ok = false;
+    }
+    if (sCount !== 1) {
+      push(d, "built", `one element matching ${d.built}`, elements(sCount));
+      ok = false;
+    }
+    if (!ok) continue;
+    // A hidden element is no frame: presence is part of the comparison.
+    if (b!.hidden) {
+      push(
+        d,
+        "board",
+        `one shown element matching ${d.board}`,
+        "a hidden element"
+      );
+      ok = false;
+    }
+    if (s!.hidden) {
+      push(
+        d,
+        "built",
+        `one shown element matching ${d.built}`,
+        "a hidden element"
+      );
+      ok = false;
+    }
+    if (!ok) continue;
+    // Each element is one frame row's: two rows on one element, one inside
+    // another, or with boxes that overlap would take a height difference
+    // out twice.
+    for (const other of rows) {
+      if (other === d) break;
+      const ob = still?.frames?.[other.id];
+      const os = site!.frames?.[other.id];
+      const onBoard = ob && frameOverlap(b!, ob);
+      const onSite = os && frameOverlap(s!, os);
+      if (onBoard) {
+        push(
+          d,
+          "board",
+          "an element no other frame row's element holds, is in or overlaps",
+          `${onBoard} frame ${other.id}`
+        );
+        ok = false;
+      }
+      if (onSite) {
+        push(
+          d,
+          "built",
+          "an element no other frame row's element holds, is in or overlaps",
+          `${onSite} frame ${other.id}`
+        );
+        ok = false;
+      }
+    }
+    if (!ok) continue;
+    const boardKey = b!.key ? ref!.keys.find((k) => k.key === b!.key) : null;
+    if (!boardKey) {
+      push(
+        d,
+        "board",
+        "a key element, which the reference measures",
+        `${d.board} matches no key element`
+      );
+      continue;
+    }
+    // What the markup holds inside the frame, the reference measured
+    // inside it too.
+    const outside = (b!.inner ?? []).find((k) => {
+      const key = ref!.keys.find((x) => x.key === k);
+      return !key || !encloses(boardKey.box, key.box);
+    });
+    if (outside) {
+      push(
+        d,
+        "board",
+        `the keys inside ${d.board} inside it in spec.json`,
+        `${outside} is outside it`
+      );
+      continue;
+    }
+    // Only the frame's ancestors may span its height: a key beside it, or
+    // around it without holding it, would have its own height change taken
+    // for the frame's (PRV-34 final round, rule 2).
+    const besideOn = (
+      side: string,
+      keys: KeyMeasure[],
+      frame: Box,
+      m: FrameMeasure
+    ) => {
+      const end = frame[1] + frame[3];
+      const k = keys.find(
+        (k) =>
+          k.key !== m.key &&
+          !(m.inner ?? []).includes(k.key) &&
+          !(m.outer ?? []).includes(k.key) &&
+          k.box[1] < end - CONTAIN &&
+          k.box[1] + k.box[3] > frame[1] + CONTAIN
+      );
+      if (!k) return false;
+      push(
+        d,
+        side,
+        "no key across the frame's height but its ancestors",
+        `${k.key} spans ${round(k.box[1])} to ${round(k.box[1] + k.box[3])}, the frame ${round(frame[1])} to ${round(end)}`
+      );
+      return true;
+    };
+    const besideBoard = besideOn("board", ref!.keys, boardKey.box, {
+      ...b!,
+      key: boardKey.key,
+    });
+    const besideSite = besideOn("built", site!.keys, s!.box!, s!);
+    if (besideBoard || besideSite) continue;
+    frames.push({
+      id: d.id,
+      boardKey: boardKey.key,
+      board: boardKey.box,
+      boardInner: b!.inner ?? [],
+      siteKey: s!.key ?? null,
+      ...(s!.el !== undefined ? { siteEl: s!.el } : {}),
+      site: s!.box!,
+      siteInner: s!.inner ?? [],
+    });
+  }
+  return failures.length ? { frames: [], failures } : { frames, failures };
+}
+
+/**
+ * The renaming of a row's keys once its frames are taken out: each frame's
+ * own key becomes `frame <id>`, the keys inside it go (null), and every
+ * other numbered key is renumbered within its category, in order.
+ */
+export function frameRenames(
+  keys: string[],
+  frames: { id: string; key: string | null; inner: string[] }[]
+): Map<string, string | null> {
+  const out = new Map<string, string | null>();
+  for (const f of frames) {
+    if (f.key) out.set(f.key, `frame ${f.id}`);
+    for (const k of f.inner) out.set(k, null);
+  }
+  const count: Record<string, number> = {};
+  for (const k of keys) {
+    if (out.has(k)) continue;
+    const m = /^([^:\s]+):\d+$/.exec(k);
+    if (!m) continue;
+    const i = (count[m[1]] = (count[m[1]] ?? -1) + 1);
+    out.set(k, `${m[1]}:${i}`);
+  }
+  return out;
+}
+
+/** A frame's site box and its height difference (site less board). */
+export interface Fold {
+  frame: Box;
+  delta: number;
+}
+
+/** Within half a pixel: measured boxes are rounded. */
+const CONTAIN = 0.5;
+
+/** Whether `box` encloses `inner` (the frame's own box encloses itself). */
+const encloses = (box: Box, inner: Box) =>
+  box[0] <= inner[0] + CONTAIN &&
+  box[1] <= inner[1] + CONTAIN &&
+  box[0] + box[2] >= inner[0] + inner[2] - CONTAIN &&
+  box[1] + box[3] >= inner[1] + inner[3] - CONTAIN;
+
+/**
+ * A site box with every frame's height difference removed, for each frame
+ * on its own: a box that encloses the frame (the frame itself, the section
+ * and the containers it is in) is that much shorter; a box that starts at or
+ * below the frame's end moves up by it, its height kept; any other box (one
+ * above the frame, or beside it and past its end) is left as it is, so its
+ * own height is still compared.
+ */
+export function foldBox(box: Box, folds: Fold[]): Box {
+  const [x, , w] = box;
+  let [, y, , h] = box;
+  for (const f of folds) {
+    const end = f.frame[1] + f.frame[3];
+    if (encloses(box, f.frame)) h -= f.delta;
+    else if (box[1] >= end - CONTAIN) y -= f.delta;
+  }
+  return [x, round(y), w, round(h)];
+}
+
+/** The folds of a row's frames, in the row's own coordinates. */
+export const rowFolds = (frames: Frame[]): Fold[] =>
+  frames.map((f) => ({ frame: f.site, delta: f.site[3] - f.board[3] }));
+
+/**
+ * A row measure with its frames taken out: the keys inside them go, the
+ * rest are renamed (frameRenames), and the copy is the one measured without
+ * the frames. Each frame stays as an anchor key, `frame <id>`, at its box
+ * (`anchors`), so the gap lines to its neighbours are still compared; it is
+ * compared on its own (compareFrames), not as a key. On the site side
+ * (`folds`), every key's edges, the anchors' and the row's height have the
+ * frames' height differences removed, and a key's aspect ratio is read from
+ * its folded box.
+ */
+export function withoutFrames(
+  m: RowMeasure,
+  renames: Map<string, string | null>,
+  copy: string,
+  folds: Fold[] = [],
+  anchors: { id: string; box: Box }[] = []
+): RowMeasure {
+  const keys: KeyMeasure[] = [];
+  const fold = (box: Box) => (folds.length ? foldBox(box, folds) : box);
+  for (const k of m.keys) {
+    const name = renames.has(k.key) ? renames.get(k.key) : k.key;
+    if (!name || name.startsWith("frame ")) continue;
+    const box = fold(k.box);
+    const ratio =
+      k.ratio !== undefined && box[3] !== k.box[3] && box[3] > 0
+        ? Math.round((box[2] / box[3]) * 10000) / 10000
+        : k.ratio;
+    keys.push({
+      ...k,
+      key: name,
+      box,
+      ...(ratio !== undefined ? { ratio } : {}),
+    });
+  }
+  for (const a of anchors)
+    keys.push({
+      key: `frame ${a.id}`,
+      label: "",
+      box: fold(a.box),
+      color: "",
+      background: "",
+      border: "",
+      radius: "",
+    });
+  const [x, y, w, h] = m.box;
+  // The row encloses its frames: in its own coordinates it starts at 0, 0.
+  const height = folds.length ? foldBox([0, 0, w, h], folds)[3] : h;
+  const out: RowMeasure = { ...m, box: [x, y, w, height], copy, keys };
+  delete out.frames;
+  delete out.frameCopy;
+  delete out.keyEls;
+  return out;
+}
+
+/**
+ * A row's two measures, board and site, with its resolved frames taken out
+ * (withoutFrames), and the renaming of each side's keys.
+ */
+export function framedRows(
+  frames: Frame[],
+  ref: RowMeasure,
+  still: RowMeasure,
+  site: RowMeasure
+) {
+  const boardNames = frameRenames(
+    ref.keys.map((k) => k.key),
+    frames.map((f) => ({ id: f.id, key: f.boardKey, inner: f.boardInner }))
+  );
+  const siteNames = frameRenames(
+    site.keys.map((k) => k.key),
+    frames.map((f) => ({ id: f.id, key: f.siteKey, inner: f.siteInner }))
+  );
+  return {
+    board: withoutFrames(
+      ref,
+      boardNames,
+      still.frameCopy ?? ref.copy,
+      [],
+      frames.map((f) => ({ id: f.id, box: f.board }))
+    ),
+    site: withoutFrames(
+      site,
+      siteNames,
+      site.frameCopy ?? site.copy,
+      rowFolds(frames),
+      frames.map((f) => ({ id: f.id, box: f.site }))
+    ),
+    boardNames,
+    siteNames,
+  };
+}
+
+/**
+ * The site's motion without what plays inside a frame's element, as
+ * finally measured (`held`, page ids; Motion.in).
+ */
+export const outsideFrames = (motion: Motion[], held: number[]): Motion[] =>
+  motion.filter((m) => !m.in?.some((id) => held.includes(id)));
+
+/**
+ * The board's motion for a row with its frames taken out: each record is
+ * renamed, and those on the keys inside a frame go.
+ */
+export const framedMotion = (
+  motion: Motion[],
+  renames: Map<string, string | null>
+): Motion[] =>
+  motion.flatMap((m) => {
+    if (!renames.has(m.key)) return [m];
+    const key = renames.get(m.key);
+    return key ? [{ ...m, key }] : [];
+  });
+
+/**
+ * The site's motion for a row with its frames taken out (PRV-34 final
+ * round, rule 5). A record whose element is inside a frame's element as
+ * finally measured (`held`, Motion.in) goes. Every other record on a key is
+ * bound by element (Motion.at) to a key the row finally measured
+ * (`keyEls`), then renamed; one that binds to no key, or to a key the frame
+ * rows take out, is an unbound motion failure and never keeps a name that
+ * a renumbered key may now have.
+ */
+export function boundMotion(
+  section: string,
+  where: Where,
+  motion: Motion[],
+  renames: Map<string, string | null>,
+  held: number[],
+  keyEls: Record<string, number>
+): { motion: Motion[]; failures: Failure[] } {
+  const out: Motion[] = [];
+  const failures: Failure[] = [];
+  for (const m of outsideFrames(motion, held)) {
+    const rest = { ...m };
+    delete rest.in;
+    delete rest.at;
+    if (m.key === "row" || m.key === "page") {
+      out.push(rest);
+      continue;
+    }
+    const bound =
+      m.at === undefined
+        ? undefined
+        : Object.keys(keyEls).find((k) => keyEls[k] === m.at);
+    const key =
+      bound === undefined
+        ? null
+        : renames.has(bound)
+          ? renames.get(bound)!
+          : bound;
+    if (key) {
+      out.push({ ...rest, key });
+      continue;
+    }
+    failures.push({
+      section,
+      ...where,
+      property: `motion ${m.key} ${m.name} unbound`,
+      expected: "a key the frame rows leave, by element",
+      actual:
+        bound === undefined
+          ? `${m.direction} on an element no key is now`
+          : `${m.direction} on ${bound}, taken out with a frame`,
+    });
+  }
+  return { motion: out, failures };
+}
+
+/**
+ * Each frame on its own: left edge, top edge and width, within a key's
+ * tolerance. Its top edge has the height of any frame above it removed; its
+ * height may differ.
+ */
+export function compareFrames(
+  section: string,
+  where: Where,
+  frames: Frame[]
+): Failure[] {
+  const out: Failure[] = [];
+  const folds = rowFolds(frames);
+  for (const f of frames) {
+    const site: Box = [
+      f.site[0],
+      foldBox(f.site, folds)[1],
+      f.site[2],
+      f.site[3],
+    ];
+    (["x", "y", "width"] as const).forEach((axis) => {
+      const i = axis === "x" ? 0 : axis === "y" ? 1 : 2;
+      if (!within(f.board[i], site[i], TOLERANCE.key))
+        out.push({
+          section,
+          ...where,
+          property: `frame ${f.id} ${axis}`,
+          expected: f.board[i],
+          actual: site[i],
+        });
+    });
+  }
+  return out;
+}
+
+/**
+ * The site capture with the frames' height differences removed from every
+ * row's box (page coordinates), for the gap lines between sections: a row
+ * after a frame moves up, the frame's section and the rows that hold it
+ * (`holders`, by default the section alone) are shorter, and a gap keeps an
+ * endpoint above a frame's end as it is.
+ */
+export function foldCapture(
+  capture: Capture,
+  framed: {
+    row: string;
+    frames?: Frame[];
+    folds?: Fold[];
+    holders?: string[];
+  }[]
+): Capture {
+  const folds = framed.flatMap(({ row, frames, folds, holders }) => {
+    const at = capture.rows[row];
+    if (!at) return [];
+    return [...rowFolds(frames ?? []), ...(folds ?? [])].map((f) => ({
+      end: at.box[1] + f.frame[1] + f.frame[3],
+      delta: f.delta,
+      holders: holders ?? [row],
+    }));
+  });
+  if (!folds.length) return capture;
+  // Only the frame's own section and the rows that hold it are shorter
+  // (PRV-34 final round, rule 2); a row that starts at or below its end
+  // moves up; any other row is left as it is.
+  const fold = (id: string, box: Box): Box => {
+    const [x, , w] = box;
+    let [, y, , h] = box;
+    for (const f of folds) {
+      if (f.holders.includes(id)) h -= f.delta;
+      else if (box[1] >= f.end - CONTAIN) y -= f.delta;
+    }
+    return [x, round(y), w, round(h)];
+  };
+  return {
+    ...capture,
+    rows: Object.fromEntries(
+      Object.entries(capture.rows).map(([id, r]) => [
+        id,
+        r ? { ...r, box: fold(id, r.box) } : r,
+      ])
+    ),
+  };
+}
+
+// --- rows deviations (PRV-35) -----------------------------------------------
+
+/**
+ * The `rows` deviations in force for a section here: accepted, unexpired
+ * deviations of property `rows` that name the section, state, width and
+ * theme exactly. Their board value is a row selector on the board, their
+ * built value one on the site, each scoped to the section.
+ */
+export const listRowsFor = (
+  active: Deviation[],
+  section: string,
+  where: Where
+) =>
+  active.filter(
+    (d) => d.property === "rows" && matchesWhere(d, section, where)
+  );
+
+/**
+ * Each post a board's own data links to, by title as a key's label reads
+ * it (its first 40 characters): the board's script holds its list rows as
+ * objects with a `title` and an `href` (the blog boards' `posts`). A label
+ * two titles share maps to both hrefs.
+ */
+export function boardTitles(html: string): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const str = (o: string, field: string) => {
+    const m = new RegExp(`"${field}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`).exec(o);
+    return m ? (JSON.parse(m[1]) as string) : null;
+  };
+  for (const [o] of html.matchAll(/\{[^{}]*\}/g)) {
+    const title = str(o, "title");
+    const href = str(o, "href");
+    if (title === null || href === null) continue;
+    // As a key's label reads it: the first 40 characters (inpage.js).
+    const label = norm(title).slice(0, 40);
+    out.set(label, [...(out.get(label) ?? []), href]);
+  }
+  return out;
+}
+
+/** A post's path on the site: /blog/<slug>. */
+const POST = /^\/blog\/[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/** A list's count line: "N posts", or "n of N posts" while filtered. */
+const COUNT = /^(\d+) posts$|^(\d+) of (\d+) posts$/;
+
+/** The vertical extent of a set of boxes, with their left and right edges. */
+const extent = (boxes: Box[]): Box | null => {
+  if (!boxes.length) return null;
+  const x = Math.min(...boxes.map((b) => b[0]));
+  const y = Math.min(...boxes.map((b) => b[1]));
+  const r = Math.max(...boxes.map((b) => b[0] + b[2]));
+  const bottom = Math.max(...boxes.map((b) => b[1] + b[3]));
+  return [round(x), round(y), round(r - x), round(bottom - y)];
+};
+
+/** A row's key elements by role: category and place in the row, `text 2`. */
+const rolesOf = (keys: KeyMeasure[]): Map<string, KeyMeasure> => {
+  const out = new Map<string, KeyMeasure>();
+  const count: Record<string, number> = {};
+  for (const k of keys) {
+    const cat = k.key.split(":")[0];
+    count[cat] = (count[cat] ?? 0) + 1;
+    out.set(`${cat} ${count[cat]}`, k);
+  }
+  return out;
+};
+
+/**
+ * Each role's top, less the bottom of the role above it in its column (the
+ * nearest role that ends at or above its top and shares some of its width),
+ * or less the row's top where none is: the spacing a wrapped line above it
+ * keeps.
+ */
+const spacings = (roles: Map<string, KeyMeasure>, top: number) => {
+  const out = new Map<string, { above: string | null; space: number }>();
+  for (const [name, k] of roles) {
+    let above: [string, KeyMeasure] | null = null;
+    for (const [other, o] of roles) {
+      if (other === name) continue;
+      const end = o.box[1] + o.box[3];
+      const shares =
+        o.box[0] < k.box[0] + k.box[2] && k.box[0] < o.box[0] + o.box[2];
+      if (!shares || end > k.box[1] + CONTAIN) continue;
+      if (!above || end > above[1].box[1] + above[1].box[3]) above = [other, o];
+    }
+    out.set(name, {
+      above: above ? above[0] : null,
+      space: round(
+        k.box[1] - (above ? above[1].box[1] + above[1].box[3] : top)
+      ),
+    });
+  }
+  return out;
+};
+
+/** A `rows` deviation applied to a section here (resolveRows). */
+export interface Listed {
+  /** The site's row with its extra rows taken out (withoutFrames). */
+  site: RowMeasure;
+  /** Each extra row's band plus one board row gap, in row coordinates. */
+  folds: Fold[];
+  siteNames: Map<string, string | null>;
+  /** The extra rows' elements, by page id, whose motion is left out. */
+  held: number[];
+}
+
+/**
+ * The post a board's data links to (PRV-35): its path, without a trailing
+ * slash, or null for a fragment, an address on another site or one that
+ * does not resolve.
+ */
+const postPath = (href: string): string | null => {
+  const raw = href.trim();
+  if (!raw || raw.startsWith("#")) return null;
+  try {
+    const url = new URL(raw, "http://board.invalid/");
+    if (url.origin !== "http://board.invalid") return null;
+    return url.pathname.replace(/\/+$/, "") || "/";
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * A `rows` deviation in a section here (PRV-35).
+ *
+ * The board's post rows are the reference's title links (a control inside
+ * a heading with its label), each resolved through the board's own data
+ * (`titles`, boardTitles) to the post it links to; that data, every post
+ * under every filter, is the board's inventory. The board selector must
+ * match the board's post-row template in the committed board (`still`,
+ * measured with it): each match is an element the board repeats for each
+ * post (an sc-for's child) holding one title link, and together they hold
+ * every key between their first top and last bottom. The site's rows are the rows its built selector matches, each
+ * with one title link naming a post on the site (never a fragment, this
+ * page or another site). Each side's rows must resolve, once each; every
+ * board row must have its built row, in the board's order.
+ *
+ * A built row whose post the board does not draw here is an extra row. It
+ * must be a post of the site's content (`posts`, each `/blog/<slug>`: never
+ * the page itself, an alias of the list or any other path) outside the
+ * board's inventory, and look like a board row:
+ * its own left edge and width as the drawn row's, exactly the roles of a
+ * board row here, each role's type, colour and the edges the board's rows
+ * hold for it (its left and right edges, and, where only the right one is
+ * held, its rendered text's right edge), the spacing between roles, the
+ * board's row gap to its neighbours. It is then taken out of the site's row, and every edge below
+ * it moves up by its band plus one board row gap.
+ *
+ * The count line, where the reference has one, is the site's one count
+ * line outside its rows (RowMeasure.listCounts): its visible text must
+ * count the rows shown and, filtered, the `total` (the rows of the list's
+ * default state measured in this run); its box keeps the board's right
+ * edge, its text sits in it as the board template's does (at its right
+ * edge, its left, or centred), and it then reads as the board's. Any failure but an extra
+ * row's own look leaves the section compared as if nothing were signed.
+ */
+export function resolveRows(
+  section: string,
+  where: Where,
+  d: Deviation,
+  ref: RowMeasure | null,
+  titles: Map<string, string[]>,
+  still: RowMeasure | null,
+  site: RowMeasure | null,
+  total: number | null,
+  posts: Set<string> = new Set()
+): { listed: Listed | null; failures: Failure[] } {
+  const failures: Failure[] = [];
+  const fail = (
+    what: string,
+    expected: string | number,
+    actual: string | number
+  ) =>
+    failures.push({
+      section,
+      ...where,
+      property: `rows ${d.id}${what ? ` ${what}` : ""}`,
+      expected,
+      actual,
+    });
+  if (!ref) fail("board", "the section on the board", "not drawn here");
+  if (!site) fail("built", "the section on the site", "missing");
+  if (!ref || !site) return { listed: null, failures };
+
+  // The board's inventory: every post its data links to.
+  const inventory = new Set(
+    [...titles.values()].flat().flatMap((h) => {
+      const p = postPath(h);
+      return p === null ? [] : [p];
+    })
+  );
+  // The board selector, on the committed board: its post-row template,
+  // the element the board repeats for each post, with one title link.
+  const drawn = still?.lists?.[d.id] ?? [];
+  if (!drawn.length)
+    fail(
+      "board",
+      `post rows matching ${d.board} in the committed board`,
+      "none"
+    );
+  drawn.forEach((r, i) => {
+    if (!r.repeated)
+      fail(
+        "board",
+        `post rows matching ${d.board}, each one the board repeats`,
+        `match ${i + 1} is not repeated`
+      );
+    else if (r.titles !== 1)
+      fail(
+        "board",
+        `post rows matching ${d.board}, one title link in each`,
+        `match ${i + 1} holds ${r.titles}`
+      );
+  });
+  const span = extent(drawn.map((r) => r.box));
+  if (still && span) {
+    const held = new Set(drawn.flatMap((r) => r.keys));
+    const loose = still.keys.filter((k) => {
+      if (held.has(k.key)) return false;
+      const cx = k.box[0] + k.box[2] / 2;
+      const cy = k.box[1] + k.box[3] / 2;
+      return (
+        cx >= span[0] &&
+        cx <= span[0] + span[2] &&
+        cy >= span[1] &&
+        cy <= span[1] + span[3]
+      );
+    });
+    if (loose.length)
+      fail(
+        "board",
+        `post rows matching ${d.board} that hold every key between them`,
+        `${loose.map((k) => k.key).join(", ")} outside them`
+      );
+  }
+
+  // The board's rows: its title links, in order, each through its data.
+  const headings = ref.keys.filter((k) => k.key.startsWith("heading:"));
+  const anchors = ref.keys.filter(
+    (k) =>
+      k.key.startsWith("control:") &&
+      headings.some(
+        (h) =>
+          h.label === k.label &&
+          encloses(h.box, [
+            k.box[0] + k.box[2] / 2,
+            k.box[1] + k.box[3] / 2,
+            0,
+            0,
+          ])
+      )
+  );
+  if (!anchors.length)
+    fail("board", "post rows (title links) in the reference", "none");
+  const boardIds: string[] = [];
+  for (const a of anchors) {
+    const hrefs = titles.get(a.label) ?? [];
+    const post = hrefs.length === 1 ? postPath(hrefs[0]) : null;
+    if (hrefs.length !== 1)
+      fail(
+        "board",
+        "a title the board's data links to one post",
+        `${quote(a.label)} ${hrefs.length ? `links ${hrefs.length} posts` : "is not in the board's data"}`
+      );
+    else if (post === null)
+      fail(
+        "board",
+        "a title the board's data links to one post",
+        `${quote(a.label)} links ${quote(hrefs[0])}, no post`
+      );
+    else if (boardIds.includes(post))
+      fail("board", "each post once", `${post} twice`);
+    else boardIds.push(post);
+  }
+  const rows = site.lists?.[d.id] ?? [];
+  if (!rows.length) fail("built", `a row matching ${d.built}`, "none");
+  const siteIds: string[] = [];
+  rows.forEach((r, i) => {
+    if (r.href === null || r.titles !== 1)
+      fail(
+        "built",
+        "one title link on every row",
+        `row ${i + 1} ${r.href === null ? "links nothing" : `holds ${r.titles}`}`
+      );
+    else if (r.post === null)
+      fail(
+        "built",
+        "a title link to a post on every row",
+        `row ${i + 1} links ${quote(r.href)}, ${r.why ?? "no post"}`
+      );
+    else if (siteIds.includes(r.post))
+      fail("built", "each post once", `${r.post} twice`);
+    else siteIds.push(r.post);
+  });
+  if (failures.length) return { listed: null, failures };
+  for (const id of boardIds)
+    if (!siteIds.includes(id))
+      fail("", `${id}, as on the board`, "no built row");
+  const order = boardIds.filter((id) => siteIds.includes(id));
+  const built = siteIds.filter((id) => boardIds.includes(id));
+  if (order.join(" ") !== built.join(" "))
+    fail("order", order.join(", "), built.join(", "));
+  // An extra row is a post the board does not hold at all: one its data
+  // holds is drawn under another state, and is compared as it is.
+  const extras = rows.filter((r) => !boardIds.includes(r.post!));
+  for (const r of extras)
+    if (!POST.test(r.post!) || !posts.has(r.post!))
+      fail(
+        `extra ${r.post}`,
+        "a post of the site's content, /blog/<slug>",
+        "no post"
+      );
+    else if (inventory.has(r.post!))
+      fail(
+        `extra ${r.post}`,
+        "a post the board's data does not hold",
+        "a post the board draws in another state"
+      );
+  if (failures.length) return { listed: null, failures };
+
+  const matched = rows.filter((r) => boardIds.includes(r.post!));
+  const siteNames = frameRenames(
+    site.keys.map((k) => k.key),
+    extras.map((r) => ({ id: r.post!, key: null, inner: r.keys }))
+  );
+  const siteKey = new Map(site.keys.map((k) => [k.key, k]));
+  const refKey = new Map(ref.keys.map((k) => [k.key, k]));
+  const stillKey = new Map((still?.keys ?? []).map((k) => [k.key, k]));
+  const siteKeys = (r: ListRowMeasure) =>
+    r.keys.flatMap((k) => (siteKey.has(k) ? [siteKey.get(k)!] : []));
+  // Each matched row's keys on the board: the reference's keys under the
+  // names its site keys take once the extra rows are out.
+  const boardKeys = (r: ListRowMeasure) =>
+    r.keys.flatMap((k) => {
+      const name = siteNames.get(k) ?? k;
+      return refKey.has(name) ? [refKey.get(name)!] : [];
+    });
+  const bands = matched.map((r) => extent(boardKeys(r).map((k) => k.box)));
+  if (matched.length < 2 || !bands[0] || !bands[1]) {
+    fail(
+      "gap",
+      "two board rows or more, for the board's row gap",
+      matched.length
+    );
+    return { listed: null, failures };
+  }
+  const gap = round(bands[1][1] - (bands[0][1] + bands[0][3]));
+
+  // The count line: the one outside the rows, by its visible text.
+  let count: {
+    mark: number;
+    key: string;
+    label: string;
+    box: Box;
+  } | null = null;
+  // On the board, a key of no post row: a title may read like a count.
+  const inRows = new Set(matched.flatMap((m) => boardKeys(m)));
+  const refCounts = ref.keys.filter(
+    (k) => !inRows.has(k) && COUNT.test(k.label)
+  );
+  const counts = site.listCounts ?? [];
+  if (refCounts.length > 1)
+    fail("board", "one count line", `${refCounts.length} count lines`);
+  const refCount = refCounts.length === 1 ? refCounts[0] : null;
+  if (refCount) {
+    const m = COUNT.exec(refCount.label)!;
+    const expected =
+      m[1] !== undefined
+        ? `${rows.length} posts`
+        : total === null
+          ? null
+          : `${rows.length} of ${total} posts`;
+    const c = counts[0];
+    if (counts.length !== 1)
+      fail(
+        "count",
+        `one count line, like ${quote(refCount.label)}`,
+        `${counts.length} count lines`
+      );
+    else if (expected === null)
+      fail(
+        "count",
+        "the total, from the list's default state in this run",
+        "not measured"
+      );
+    else if (c.text !== expected) fail("count", expected, c.text);
+    else if (c.label !== null && norm(c.label) !== c.text)
+      fail("count label", c.text, norm(c.label));
+    else if (c.key === null)
+      fail("count", "a count line that is a key", "none");
+    else {
+      const right = refCount.box[0] + refCount.box[2];
+      const at = c.box[0] + c.box[2];
+      // Its text sits in its box as the board's template's does: ending at
+      // its right edge, starting at its left, or else centred.
+      const tb = stillKey.get(refCount.key)?.box;
+      const tt = still?.keyText?.[refCount.key];
+      const anchor =
+        !tb || !tt
+          ? null
+          : within(tt[0] + tt[2], tb[0] + tb[2], TOLERANCE.key)
+            ? "right edge"
+            : within(tt[0], tb[0], TOLERANCE.key)
+              ? "x"
+              : "centre";
+      const edgeOf = (b: Box) =>
+        anchor === "right edge"
+          ? b[0] + b[2]
+          : anchor === "x"
+            ? b[0]
+            : b[0] + b[2] / 2;
+      const want = edgeOf(refCount.box);
+      const got = c.textBox ? edgeOf(c.textBox) : null;
+      if (!within(right, at, TOLERANCE.key))
+        fail("count right edge", round(right), round(at));
+      else if (anchor === null)
+        fail(
+          "count",
+          "the count line's text in the committed board",
+          "not measured"
+        );
+      else if (got === null || !within(want, got, TOLERANCE.key))
+        fail(
+          `count text ${anchor}`,
+          round(want),
+          got === null ? "no text" : round(got)
+        );
+      else {
+        const k = siteKey.get(c.key)!;
+        count = {
+          mark: c.mark,
+          key: c.key,
+          label: refCount.label,
+          box: [refCount.box[0], k.box[1], refCount.box[2], k.box[3]],
+        };
+      }
+    }
+  }
+
+  // Each extra row against a board row of the same roles.
+  const folds: Fold[] = [];
+  const siteBands = rows.map((r) => extent(siteKeys(r).map((k) => k.box)));
+  const sig = (m: Map<string, KeyMeasure>) => [...m.keys()].sort().join("|");
+  const candidates = matched.map((m) => rolesOf(boardKeys(m)));
+  // The board's drawn rows by post, each with its roles' keys in the still.
+  const drawnRoles = drawn.map((r) => ({
+    r,
+    roles: rolesOf(
+      r.keys.flatMap((k) => (stillKey.has(k) ? [stillKey.get(k)!] : []))
+    ),
+  }));
+  // The right edge of a role's rendered text on the board: in the drawn row
+  // of the reference's post, else the first drawn row that has the role.
+  const boardTextRight = (post: string, role: string): number | null => {
+    const order = [
+      ...drawnRoles.filter((x) => x.r.post === post),
+      ...drawnRoles.filter((x) => x.r.post !== post),
+    ];
+    for (const { roles } of order) {
+      const k = roles.get(role);
+      const t = k ? still?.keyText?.[k.key] : undefined;
+      if (t) return round(t[0] + t[2]);
+    }
+    return null;
+  };
+  for (const r of extras) {
+    const at = rows.indexOf(r);
+    const band = siteBands[at];
+    const name = (what: string) => `extra ${r.post}${what ? ` ${what}` : ""}`;
+    if (!band) {
+      fail(name(""), "key elements, as a board row has", "none");
+      continue;
+    }
+    // Its band and the board's row gap above it (below it, for a first
+    // row): what follows moves up by both.
+    folds.push({
+      frame: [
+        band[0],
+        at > 0 ? band[1] - gap : band[1],
+        band[2],
+        band[3] + gap,
+      ],
+      delta: band[3] + gap,
+    });
+    const roles = rolesOf(siteKeys(r));
+    // A board row of exactly its roles; failing one, the closest, and
+    // every role it has that no board row here has is reported.
+    const exact = candidates.findIndex((c) => sig(c) === sig(roles));
+    const shared = (c: Map<string, KeyMeasure>) =>
+      [...roles.keys()].filter((x) => c.has(x)).length * 2 -
+      [...c.keys()].length;
+    const index =
+      exact >= 0
+        ? exact
+        : candidates.reduce(
+            (best, c, i) => (shared(c) > shared(candidates[best]) ? i : best),
+            0
+          );
+    const reference = candidates[index];
+    const refPost = matched[index].post!;
+    if (exact < 0)
+      for (const [role, k] of roles)
+        if (!reference.has(role))
+          fail(
+            name(role),
+            "only roles a board row here has",
+            `a ${role} ${quote(k.label)}`
+          );
+    // Its own box against the drawn row's: the row's left edge and width.
+    const drawnRow = drawn.find((x) => x.post === refPost) ?? drawn[0] ?? null;
+    if (!drawnRow) fail(name(""), "a drawn row on the board", "none");
+    else {
+      if (!within(drawnRow.box[0], r.box[0], TOLERANCE.key))
+        fail(name("x"), drawnRow.box[0], r.box[0]);
+      if (!within(drawnRow.box[2], r.box[2], TOLERANCE.key))
+        fail(name("width"), drawnRow.box[2], r.box[2]);
+    }
+    const refBand = extent([...reference.values()].map((k) => k.box))!;
+    // The edges the board's rows hold for each role: its left edge, its
+    // right edge, and where only the right one is held (a right-aligned
+    // label of any length), its rendered text's right edge too; where
+    // neither is held, its left edge as the reference row's.
+    const held = (role: string) => {
+      const keep = candidates.flatMap((c) =>
+        c.has(role) ? [c.get(role)!] : []
+      );
+      const same = (at: (k: KeyMeasure) => number) =>
+        keep.every((k) => within(at(k), at(keep[0]), TOLERANCE.key));
+      const left = same((k) => k.box[0]);
+      const right = same((k) => k.box[0] + k.box[2]);
+      // Neither held: the left edge, as against the reference row.
+      return { left: left || !right, right, text: right && !left };
+    };
+    const refSpace = spacings(reference, refBand[1]);
+    const space = spacings(roles, band[1]);
+    for (const [role, b] of reference) {
+      const s = roles.get(role);
+      if (!s) {
+        fail(
+          name(role),
+          `a ${role}, as the board row's ${quote(b.label)}`,
+          "none"
+        );
+        continue;
+      }
+      const e = held(role);
+      if (e.left && !within(b.box[0], s.box[0], TOLERANCE.key))
+        fail(name(`${role} x`), round(b.box[0]), round(s.box[0]));
+      if (
+        e.right &&
+        !within(b.box[0] + b.box[2], s.box[0] + s.box[2], TOLERANCE.key)
+      )
+        fail(
+          name(`${role} right edge`),
+          round(b.box[0] + b.box[2]),
+          round(s.box[0] + s.box[2])
+        );
+      if (e.text) {
+        // Where its rendered text ends, on both sides.
+        const want = boardTextRight(refPost, role);
+        const t = site.keyText?.[s.key];
+        const got = t ? round(t[0] + t[2]) : null;
+        if (want === null || got === null || !within(want, got, TOLERANCE.key))
+          fail(
+            name(`${role} text right edge`),
+            want ?? "no text on the board",
+            got ?? "no text"
+          );
+      }
+      if (b.color !== s.color) fail(name(`${role} color`), b.color, s.color);
+      if (b.type && s.type) {
+        if (b.type.family !== s.type.family)
+          fail(name(`${role} font-family`), b.type.family, s.type.family);
+        if (b.type.size !== s.type.size)
+          fail(name(`${role} font-size`), b.type.size, s.type.size);
+        if (b.type.weight !== s.type.weight)
+          fail(name(`${role} font-weight`), b.type.weight, s.type.weight);
+      }
+      const want = refSpace.get(role)!;
+      const got = space.get(role)!;
+      if (
+        want.above === got.above &&
+        !within(want.space, got.space, TOLERANCE.key)
+      )
+        fail(
+          name(`${role} spacing`),
+          `${want.space} below ${want.above ?? "the row's top"}`,
+          got.space
+        );
+      else if (
+        want.above !== got.above &&
+        (!want.above || roles.has(want.above))
+      )
+        fail(
+          name(`${role} spacing`),
+          `below ${want.above ?? "the row's top"}`,
+          `below ${got.above ?? "the row's top"}`
+        );
+    }
+    const prev = siteBands[at - 1];
+    const next = siteBands[at + 1];
+    if (prev && !within(gap, band[1] - (prev[1] + prev[3]), TOLERANCE.gap))
+      fail(name("gap above"), gap, round(band[1] - (prev[1] + prev[3])));
+    if (next && !within(gap, next[1] - (band[1] + band[3]), TOLERANCE.gap))
+      fail(name("gap below"), gap, round(next[1] - (band[1] + band[3])));
+  }
+
+  // The site's row without its extra rows: the copy rebuilt from its
+  // markers, the count line read as the board's, every edge folded.
+  const keep = new Set(matched.map((r) => r.mark));
+  let copy = (site.listCopy ?? site.copy)
+    .replace(/\u0001(\d+)\u0001/g, (_, n: string) => {
+      const r = rows.find((x) => x.mark === Number(n));
+      return r && keep.has(r.mark) ? r.copy : "";
+    })
+    .replace(/\u0002(\d+)\u0002/g, (_, n: string) => {
+      if (count && count.mark === Number(n)) return count.label;
+      return counts.find((c) => c.mark === Number(n))?.text ?? "";
+    });
+  copy = copy.replace(/\s+/g, " ").trim();
+  let keys = site.keys;
+  if (count) {
+    const c = count;
+    keys = keys.map((k) =>
+      k.key === c.key ? { ...k, label: c.label, box: c.box } : k
+    );
+  }
+  const out = withoutFrames({ ...site, keys }, siteNames, copy, folds);
+  delete out.lists;
+  delete out.listCounts;
+  delete out.keyText;
+  delete out.listCopy;
+  return {
+    listed: { site: out, folds, siteNames, held: extras.map((r) => r.el) },
+    failures,
+  };
 }
