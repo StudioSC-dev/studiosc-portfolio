@@ -35,8 +35,27 @@ function Tick({ n }: { n: number }) {
 const SHEET =
   "overflow-hidden border border-[var(--frag-site-rule)] bg-[var(--frag-site-plate)] text-left text-[var(--frag-site-ink)]";
 
-/** The table at 1440: six routes, twelve ticks landing 70 ms apart. */
+/**
+ * The table in the desktop plate. Route and Page need about 526px of figure
+ * at their widest content (one line each, at 1.4fr to 1fr, beside the two
+ * fixed result columns); below 33.5rem, as near the 768px breakpoint, the
+ * figure keeps the compact 390 table instead of squeezing them.
+ */
 export function DesktopTable() {
+  return (
+    <div className="@container">
+      <div className="hidden @min-[33.5rem]:block">
+        <WideTable />
+      </div>
+      <div className="@min-[33.5rem]:hidden">
+        <PhoneTable />
+      </div>
+    </div>
+  );
+}
+
+/** The table at 1440: six routes, twelve ticks landing 70 ms apart. */
+function WideTable() {
   const grid =
     "grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_7.5rem_7.5rem] items-center px-5";
   const pass = "inline-flex items-center gap-2";

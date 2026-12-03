@@ -518,6 +518,79 @@ test("ledger", async ({ page }, testInfo) => {
   }
 });
 
+/** One table cell's box and what its content needs, as laid out. */
+interface CellFit {
+  text: string;
+  left: number;
+  right: number;
+  width: number;
+  /** The narrowest the content goes without overflowing (min-content). */
+  min: number;
+  /** The content on one line (max-content). */
+  max: number;
+}
+
+/** Every displayed table in the shown plate, as rows of measured cells. */
+const tableFits = (page: Page) =>
+  slides(page)
+    .locator('[role="table"]:visible')
+    .evaluateAll((tables): CellFit[][][] =>
+      tables.map((table) =>
+        [...table.querySelectorAll('[role="row"]')].map((row) =>
+          [...row.children].map((el) => {
+            const cell = el as HTMLElement;
+            const box = cell.getBoundingClientRect();
+            const before = cell.style.width;
+            cell.style.width = "min-content";
+            const min = cell.getBoundingClientRect().width;
+            cell.style.width = "max-content";
+            const max = cell.getBoundingClientRect().width;
+            cell.style.width = before;
+            return {
+              text: (cell.textContent ?? "").replace(/\s+/g, " ").trim(),
+              left: box.left,
+              right: box.right,
+              width: box.width,
+              min,
+              max,
+            };
+          })
+        )
+      )
+    );
+
+test("columns fit between the boards", async ({ page }, testInfo) => {
+  chromiumOnly(testInfo);
+  // Between the phone and the full desktop width, the desktop plate's
+  // figure is narrower than the boards draw it. No column may be squeezed
+  // below its content, no cell may run into the next, and where the
+  // four-column desktop table shows, each cell holds one line as drawn.
+  for (const width of [768, 1024]) {
+    await page.setViewportSize({ width, height: 900 });
+    await stubVercelInsights(page);
+    await page.goto(HOME_ROUTE);
+    for (const index of [FINANCE, TESTING]) {
+      await tabs(page).nth(index).click();
+      const shown = new RegExp(`^${index + 1} of 7`);
+      await expect(slides(page)).toHaveAttribute("aria-label", shown);
+      const tables = await tableFits(page);
+      expect(tables, `${width} ${TABS[index]} tables`).toHaveLength(1);
+      const rows = tables[0];
+      const wide = rows[0].length === 4;
+      for (const row of rows)
+        row.forEach((cell, i) => {
+          const where = `${width} ${TABS[index]} "${cell.text}"`;
+          const room = cell.width + 0.5;
+          const line = wide ? cell.max : 0;
+          const next = (row[i + 1]?.left ?? Infinity) + 0.5;
+          expect(room, `${where} fits`).toBeGreaterThanOrEqual(cell.min);
+          expect(room, `${where} one line`).toBeGreaterThanOrEqual(line);
+          expect(next, `${where} overlap`).toBeGreaterThanOrEqual(cell.right);
+        });
+    }
+  }
+});
+
 test("ticks land", async ({ page }, testInfo) => {
   chromiumOnly(testInfo);
   await open(page, 1440);

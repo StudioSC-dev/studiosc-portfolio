@@ -1,8 +1,27 @@
 import { DesktopLedger, PhoneLedger } from "./Ledger";
 import { AVAILABLE, LEDGER_TITLE } from "./fixture";
 
-/** The ledger at 1440: the band and the sortable table (range-light-desktop). */
+/**
+ * The ledger in the desktop plate. Its four columns need about 566px of
+ * figure at their widest content (Bill and Paid from on one line, at 1.7fr to
+ * 1fr, beside the fixed Due and Amount); below 36rem, as near the 768px
+ * breakpoint, the figure keeps the compact 390 pad instead of squeezing them.
+ */
 export function DesktopPad() {
+  return (
+    <div className="@container">
+      <div className="hidden @min-[36rem]:block">
+        <WidePad />
+      </div>
+      <div className="@min-[36rem]:hidden">
+        <PhonePad />
+      </div>
+    </div>
+  );
+}
+
+/** The ledger at 1440: the band and the sortable table (range-light-desktop). */
+function WidePad() {
   return (
     <div
       data-fragment="tallyandtrace"
