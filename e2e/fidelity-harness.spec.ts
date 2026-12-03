@@ -33,6 +33,7 @@ import {
 import {
   TOLERANCE,
   applyToReference,
+  boardTitles,
   compareFrames,
   compareLayout,
   compareMotion,
@@ -45,10 +46,13 @@ import {
   boundMotion,
   framedRows,
   keyRowsFor,
+  listRowsFor,
   resolveFrames,
+  resolveRows,
   rowMotion,
   stillDiffers,
   type Failure,
+  type Listed,
   type Where,
 } from "../scripts/boards/compare";
 import {
@@ -62,6 +66,7 @@ import {
   pinProblems,
   readJson,
   readSpec,
+  refPath,
   runtimeCopies,
   sha256,
   stableJson,
@@ -73,6 +78,7 @@ import {
   type Capture,
   type Deviation,
   type KeyMeasure,
+  type Later,
   type Manifest,
   type Motion,
   type Row,
@@ -90,13 +96,17 @@ import {
   RASTER_ARGS,
   boardContext,
   captureState,
+  HOST_BUSY_EXIT,
+  HostBusyError,
   contentType,
+  hostBusy,
   load,
   pickShot,
   rowQueries,
   runSteps,
   shoot,
   siteContext,
+  toWebp,
 } from "../scripts/boards/capture";
 import { runtimeBytes, runtimeSource } from "../scripts/boards-regen";
 import {
@@ -108,7 +118,10 @@ import {
 import { DRIFTS, type Drift } from "./fixtures/fidelity/drifts";
 import {
   boardThemes,
+  expiringTickets,
+  expiryStages,
   hiddenFor,
+  laterBuilt,
   laterFor,
   laterSelector,
   omittedFor,
@@ -2384,23 +2397,26 @@ test.describe("fidelity harness", () => {
       // a CSS transition from its resting offset; the second click of the
       // two-click state comes back to the first photo, as "Next photo of
       // Holly" does on the real boards. Only the offset's direction differs.
+      // PRV-33: and the check reports the changed line as drift.
       const deck = tmp("fidelity-deck-");
       try {
         const cache = path.join(deck, "cache");
         const env = { BOARDS_CACHE: cache, BOARDS_RUNTIME_BASE: server.url };
         const board = "fx-desktop.dc.html";
         const regenDeck = async (offset: string) => {
-          const work = path.join(deck, offset.replace(/\W+/g, "_"));
+          // A minus sign is kept, so the two offsets get directories apart.
+          const work = path.join(
+            deck,
+            offset.replace(/-/g, "m").replace(/\W+/g, "_")
+          );
           cpSync(CANVAS, work, {
             recursive: true,
             filter: (f) => path.relative(CANVAS, f) !== "ref",
           });
           const file = path.join(work, board);
           const html = readFileSync(file, "utf8");
-          const slid = html.replace(
-            "</style>",
-            `.frame.holly img { transform: ${offset}; transition: transform 220ms ease; }\n.frame.holly img.on { transform: none; }\n</style>`
-          );
+          const css = deckCss(offset);
+          const slid = html.replace("</style>", `${css}\n</style>`);
           expect(slid, "the deck edit applied").not.toBe(html);
           writeFileSync(file, slid);
           const manifest = readJson<Manifest>(path.join(work, "manifest.json"));
@@ -2425,6 +2441,7 @@ test.describe("fidelity harness", () => {
           expect(run.status, run.stderr).toBe(0);
           const spec = readSpec(path.join(work, "spec.json"));
           return {
+            work,
             json: JSON.stringify(spec.boards[board]),
             slides: spec.boards[board].captures["light/holly-3"].motion
               .filter((m) => m.name === "transition:transform")
@@ -2443,6 +2460,60 @@ test.describe("fidelity harness", () => {
           right.slides.map((m) => m.replace("x+y-", "x-y+"))
         );
         expect(left.json).not.toBe(right.json);
+
+        // The site's deck slides in from the right. Checked against the
+        // right-hand board it matches; against the board whose pile now
+        // slides in from the left, each changed line is reported.
+        const checkDeck = async (work: string) => {
+          server.setDrift({ css: deckCss("translate(12px, -4px)") });
+          try {
+            const result = await checkSite({
+              dir: work,
+              baseURL: server.url,
+              browser,
+              only: {
+                rows: ["fx/holly"],
+                states: ["holly-3"],
+                widths: ["1440"],
+                themes: ["light"],
+                rm: false,
+              },
+            });
+            expect(result.checked).toContain("fx/holly holly-3 1440 light");
+            return result.failures;
+          } finally {
+            server.setDrift(null);
+          }
+        };
+        expect(
+          (await checkDeck(right.work)).map(describeFailure),
+          "the right-hand deck against the right-hand board"
+        ).toEqual([]);
+        const drifted = await checkDeck(left.work);
+        for (const key of ["image:0", "row"])
+          for (const [was, now] of [
+            ["enter x-y+", "enter x+y-"],
+            ["exit x-y+", "exit x+y-"],
+          ])
+            expectFailure(
+              drifted,
+              {
+                section: "fx/holly",
+                state: "holly-3",
+                width: "1440",
+                theme: "light",
+                property: `motion ${key} direction`,
+                expected: `transition:transform ${was}`,
+                actual: `transition:transform ${now}`,
+              },
+              `the left-hand board's ${key} ${was}`
+            );
+        expect(
+          drifted
+            .filter((f) => !/^motion (image:0|row) direction$/.test(f.property))
+            .map(describeFailure),
+          "only the direction lines drift"
+        ).toEqual([]);
       } finally {
         rmSync(deck, { recursive: true, force: true });
       }
@@ -5220,6 +5291,742 @@ test.describe("fidelity harness", () => {
     }
   });
 
+  test("D19 is the owner's signed credit-link row", () => {
+    chromiumOnly();
+    const range = prRange();
+    const head = inputsAt(range ? range.head : null);
+    const { deviations, merged } = head.register;
+    // D19 as signed, its expiry included, before anything can skip: a D19
+    // expiring with a ticket already merged fails here rather than skipping.
+    expect(d19Problems(deviations), "D19 as signed").toEqual([]);
+    const other = merged.find((t) => t !== D19_SIGNED.expires);
+    expect(
+      other,
+      `a merged ticket other than ${D19_SIGNED.expires} for the control`
+    ).toBeDefined();
+    const early = deviations.map((d) =>
+      d.id === "D19" ? { ...d, expires: other! } : d
+    );
+    expect(d19Problems(early), "D19 expiring with a merged ticket").toEqual([
+      `D19 expires: expected "PRV-8", got ${JSON.stringify(other)}`,
+    ]);
+    const d19 = deviations.find((d) => d.id === "D19")!;
+    expect(isAccepted(d19), "D19 is signed").toBe(true);
+    // The signed line, once, after D16: the register's last row.
+    const lines = (
+      range
+        ? git(["show", `${range.head}:docs/boards/deviations.md`])
+        : readFileSync(path.join(BOARDS, "deviations.md"), "utf8")
+    ).split("\n");
+    expect(lines.filter((l) => l === D19_ROW)).toHaveLength(1);
+    expect(d19PlaceProblems(lines)).toEqual([]);
+    // Its sections and states are the derived cells: each interior's drawn
+    // states at both widths, the lab interiors left out.
+    for (const id of D19_INTERIORS) {
+      const row = head.sections.rows.find((r) => r.id === id)!;
+      for (const width of WIDTHS)
+        expect(rowStates(head.sections, row, width), `${id} ${width}`).toEqual(
+          D19_CELLS[id]
+        );
+    }
+    for (const id of LAB_INTERIORS) expect(d19.section).not.toContain(id);
+    // For the work audit: PRV-8 has not merged at the PR base.
+    if (onPrv36(range)) {
+      const baseMerged = JSON.parse(
+        git(["show", `${range!.base}:docs/boards/merged.json`])
+      ) as string[];
+      expect(baseMerged, "the PR base's merged.json").not.toContain("PRV-8");
+    }
+    test.skip(merged.includes(d19.expires!), "PRV-8 has merged: D19 expired");
+    // AC2: each interior carries the Dashboards plate's entry, which D19
+    // stands for; the lab interiors carry none.
+    const dashboards = head.sections.rows.find((r) => r.id === DASHBOARDS)!;
+    expect(dashboards.later).toEqual([D19_ENTRY]);
+    for (const id of D19_INTERIORS) {
+      const row = head.sections.rows.find((r) => r.id === id)!;
+      expect(row.later, id).toEqual([D19_ENTRY]);
+      expect(laterSelector(row.later![0].hide), id).toBe(d19.board);
+      expect(laterBuilt(row.later![0]), id).toBe(d19.built);
+    }
+    for (const id of LAB_INTERIORS) {
+      const row = head.sections.rows.find((r) => r.id === id);
+      expect(row, id).toBeDefined();
+      expect(row!.later ?? [], id).not.toContainEqual(D19_ENTRY);
+    }
+    // Without the three entries, sections.json is the PR base's.
+    if (onPrv36(range))
+      expect(withoutD19(head.sections)).toEqual(
+        inputsAt(forkOf(range!)).sections
+      );
+  });
+
+  test("credit links deferred on the interiors until PRV-8", async () => {
+    chromiumOnly();
+    test.setTimeout(180 * 60_000);
+    const head = inputsAt(null);
+    const { deviations, merged } = head.register;
+    expect(d19Problems(deviations), "D19 as signed").toEqual([]);
+    test.skip(merged.includes("PRV-8"), "PRV-8 has merged: D19 expired");
+    const controls = (r: RowMeasure) =>
+      r.keys.filter((k) => k.key.startsWith("control:")).map((k) => k.label);
+    // AC3 on the committed references: every key planned with D19 pending
+    // against its twin.
+    const twins = d19TwinProblems(head);
+    expect(twins.problems).toEqual([]);
+    expect(twins.pairs.length, "parent shot pairs").toBeGreaterThan(0);
+    // Planted: an interior keeps a link, and an out-of-cell entry differs.
+    const planted = structuredClone(head);
+    // A D19 variant whose interior is drawn (D11 leaves the plates' contents
+    // out until PRV-6, so its stages draw none).
+    const [firstKey] = Object.entries(planted.spec.boards[RANGE_LIGHT].captures)
+      .filter(
+        ([k, c]) =>
+          keyParts(k).pending.includes("D19") &&
+          D19_INTERIORS.some((id) => c.rows[id])
+      )
+      .map(([k]) => k);
+    expect(firstKey).toBeDefined();
+    const twin =
+      planted.spec.boards[RANGE_LIGHT].captures[keyWithout(firstKey, "D19")];
+    const cap = planted.spec.boards[RANGE_LIGHT].captures[firstKey];
+    const interior = D19_INTERIORS.find((id) => cap.rows[id])!;
+    const seth = twin.rows[interior]!.keys.find(
+      (k) => isCredit(k) && k.label === "Seth"
+    )!;
+    cap.rows[interior]!.keys.push(seth);
+    cap.rows["home/contact"]!.copy += "!";
+    expect(d19TwinProblems(planted).problems).toEqual(
+      expect.arrayContaining([
+        `${RANGE_LIGHT} ${firstKey} ${interior}: still counts a credit link`,
+        `${RANGE_LIGHT} ${firstKey} home/contact: differs from ${keyWithout(firstKey, "D19")}`,
+      ])
+    );
+    // Planted: a parent row's measure changes beside its shot.
+    const plate = d19Parents(interior)[1];
+    cap.rows[plate]!.box = [
+      cap.rows[plate]!.box[0] + 3,
+      ...cap.rows[plate]!.box.slice(1),
+    ] as [number, number, number, number];
+    expect(d19TwinProblems(planted).problems).toContain(
+      `${RANGE_LIGHT} ${firstKey} ${plate}: differs from ${keyWithout(firstKey, "D19")}`
+    );
+    // The parent shots differ from their twins' only at the two names'
+    // underlines, inside the interior's credit line.
+    {
+      const browser = await chromium.launch({ args: RASTER_ARGS });
+      try {
+        const file = (shot: string) => readFileSync(path.join(BOARDS, shot));
+        expect(await underlineProblems(browser, twins.pairs, file)).toEqual([]);
+        // Planted: the credit line moved elsewhere in the shot; a twin from
+        // the other parent row (a difference that is not the underlines).
+        const [p] = twins.pairs;
+        const moved = {
+          ...p,
+          credit: [p.credit[0], p.credit[1] + 100, p.credit[2], p.credit[3]],
+        } satisfies UnderlinePair;
+        const rowOf = (q: UnderlinePair) => q.at.split(" ").pop();
+        const other = twins.pairs.find(
+          (q) =>
+            q.at.split(" ")[0] === p.at.split(" ")[0] && rowOf(q) !== rowOf(p)
+        );
+        expect(other, "a pair for the other parent row").toBeDefined();
+        const themed = { ...p, twinShot: other!.twinShot };
+        const caught = await underlineProblems(browser, [moved, themed], file);
+        expect(caught).toEqual([
+          expect.stringContaining(`${p.at}: strong pixels`),
+          expect.stringMatching(
+            new RegExp(
+              `^${escapeRe(p.at)}: (\\d+ pixels differ strongly|its shot's size differs)$`
+            )
+          ),
+        ]);
+      } finally {
+        await browser.close();
+      }
+    }
+    // No capture on the range boards records a credit link in these rows
+    // outside D19's cells, and none with D19 pending records one at all;
+    // home/contact still counts both names.
+    let contact = 0;
+    for (const board of RANGE_BOARDS)
+      for (const [key, c] of Object.entries(head.spec.boards[board].captures)) {
+        const { state, pending } = keyParts(key);
+        for (const id of D19_INTERIORS) {
+          const r = c.rows[id];
+          if (!r || !r.keys.some(isCredit)) continue;
+          expect(D19_CELLS[id], `${board} ${key} ${id}`).toContain(state);
+          expect(pending, `${board} ${key} ${id}`).not.toContain("D19");
+        }
+        if (pending.includes("D19") && c.rows["home/contact"]) {
+          expect(controls(c.rows["home/contact"]!), `${board} ${key}`).toEqual(
+            expect.arrayContaining(["Seth", "Christine"])
+          );
+          contact++;
+        }
+      }
+    expect(contact, "home/contact drawn with D19 pending").toBeGreaterThan(0);
+
+    // AC4: PRV-6's register (on top of PRV-4 and PRV-5) and the same with
+    // PRV-8 merged.
+    const before: Register = {
+      deviations,
+      merged: [...new Set([...merged, "PRV-5", "PRV-6"])],
+    };
+    const after: Register = {
+      deviations,
+      merged: [...before.merged, "PRV-8"],
+    };
+    expect(expiringTickets(head.register)).toContain("PRV-8");
+    const staged = (m: string[]) =>
+      m
+        .filter(
+          (t) =>
+            merged.includes(t) || expiringTickets(head.register).includes(t)
+        )
+        .sort();
+    const stages = expiryStages(head.register).map((s) => [...s].sort());
+    expect(stages).toContainEqual(staged(before.merged));
+    expect(stages).toContainEqual(staged(after.merged));
+    const activeBefore = activeDeviations(deviations, before.merged);
+    const activeAfter = activeDeviations(deviations, after.merged);
+    interface Case {
+      id: string;
+      board: string;
+      bt: BoardTheme;
+      where: { state: string; width: Width; theme: Theme };
+      plan: PlannedCapture;
+      later: PlannedCapture;
+      refBefore: RowMeasure;
+      refAfter: RowMeasure;
+    }
+    const cases: Case[] = [];
+    for (const cell of d19Cells()) {
+      const row = head.sections.rows.find((r) => r.id === cell.id)!;
+      const board = row.sources[cell.width]![cell.theme].board;
+      const bt = boardThemes(head.sections, board, cell.width).find(
+        (b) => b.theme === cell.theme
+      )!;
+      const where = {
+        state: stateName(cell.state, { rm: cell.rm }),
+        width: cell.width,
+        theme: cell.theme,
+      };
+      const at = `${board} ${cell.id} ${cell.theme} ${where.state}`;
+      const pendBefore = laterFor(activeBefore, before.merged, bt.rows, where);
+      const pendAfter = laterFor(activeAfter, after.merged, bt.rows, where);
+      expect(pendBefore, at).toContain("D19");
+      expect(pendAfter, at).toEqual(pendBefore.filter((d) => d !== "D19"));
+      const keyBefore = `${cell.theme}/${stateName(cell.state, { rm: cell.rm, pending: pendBefore })}`;
+      const keyAfter = `${cell.theme}/${stateName(cell.state, { rm: cell.rm, pending: pendAfter })}`;
+      expect(keyAfter, at).toBe(keyWithout(keyBefore, "D19"));
+      // Both stages plan without a conflict, and the full plan makes both.
+      for (const register of [before, after])
+        expect(() =>
+          plannedCaptures(head.sections, bt, register)
+        ).not.toThrow();
+      const plans = plannedCaptures(head.sections, bt, head.register);
+      const plan = plans.find((p) => p.key === keyBefore)!;
+      const later = plans.find((p) => p.key === keyAfter)!;
+      expect(plan, `${at} ${keyBefore}`).toBeDefined();
+      expect(later, `${at} ${keyAfter}`).toBeDefined();
+      expect(later.hide, at).toEqual(
+        plan.hide.filter((h) => h.mode !== "unwrap")
+      );
+      const captures = head.spec.boards[board].captures;
+      const refBefore = captures[keyBefore]?.rows[cell.id];
+      const refAfter = captures[keyAfter]?.rows[cell.id];
+      expect(refBefore, `${at} ${keyBefore}`).toBeTruthy();
+      expect(refAfter, `${at} ${keyAfter}`).toBeTruthy();
+      expect(refBefore!.copy, at).toBe(refAfter!.copy);
+      expect(refBefore!.copy, at).toContain(CREDIT);
+      expect(controls(refBefore!), at).not.toContain("Seth");
+      expect(controls(refBefore!), at).not.toContain("Christine");
+      expect(controls(refAfter!), at).toEqual(
+        expect.arrayContaining(["Seth", "Christine"])
+      );
+      cases.push({
+        id: cell.id,
+        board,
+        bt,
+        where,
+        plan,
+        later,
+        refBefore: refBefore!,
+        refAfter: refAfter!,
+      });
+    }
+    expect(cases).toHaveLength(
+      D19_SIGNED.width.length *
+        D19_SIGNED.theme.length *
+        D19_SIGNED.state.length
+    );
+    // The ticket's examples, from PRV-36's original register (PRV-4, PRV-5
+    // and PRV-6 merged): the key the check reads once PRV-8 merges. And
+    // with PRV-7 merged first (D14 expired) and PRV-8 still pending, the
+    // desktop key loses D14 too.
+    const exampleKey = (m: string[], width: Width) => {
+      const reg = [...m, "PRV-8"];
+      const row = head.sections.rows.find(
+        (r) => r.id === "home/plate-finance-interior"
+      )!;
+      const board = row.sources[width]!.light.board;
+      const bt = boardThemes(head.sections, board, width).find(
+        (b) => b.theme === "light"
+      )!;
+      const where = { state: "tab-finance", width, theme: "light" as Theme };
+      const pending = laterFor(
+        activeDeviations(deviations, reg),
+        reg,
+        bt.rows,
+        where
+      );
+      const before = laterFor(
+        activeDeviations(deviations, m),
+        m,
+        bt.rows,
+        where
+      );
+      expect(before, `${width} ${m.join("+")}`).toContain("D19");
+      return `light/${stateName("tab-finance", { rm: false, pending })}`;
+    };
+    const original = ["PRV-4", "PRV-5", "PRV-6"];
+    expect(exampleKey(original, "1440")).toBe("light/tab-finance+pre-D14");
+    expect(exampleKey(original, "390")).toBe("light/tab-finance");
+    expect(exampleKey([...original, "PRV-7"], "1440")).toBe(
+      "light/tab-finance"
+    );
+    expect(exampleKey([...original, "PRV-7"], "390")).toBe("light/tab-finance");
+
+    // With the pinned runtime, against fixture plates rendered as regen
+    // renders the board, with every other hide the capture makes.
+    const runtime = pinnedRuntime();
+    if (!runtime) {
+      test
+        .info()
+        .annotations.push({ type: "partial", description: NO_RUNTIME });
+      return;
+    }
+    const linked =
+      /Built by <a href="#seth">Seth<\/a> · Tested by <a href="#christine">Christine<\/a>/g;
+    const credit = new RegExp(`\\s*<p [^>]*>${linked.source}</p>`, "g");
+    const dirs = new Map<string, { plain: string; omitted: string }>();
+    for (const board of new Set(cases.map((c) => c.board))) {
+      const html = readFileSync(path.join(BOARDS, board), "utf8");
+      expect(html.match(linked)?.length ?? 0, board).toBeGreaterThan(0);
+      expect(html.match(credit)?.length, board).toBe(
+        html.match(linked)?.length
+      );
+      dirs.set(board, {
+        plain: boardsWith(board, html.replace(linked, CREDIT)),
+        omitted: boardsWith(board, html.replace(credit, "")),
+      });
+    }
+    const browser = await chromium.launch({ args: RASTER_ARGS });
+    try {
+      const none = async () => null;
+      for (const c of cases) {
+        const at = `${c.board} ${c.id} ${c.where.theme} ${c.where.state}`;
+        const { plain, omitted } = dirs.get(c.board)!;
+        const render = async (dir: string) =>
+          (
+            await renderPlan(
+              browser,
+              dir,
+              head,
+              runtime,
+              c.board,
+              c.bt,
+              c.plan,
+              c.later.hide,
+              none
+            )
+          ).capture.rows[c.id] ?? null;
+        const fxPlain = await render(plain);
+        const fxLinked = await render(BOARDS);
+        const fxOmitted = await render(omitted);
+        const vs = (r: RowMeasure, fx: RowMeasure | null) =>
+          compareRow(c.id, c.where, r, fx).map(describeFailure);
+        // Before PRV-8: the committed reference, as the check applies it.
+        const refB = applyToReference(c.refBefore, c.id, c.where, activeBefore);
+        expect(vs(refB, fxPlain), `${at} plain`).toEqual([]);
+        expect(vs(refB, fxLinked).length, `${at} linked`).toBeGreaterThan(0);
+        expect(vs(refB, fxOmitted).length, `${at} omitted`).toBeGreaterThan(0);
+        // After PRV-8: the committed reference the check then reads wants
+        // the links.
+        const refA = applyToReference(c.refAfter, c.id, c.where, activeAfter);
+        expect(vs(refA, fxLinked), `${at} linked after`).toEqual([]);
+        expect(vs(refA, fxPlain).length, `${at} plain after`).toBeGreaterThan(
+          0
+        );
+      }
+    } finally {
+      await browser.close();
+      for (const d of dirs.values())
+        for (const dir of Object.values(d))
+          rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("D19 leaves Dashboards and D15 alone", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv36(range), PRV36_ONLY);
+    test.setTimeout(20 * 60_000);
+    const fork = forkOf(range!);
+    const base = inputsAt(fork);
+    const head = inputsAt(range!.head);
+    // D15's line, its parsed cells and the Dashboards row as at the base.
+    const d15Line = (sha: string) =>
+      git(["show", `${sha}:docs/boards/deviations.md`])
+        .split("\n")
+        .filter((l) => l.startsWith("| D15 |"));
+    expect(d15Line(fork)).toHaveLength(1);
+    expect(d15Line(range!.head)).toEqual(d15Line(fork));
+    expect(d15Problems(head.register.deviations)).toEqual([]);
+    const row = (inputs: BoardInputs) =>
+      inputs.sections.rows.find((r) => r.id === DASHBOARDS);
+    expect(row(head)).toEqual(row(base));
+    // Every capture and shot the base had, as at the base (a shot re-filed
+    // under a D19 variant's name keeps its bytes); nothing else changes.
+    const { moved, problems } = prv36Changes(range!);
+    expect(problems).toEqual([]);
+    test.info().annotations.push({
+      type: "re-filed shots",
+      description: `${moved.length} pre-existing shots re-filed under a D19 variant's name, same bytes`,
+    });
+    // Planted: a pre-existing Dashboards entry changes; a pre-existing shot
+    // changes bytes; a shot moves to a path no variant names.
+    const key = Object.keys(head.spec.boards[RANGE_LIGHT].captures).find(
+      (k) =>
+        head.spec.boards[RANGE_LIGHT].captures[k].rows[DASHBOARDS]?.shot &&
+        head.spec.boards[RANGE_LIGHT].captures[k].rows[DASHBOARDS]?.shot ===
+          base.spec.boards[RANGE_LIGHT].captures[k]?.rows[DASHBOARDS]?.shot
+    )!;
+    expect(key).toBeDefined();
+    const planted = (
+      plant: (spec: SpecFile, blobs: Map<string, string>) => void
+    ) => prv36Changes(range!, plant).problems;
+    expect(
+      planted((spec) => {
+        spec.boards[RANGE_LIGHT].captures[key].rows[DASHBOARDS]!.copy += "!";
+      })
+    ).toContain(`${RANGE_LIGHT} ${key}: its entry differs from the base`);
+    const shot =
+      head.spec.boards[RANGE_LIGHT].captures[key].rows[DASHBOARDS]!.shot!;
+    expect(
+      planted((_, blobs) => {
+        blobs.set(shot, "0".repeat(40));
+      })
+    ).toContainEqual(expect.stringContaining("differs from the base"));
+    expect(
+      planted((spec, blobs) => {
+        const r = spec.boards[RANGE_LIGHT].captures[key].rows[DASHBOARDS]!;
+        const elsewhere = `${path.dirname(r.shot!)}/planted.webp`;
+        blobs.set(elsewhere, blobs.get(r.shot!)!);
+        r.shot = elsewhere;
+      })
+    ).toContainEqual(
+      expect.stringContaining(`${RANGE_LIGHT} ${key} ${DASHBOARDS}: re-filed`)
+    );
+  });
+
+  test("D19 regenerates the range references exactly", async () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv36(range), PRV36_ONLY);
+    test.setTimeout(RANGE_BOARDS.length * 45 * 60_000);
+    const { fork, base, affected, added, problems } = prv36Changes(range!);
+    expect(problems).toEqual([]);
+    // Only the range boards' plans change, and only by D19's variants.
+    expect(affected).toEqual([...RANGE_BOARDS].sort());
+    const total = affected.reduce((n, b) => n + added[b].length, 0);
+    for (const board of affected)
+      test.info().annotations.push({
+        type: board,
+        description: `${added[board].length} D19 variants added`,
+      });
+    // The base's register with D19 and its entries taken back out plans
+    // exactly the base's keys: what the head adds is D19's doing.
+    const head = inputsAt(range!.head);
+    const withoutRow: Register = {
+      deviations: head.register.deviations.filter((d) => d.id !== "D19"),
+      merged: head.register.merged,
+    };
+    for (const board of affected) {
+      const pin = head.manifest.boards[board];
+      const keys = boardThemes(withoutD19(head.sections), board, pin.width)
+        .flatMap((bt) =>
+          plannedCaptures(withoutD19(head.sections), bt, withoutRow)
+        )
+        .map((p) => p.key)
+        .sort();
+      expect(keys, board).toEqual(
+        Object.keys(base.spec.boards[board].captures).sort()
+      );
+    }
+    if (fork === PRV36_COUNTED_BASE)
+      expect(total).toBe(PRV36_ADDED_AT_COUNTED_BASE);
+    if (!pinnedRuntime()) {
+      test
+        .info()
+        .annotations.push({ type: "partial", description: NO_RUNTIME });
+      return;
+    }
+    const dir = tmp("fidelity-prv36-");
+    try {
+      const archive = spawnSync(
+        "git",
+        ["archive", "--format=tar", range!.head, "docs/boards"],
+        { cwd: ROOT, env: cleanEnv(), maxBuffer: 1 << 30 }
+      );
+      expect(archive.status).toBe(0);
+      const untar = spawnSync("tar", ["-x", "-C", dir], {
+        input: archive.stdout,
+      });
+      expect(untar.status).toBe(0);
+      const work = path.join(dir, "docs/boards");
+      const committed = snapshot(work);
+      for (const board of affected) {
+        const run = await regen(work, { BOARDS_CACHE: runtimeCache() }, [
+          "--board",
+          board,
+        ]);
+        expect(run.status, `${board}: ${run.stderr}`).toBe(0);
+      }
+      expect(snapshot(work)).toEqual(committed);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("PRV-6 passes its interior rows after merging D19", async () => {
+    chromiumOnly();
+    const target = process.env.PRV36_SCRATCH_MERGE?.trim();
+    test.skip(
+      !!process.env.CI || !target,
+      "a local proof: set PRV36_SCRATCH_MERGE to the PRV-6 commit"
+    );
+    test.setTimeout(6 * 60 * 60_000);
+    const prv6 = git(["rev-parse", "--verify", `${target}^{commit}`]).trim();
+    const head = git(["rev-parse", "HEAD"]).trim();
+    // PRV-6 itself is untouched: every worktree on its commit, and its
+    // remote branch, read before and after.
+    const watched = () => ({
+      trees: worktrees()
+        .filter((w) => w.head === prv6)
+        .map((w) => ({
+          ...w,
+          status: git(["-C", w.path, "status", "--porcelain"]),
+        })),
+      remote: git([
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        "refs/remotes/origin/seth/prv-6-real-plates",
+      ]),
+    });
+    const was = watched();
+    const runtime = pinnedRuntime();
+    expect(runtime, NO_RUNTIME).not.toBeNull();
+    const dir = tmp("fidelity-prv36-merge-");
+    const log: string[] = [];
+    const run = (
+      cmd: string,
+      args: string[],
+      env: Record<string, string> = {}
+    ) => {
+      const out = spawnSync(cmd, args, {
+        cwd: dir,
+        env: childEnv(env),
+        encoding: "utf8",
+        maxBuffer: 1 << 28,
+        timeout: 4 * 60 * 60_000,
+      });
+      log.push(`$ ${cmd} ${args.join(" ")}\n${out.stdout}${out.stderr}`);
+      return out;
+    };
+    try {
+      // A scratch clone outside every worktree, at PRV-6's commit.
+      expect(
+        run("git", ["clone", "-q", "--no-checkout", ROOT, "."]).status
+      ).toBe(0);
+      expect(run("git", ["checkout", "-q", "--detach", prv6]).status).toBe(0);
+      // A whole merge of this head also brings in main since PRV-6 forked
+      // (PRV-5's squash, PRV-34), whose source conflicts are PRV-6's to
+      // resolve when it merges main. The log records them; the proof takes
+      // only what PRV-36 adds to the board inputs: D19's line as the
+      // register's last row, and the three later entries. spec.json and
+      // ref/ are never merged: regen makes them at this tree.
+      run("git", ["merge-tree", "--write-tree", "--name-only", prv6, head]);
+      const boards = path.join(dir, "docs/boards");
+      const register = readFileSync(
+        path.join(boards, "deviations.md"),
+        "utf8"
+      ).split("\n");
+      expect(register).not.toContain(D19_ROW);
+      const last = register.findLastIndex((l) => /^\| D\d+ \|/.test(l));
+      expect(last, "the register's last row").toBeGreaterThan(0);
+      register.splice(last + 1, 0, D19_ROW);
+      writeFileSync(path.join(boards, "deviations.md"), register.join("\n"));
+      const sections = readJson<Sections>(path.join(boards, "sections.json"));
+      for (const id of D19_INTERIORS) {
+        const row = sections.rows.find((r) => r.id === id);
+        expect(row, id).toBeDefined();
+        expect(row!.later ?? [], id).toEqual([]);
+        row!.later = [structuredClone(D19_ENTRY)];
+      }
+      writeFileSync(
+        path.join(boards, "sections.json"),
+        `${JSON.stringify(sections, null, 2)}\n`
+      );
+      expect(
+        run("git", ["diff", "--name-only"]).stdout.split("\n").filter(Boolean)
+      ).toEqual(["docs/boards/deviations.md", "docs/boards/sections.json"]);
+      cpSync(runtimeCache(), path.join(dir, ".cache/boards"), {
+        recursive: true,
+      });
+      expect(
+        run("cp", ["-al", path.join(ROOT, "node_modules"), "node_modules"])
+          .status
+      ).toBe(0);
+      for (const board of RANGE_BOARDS) {
+        const r = await regen(
+          boards,
+          { BOARDS_CACHE: path.join(dir, ".cache/boards") },
+          ["--board", board],
+          path.join(dir, "scripts/boards-regen.ts")
+        );
+        log.push(`regen ${board}: ${r.status}\n${r.stderr}`);
+        expect(r.status, `${board}: ${r.stderr}`).toBe(0);
+      }
+      // Both checks at that tree, every interior cell, no failures.
+      const port = String(3200 + Math.floor(Math.random() * 100));
+      const checks = run(
+        path.join(dir, "node_modules/.bin/playwright"),
+        [
+          "test",
+          "e2e/real-plates.spec.ts",
+          "e2e/fidelity.spec.ts",
+          "--project=chromium",
+          "--workers=1",
+          "--retries=0",
+          "--reporter=list",
+          "--grep",
+          "PRV-6 fidelity rows|built rows match the boards",
+        ],
+        {
+          E2E_PORT: port,
+          FIDELITY_ONLY: JSON.stringify({ rows: D19_INTERIORS }),
+        }
+      );
+      expect(checks.stdout, checks.stderr).toMatch(/\b2 passed\b/);
+      expect(checks.status, checks.stdout).toBe(0);
+    } finally {
+      await test.info().attach("scratch-merge.log", {
+        body: log.join("\n"),
+        contentType: "text/plain",
+      });
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(watched()).toEqual(was);
+  });
+
+  test("PRV-36 changes only scoped paths", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv36(range), PRV36_ONLY);
+    test.setTimeout(20 * 60_000);
+    const fork = forkOf(range!);
+    const show = (sha: string, p: string) => git(["show", `${sha}:${p}`]);
+    const files = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${range!.base}...${range!.head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    const diff = {
+      files,
+      baseRegister: show(fork, "docs/boards/deviations.md"),
+      headRegister: show(range!.head, "docs/boards/deviations.md"),
+      baseSections: inputsAt(fork).sections,
+      headSections: inputsAt(range!.head).sections,
+    };
+    expect(prv36ScopeProblems(diff)).toEqual([]);
+    // The manifest, merged.json and the comparison as at the base.
+    const object = (sha: string, p: string) =>
+      git(["rev-parse", `${sha}:${p}`]).trim();
+    for (const p of [
+      "docs/boards/manifest.json",
+      "docs/boards/merged.json",
+      "scripts/boards/compare.ts",
+    ])
+      expect(object(range!.head, p), p).toBe(object(fork, p));
+    // spec.json and ref/ change only as AC6 allows.
+    expect(prv36Changes(range!).problems).toEqual([]);
+    // Disallowed fixture diffs, each caught.
+    const sectionsWith = (edit: (s: Sections) => void) => {
+      const s = structuredClone(diff.headSections);
+      edit(s);
+      return s;
+    };
+    const row = (s: Sections, id: string) => s.rows.find((r) => r.id === id)!;
+    const d15 = diff.headRegister
+      .split("\n")
+      .find((l) => l.startsWith("| D15 |"))!;
+    const cases: [string, Partial<typeof diff>, string][] = [
+      [
+        "a changed D15 cell",
+        {
+          headRegister: diff.headRegister.replace(
+            d15,
+            d15.replace("| 1440, 390 |", "| 1440 |")
+          ),
+        },
+        "deviations.md: changes beyond D19's line",
+      ],
+      [
+        "a later entry on the Dashboards plate",
+        {
+          headSections: sectionsWith((s) =>
+            row(s, DASHBOARDS).later!.push(structuredClone(D19_ENTRY))
+          ),
+        },
+        "sections.json: changes beyond D19's later entries",
+      ],
+      [
+        "a later entry on a lab interior",
+        {
+          headSections: sectionsWith((s) => {
+            row(s, LAB_INTERIORS[0]).later = [structuredClone(D19_ENTRY)];
+          }),
+        },
+        "sections.json: changes beyond D19's later entries",
+      ],
+      [
+        "an edit to scripts/boards/",
+        { files: [...files, "scripts/boards/plan.ts"] },
+        "scripts/boards/plan.ts: outside PRV-36's scope",
+      ],
+      [
+        "a non-range board's reference",
+        {
+          files: [...files, "docs/boards/ref/pages-work-desktop/x.webp"],
+        },
+        "docs/boards/ref/pages-work-desktop/x.webp: outside PRV-36's scope",
+      ],
+    ];
+    for (const [name, change, want] of cases)
+      expect(prv36ScopeProblems({ ...diff, ...change }), name).toContain(want);
+    // The allowed fixture: the PR's own diff, and a range board's reference.
+    expect(
+      prv36ScopeProblems({
+        ...diff,
+        files: [...files, "docs/boards/ref/range-phone/x.webp"],
+      })
+    ).toEqual([]);
+  });
+
   test("unsourced Christine lines leave no row", async () => {
     chromiumOnly();
     const range = prRange();
@@ -5935,6 +6742,29 @@ test.describe("fidelity harness", () => {
     expect(expiryVariantChecks(wrongDark).problems).toContainEqual(
       `${RANGE_DARK} dark tab-finance home/range: one shot for [D13] (dark/tab-finance+pre-D11+D13) and [D14] (dark/tab-finance+pre-D14)`
     );
+    // PRV-36 (sol#1): a row the boards draw, removed from both sides of
+    // its merges (Dashboards at light desktop default, motion on), is
+    // still a control that disagrees; only D19's interiors under D11 are
+    // skipped.
+    const gone = structuredClone(preExpiry);
+    let removed = 0;
+    for (const [k, c] of Object.entries(gone.spec.boards[RANGE_LIGHT].captures))
+      if (
+        keyParts(k).state === "default" &&
+        !keyParts(k).rm &&
+        c.rows[DASHBOARDS]
+      ) {
+        delete c.rows[DASHBOARDS];
+        removed++;
+      }
+    expect(removed, "Dashboards captures removed").toBeGreaterThan(1);
+    expect(expiryVariantChecks(gone).problems).toContainEqual(
+      expect.stringMatching(
+        new RegExp(
+          `^${escapeRe(`${RANGE_DARK} + ${RANGE_LIGHT} default +PRV-8 [D15] ${DASHBOARDS}: its controls disagree`)}`
+        )
+      )
+    );
     // Every expiring deviation, lifted, draws more somewhere.
     const expiring = deviations
       .filter(
@@ -6061,7 +6891,14 @@ test.describe("fidelity harness", () => {
       !boards.merged.includes(d5.expires!)
     ) {
       expect(named).toBe(d9.width.length * d9.theme.length * 2);
-      expect(dropped).toContain("light/default+pre-D15");
+      // Sol's case, keyed from the register: light/default+pre-D15 while D15
+      // is pending, light/default once its ticket (PRV-8) has merged.
+      const d15 = byId("D15");
+      expect(dropped).toContain(
+        `light/${stateName("default", {
+          pending: boards.merged.includes(d15.expires!) ? [] : [d15.id],
+        })}`
+      );
     }
   });
 
@@ -6777,6 +7614,695 @@ test.describe("fidelity harness", () => {
     );
   });
 
+  test("D18 is the owner's signed rows row", async ({ browser }) => {
+    chromiumOnly();
+    test.setTimeout(10 * 60_000);
+    const boards = loadBoards(BOARDS);
+    const d18 = boards.deviations.find((d) => d.id === "D18");
+    expect(d18, "D18 in the committed register").toBeDefined();
+    // Every cell as AC5 writes it, in the register's text and as parsed.
+    expect(d18Problems(d18!)).toEqual([]);
+    expect(isAccepted(d18!)).toBe(true);
+    const text = readFileSync(path.join(BOARDS, "deviations.md"), "utf8");
+    expect(text.split("\n").filter((l) => /^\|\s*D18\s*\|/.test(l))).toEqual([
+      D18_LINE,
+    ]);
+    // Planted: a change to any one cell is caught.
+    for (const [field, value] of [
+      ["section", ["blog-work/list", "blog-life/list"]],
+      ["state", D18.state.filter((s) => s !== "filter-tt-rm")],
+      ["width", ["1440"]],
+      ["theme", ["light"]],
+      ["property", "frame"],
+      ["board", "ol > li"],
+      ["built", "li"],
+      ["from", "blog lists hold posts"],
+      ["accepted", "owner, 2026-12-01"],
+      ["expires", "PRV-14"],
+    ] as const)
+      expect(d18Problems({ ...d18!, [field]: value }), field).toEqual([field]);
+    // The register's header list describes the kind.
+    const prose = text
+      .split("\n")
+      .filter((l) => !l.trim().startsWith("|"))
+      .join("\n");
+    expect(prose).toMatch(
+      /^- `rows` rows let a list hold posts the board doesn't draw\./m
+    );
+    // AC1: D18 covers exactly the inventory, the section's states with
+    // their reduced-motion variants, and the ticket records it.
+    const row = boards.sections.rows.find((r) => r.id === "blog-work/list")!;
+    expect(row.states).toEqual(Object.keys(D18_INVENTORY));
+    expect([...d18!.state].sort()).toEqual(
+      Object.keys(D18_INVENTORY)
+        .flatMap((s) => [s, `${s}-rm`])
+        .sort()
+    );
+    const ticket = readFileSync(path.join(ROOT, PRV35_TICKET), "utf8");
+    for (const width of WIDTHS)
+      for (const [state, inv] of Object.entries(D18_INVENTORY)) {
+        const box = D18_COUNT_BOX(width, state !== "default");
+        const board = row.sources[width]!.light.board;
+        expect(ticket, `${width} ${state}`).toContain(
+          `| ${state === "default" ? `\`${board}\` (${width}) ` : ""}| \`${state}\` | ${inv.rows} | \`${inv.count}\` | ${box.join(", ")} |`
+        );
+      }
+    // Each state's reference: every title link resolves through the board's
+    // own data to one post, the rows and the count line are the inventory's.
+    for (const width of WIDTHS)
+      for (const theme of THEMES) {
+        const board = row.sources[width]![theme].board;
+        const html = readFileSync(path.join(BOARDS, board), "utf8");
+        const titles = boardTitles(html);
+        expect(titles.size, board).toBe(20);
+        for (const [state, inv] of Object.entries(D18_INVENTORY))
+          for (const rm of [false, true]) {
+            const key = `${theme}/${stateName(state, { rm })}`;
+            const ref = boards.spec.boards[board].captures[key].rows[row.id]!;
+            const heads = ref.keys.filter((k) => k.key.startsWith("heading:"));
+            const links = ref.keys.filter(
+              (k) =>
+                k.key.startsWith("control:") &&
+                heads.some(
+                  (h) =>
+                    h.label === k.label &&
+                    h.box[1] <= k.box[1] &&
+                    k.box[1] < h.box[1] + h.box[3]
+                )
+            );
+            expect(links, `${board} ${key}`).toHaveLength(inv.rows);
+            for (const l of links)
+              expect(
+                titles.get(l.label),
+                `${board} ${key} ${l.label}`
+              ).toHaveLength(1);
+            const count = ref.keys.find((k) => k.key === "text:1")!;
+            expect(count.label, `${board} ${key}`).toBe(inv.count);
+            expect(count.box, `${board} ${key}`).toEqual(
+              D18_COUNT_BOX(width, state !== "default")
+            );
+          }
+        // The board selector picks the list's row in the committed markup
+        // (its sc-for template); planted, the built selector picks none.
+        const still = await stillRow(browser, boards, board, width, row, [
+          { id: "D18", selector: d18!.board },
+          { id: "built", selector: d18!.built },
+        ]);
+        expect(still!.frames!.D18.count, board).toBeGreaterThanOrEqual(1);
+        expect(still!.frames!.built.count, board).toBe(0);
+      }
+    // Planted: a title the data gives twice, or not at all, does not
+    // resolve to one post.
+    const twice = boardTitles(
+      '[{"title": "Same", "href": "/blog/a"}, {"title": "Same", "href": "/blog/b"}]'
+    );
+    expect(twice.get("Same")).toEqual(["/blog/a", "/blog/b"]);
+    expect(twice.get("Other")).toBeUndefined();
+  });
+
+  test("a rows row allows posts the board doesn't draw", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    const B = ["a", "b", "c", "d", "e"].map((n) => listPost(n));
+    const board = { posts: B, count: "5 posts" };
+    const long =
+      "A much longer title that wraps onto a second line of the column";
+    // Extra rows at the top (its title wraps), in the middle and trailing.
+    const extras = (change: (p: ListPost) => ListPost = (p) => p) => [
+      change(listPost("x", { title: long })),
+      B[0],
+      B[1],
+      change(listPost("y")),
+      B[2],
+      B[3],
+      B[4],
+      change(listPost("z")),
+    ];
+    const lines = (
+      posts: ListPost[],
+      count = `${posts.length} posts`,
+      css = ""
+    ) => listLines(browser, board, { posts, count, css });
+    // AC2, AC3: the board's rows are matched by the post they link to, and
+    // the extra rows are taken out with their space and a board row gap.
+    expect(await lines(B)).toEqual([]);
+    expect(await lines(extras())).toEqual([]);
+    // The wrapped title is taller than a board row: its own height is used.
+    // Unsigned, the same page fails.
+    expect(
+      (
+        await listLines(
+          browser,
+          board,
+          { posts: extras(), count: "8 posts" },
+          { rows: [] }
+        )
+      ).length
+    ).toBeGreaterThan(0);
+    // AC3, planted: an independent 8px shift of a matched row, and a list
+    // 8px taller below its rows, are still reported.
+    expect(
+      await lines(
+        extras().map((p) =>
+          p.href === "/blog/c" ? { ...p, li: "margin-top:8px" } : p
+        )
+      )
+    ).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y gap below: expected 49, got 57",
+      "s [default, 1440, light] box height: expected 713, got 721",
+      "s [default, 1440, light] key heading:3 y: expected 359, got 367",
+      "s [default, 1440, light] key heading:4 y: expected 472, got 480",
+      "s [default, 1440, light] key heading:5 y: expected 585, got 593",
+      "s [default, 1440, light] key control:2 y: expected 362, got 370",
+      "s [default, 1440, light] key control:3 y: expected 475, got 483",
+      "s [default, 1440, light] key control:4 y: expected 588, got 596",
+      "s [default, 1440, light] key text:7 y: expected 359, got 367",
+      "s [default, 1440, light] key text:8 y: expected 399, got 407",
+      "s [default, 1440, light] key text:9 y: expected 359, got 367",
+      "s [default, 1440, light] key text:10 y: expected 472, got 480",
+      "s [default, 1440, light] key text:11 y: expected 512, got 520",
+      "s [default, 1440, light] key text:12 y: expected 472, got 480",
+      "s [default, 1440, light] key text:13 y: expected 585, got 593",
+      "s [default, 1440, light] key text:14 y: expected 625, got 633",
+      "s [default, 1440, light] key text:15 y: expected 585, got 593",
+      "s [default, 1440, light] gap text:5 to text:7: expected 49, got 57",
+    ]);
+    expect(await lines(extras(), "8 posts", "ol{margin-bottom:8px}")).toEqual([
+      "s [default, 1440, light] box height: expected 713, got 721",
+    ]);
+    // AC2: an extra row must be a post the board does not draw.
+    expect((await lines([...B, listPost("b")])).slice(0, 2)).toEqual([
+      "s [default, 1440, light] rows R1 built: expected each post once, got /blog/b twice",
+      "s [default, 1440, light] box height: expected 713, got 826",
+    ]);
+    // AC4, planted one at a time: an extra row that does not look like a
+    // board row.
+    const at = (style: Partial<ListPost>) =>
+      lines(extras((p) => (p.href === "/blog/y" ? { ...p, ...style } : p)));
+    expect(await at({ li: "grid-template-columns:100px 480px 140px" })).toEqual(
+      [
+        "s [default, 1440, light] rows R1 extra /blog/y text 3 right edge: expected 800, got 780",
+      ]
+    );
+    expect(await at({ li: "margin-left:12px" })).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y x: expected 20, got 32",
+      "s [default, 1440, light] rows R1 extra /blog/y width: expected 800, got 788",
+      "s [default, 1440, light] rows R1 extra /blog/y heading 1 x: expected 140, got 152",
+      "s [default, 1440, light] rows R1 extra /blog/y heading 1 right edge: expected 620, got 632",
+      "s [default, 1440, light] rows R1 extra /blog/y control 1 x: expected 140, got 152",
+      "s [default, 1440, light] rows R1 extra /blog/y text 1 x: expected 20, got 32",
+      "s [default, 1440, light] rows R1 extra /blog/y text 1 right edge: expected 120, got 132",
+      "s [default, 1440, light] rows R1 extra /blog/y text 2 x: expected 140, got 152",
+      "s [default, 1440, light] rows R1 extra /blog/y text 2 right edge: expected 620, got 632",
+      "s [default, 1440, light] rows R1 extra /blog/y text 3 x: expected 640, got 652",
+      "s [default, 1440, light] rows R1 extra /blog/y text 3 right edge: expected 800, got 812",
+    ]);
+    expect(await at({ x: "margin-left:12px" })).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y text 2 x: expected 140, got 152",
+    ]);
+    expect(await at({ h2: "font-family:monospace" })).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y heading 1 font-family: expected serif, got monospace",
+      "s [default, 1440, light] rows R1 extra /blog/y control 1 font-family: expected serif, got monospace",
+    ]);
+    expect(await at({ h2: "font-size:22px" })).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y heading 1 font-size: expected 24, got 22",
+      "s [default, 1440, light] rows R1 extra /blog/y control 1 font-size: expected 24, got 22",
+    ]);
+    expect(await at({ h2: "font-weight:400" })).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y heading 1 font-weight: expected 600, got 400",
+      "s [default, 1440, light] rows R1 extra /blog/y control 1 font-weight: expected 600, got 400",
+    ]);
+    expect(await at({ h2: "color:rgb(200, 0, 0)" })).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y heading 1 color: expected rgba(0, 0, 0, 1), got rgba(200, 0, 0, 1)",
+    ]);
+    expect(await at({ date: null })).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y heading 1 x: expected 140, got 20",
+      "s [default, 1440, light] rows R1 extra /blog/y heading 1 right edge: expected 620, got 120",
+      "s [default, 1440, light] rows R1 extra /blog/y control 1 x: expected 140, got 20",
+      "s [default, 1440, light] rows R1 extra /blog/y text 1 spacing: expected below the row's top, got below heading 1",
+      "s [default, 1440, light] rows R1 extra /blog/y text 2 spacing: expected below heading 1, got below the row's top",
+      's [default, 1440, light] rows R1 extra /blog/y text 3: expected a text 3, as the board row\'s "Project", got none',
+    ]);
+    expect(await at({ x: "margin-top:20px" })).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y text 2 spacing: expected 8 below heading 1, got 20",
+    ]);
+    expect(await at({ li: "padding-top:40px" })).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y gap above: expected 49, got 65",
+      "s [default, 1440, light] box height: expected 713, got 729",
+      "s [default, 1440, light] key heading:3 y: expected 359, got 375",
+      "s [default, 1440, light] key heading:4 y: expected 472, got 488",
+      "s [default, 1440, light] key heading:5 y: expected 585, got 601",
+      "s [default, 1440, light] key control:2 y: expected 362, got 378",
+      "s [default, 1440, light] key control:3 y: expected 475, got 491",
+      "s [default, 1440, light] key control:4 y: expected 588, got 604",
+      "s [default, 1440, light] key text:7 y: expected 359, got 375",
+      "s [default, 1440, light] key text:8 y: expected 399, got 415",
+      "s [default, 1440, light] key text:9 y: expected 359, got 375",
+      "s [default, 1440, light] key text:10 y: expected 472, got 488",
+      "s [default, 1440, light] key text:11 y: expected 512, got 528",
+      "s [default, 1440, light] key text:12 y: expected 472, got 488",
+      "s [default, 1440, light] key text:13 y: expected 585, got 601",
+      "s [default, 1440, light] key text:14 y: expected 625, got 641",
+      "s [default, 1440, light] key text:15 y: expected 585, got 601",
+      "s [default, 1440, light] gap text:5 to text:7: expected 49, got 65",
+    ]);
+    // sol#3, planted: the row itself 100px narrower, its children where
+    // they were. Its own box is compared, not its children's.
+    expect(await at({ li: "width:700px" })).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y width: expected 800, got 700",
+    ]);
+    // sol#5, planted: a visible role no board row has, inside the row's
+    // bounds and moving nothing, is reported before the row is taken out.
+    expect(
+      await at({
+        li: "position:relative",
+        extra:
+          '<img alt="" style="position:absolute;left:0;top:60px;width:16px;height:16px" src="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2716%27 height=%2716%27/%3E">',
+      })
+    ).toEqual([
+      's [default, 1440, light] rows R1 extra /blog/y image 1: expected only roles a board row here has, got a image 1 ""',
+    ]);
+    // Final pass, r1#3: a role whose edges the board's rows don't share
+    // keeps the left-edge check against the reference row: the project at
+    // x 650 against rows at 700 to 720 fails.
+    const shifted = (n: string, left: number) =>
+      listPost(n, { p: `margin-left:${left}px;width:50px` });
+    const loose = [shifted("a", 60), shifted("b", 70), shifted("c", 80)];
+    expect(
+      await listLines(
+        browser,
+        { posts: loose, count: "3 posts" },
+        {
+          posts: [loose[0], shifted("y", 10), loose[1], loose[2]],
+          count: "4 posts",
+        }
+      )
+    ).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y text 3 x: expected 700, got 650",
+    ]);
+    // A right-aligned role (the project link) is held at the right edge the
+    // board's rows keep, whatever its length; planted, 12px off it fails.
+    const named = (n: string, project: string, more: Partial<ListPost> = {}) =>
+      listPost(n, { project, ...more });
+    const projects = {
+      posts: [
+        named("a", "Tally & Trace"),
+        named("b", "Central Command"),
+        named("c", "Tally & Trace"),
+      ],
+      count: "3 posts",
+    };
+    const withExtra = (more: Partial<ListPost> = {}, css = "") =>
+      listLines(browser, projects, {
+        posts: [
+          ...projects.posts.slice(0, 2),
+          named("y", "StudioSC Portfolio", more),
+          projects.posts[2],
+        ],
+        count: "4 posts",
+        css,
+      });
+    expect(await withExtra()).toEqual([]);
+    expect(await withExtra({ p: "padding-right:12px" })).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y control 2 right edge: expected 800, got 788",
+      "s [default, 1440, light] rows R1 extra /blog/y control 2 text right edge: expected 800, got 788",
+    ]);
+    // sol#4, planted: 12px of right padding on the link itself keeps its
+    // box's right edge and moves its text; the text's edge is compared.
+    expect(
+      await withExtra({}, "li:nth-child(3) .p a{padding-right:12px}")
+    ).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/y control 2 text right edge: expected 800, got 788",
+    ]);
+    // The count line (amendment, decision 2): the rows shown and, filtered,
+    // the list's total.
+    const filtered = { posts: B.slice(0, 4), count: "4 of 20 posts" };
+    const shown = (posts: ListPost[], count: string, total: number, css = "") =>
+      listLines(browser, filtered, { posts, count, css }, { total });
+    // Planted: "4 of 20" printed where 21 rows exist fails.
+    expect(await shown(B.slice(0, 4), "4 of 20 posts", 21)).toEqual([
+      "s [default, 1440, light] rows R1 count: expected 4 of 21 posts, got 4 of 20 posts",
+    ]);
+    // A correct count passes with an extra post in another filter.
+    expect(await shown(B.slice(0, 4), "4 of 21 posts", 21)).toEqual([]);
+    expect(
+      await shown(
+        [...B.slice(0, 2), listPost("y"), ...B.slice(2, 4)],
+        "5 of 21 posts",
+        21
+      )
+    ).toEqual([]);
+    // Its type and colour are the board's; its right edge is kept.
+    expect(
+      await shown(
+        B.slice(0, 4),
+        "4 of 21 posts",
+        21,
+        ".c p{color:rgb(200, 0, 0)}"
+      )
+    ).toEqual([
+      "s [default, 1440, light] key text:0 color: expected rgba(85, 85, 85, 1), got rgba(200, 0, 0, 1)",
+    ]);
+    expect(
+      (
+        await shown(B.slice(0, 4), "4 of 21 posts", 21, ".c{padding-right:8px}")
+      ).slice(0, 1)
+    ).toEqual([
+      "s [default, 1440, light] rows R1 count right edge: expected 820.01, got 812.01",
+    ]);
+    // Its text sits in its box as the board's does: 8px of right padding
+    // keeps its box's right edge and moves its text, and fails.
+    expect(
+      await shown(B.slice(0, 4), "4 of 21 posts", 21, ".c p{padding-right:8px}")
+    ).toEqual([
+      "s [default, 1440, light] rows R1 count text right edge: expected 820.01, got 812.01",
+      ...(await listLines(
+        browser,
+        filtered,
+        {
+          posts: B.slice(0, 4),
+          count: "4 of 21 posts",
+          css: ".c p{padding-right:8px}",
+        },
+        { rows: [] }
+      )),
+    ]);
+    // sol#2, planted: the count line is read by its visible text, never its
+    // label: "3 posts" shown, "4 posts" in its label, fails.
+    const three = { posts: B.slice(0, 3), count: "3 posts" };
+    const withY = [B[0], listPost("y"), B[1], B[2]];
+    expect(
+      await listLines(browser, three, {
+        posts: withY,
+        count: "3 posts",
+        countLabel: "4 posts",
+      })
+    ).toEqual([
+      "s [default, 1440, light] rows R1 count: expected 4 posts, got 3 posts",
+    ]);
+    // A post titled like a count is a post, not the count line: on the
+    // board and on the site, it neither passes nor fails as one.
+    const titled = (n: string) => listPost(n, { title: "4 posts" });
+    const counted = {
+      posts: [B[0], titled("b"), B[2]],
+      count: "3 posts",
+    };
+    const site = (count: string) =>
+      listLines(browser, counted, {
+        posts: [B[0], listPost("y"), titled("b"), B[2]],
+        count,
+      });
+    expect(await site("4 posts")).toEqual([]);
+    // Final pass, r1#1: an explicit label must agree with the visible
+    // text, which alone counts the rows: "4 posts" shown, "3 posts" in its
+    // label, fails.
+    expect(
+      await listLines(browser, three, {
+        posts: withY,
+        count: "4 posts",
+        countLabel: "3 posts",
+      })
+    ).toEqual([
+      "s [default, 1440, light] rows R1 count label: expected 4 posts, got 3 posts",
+      's [default, 1440, light] copy: expected "Writing 3 posts a Sep Post A and more About a. Project b Sep Post B and more and more About b. Project c Sep Post C About c. Project", got "Writing 4 posts a Sep Post A and more About a. Project b Sep Post B and more and more About b. Project c Sep Post C About c. Project"',
+    ]);
+    expect(await site("5 posts")).toEqual([
+      "s [default, 1440, light] rows R1 count: expected 4 posts, got 5 posts",
+      's [default, 1440, light] copy: expected "Writing 3 posts a Sep Post A and more About a. Project b Sep 4 posts About b. Project c Sep Post C About c. Project", got "Writing 5 posts a Sep Post A and more About a. Project b Sep 4 posts About b. Project c Sep Post C About c. Project"',
+    ]);
+  });
+
+  test("a rows row suppresses only where it is signed", async ({ browser }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    // AC6: the extra rows pass only under an accepted, unexpired row whose
+    // section, state, width, theme and selectors match. One field changed
+    // per case.
+    const B = ["a", "b", "c"].map((n) => listPost(n));
+    const site = { posts: [B[0], listPost("y"), B[1], B[2]], count: "4 posts" };
+    const board = { posts: B, count: "3 posts" };
+    const lines = (row: Deviation, merged: string[] = []) =>
+      listLines(browser, board, site, { rows: [row], merged });
+    expect(await lines(LIST_ROW)).toEqual([]);
+    const unsigned = await listLines(browser, board, site, { rows: [] });
+    expect(unsigned.length).toBeGreaterThan(0);
+    for (const [field, value] of [
+      ["accepted", "owner 2026-12-02"],
+      ["accepted", "Owner, 2026-12-02"],
+      ["accepted", ""],
+      ["section", ["t"]],
+      ["state", ["default-rm"]],
+      ["width", ["390"]],
+      ["theme", ["dark"]],
+    ] as const)
+      expect(
+        await lines({ ...LIST_ROW, [field]: value }),
+        `${field} ${JSON.stringify(value)}`
+      ).toEqual(unsigned);
+    // sol#6, planted: a board selector that matches something other than
+    // the board's post-row template does not activate the row.
+    for (const board of ["h1", "ol"])
+      expect(await lines({ ...LIST_ROW, board }), board).toEqual([
+        `s [default, 1440, light] rows R1 board: expected post rows matching ${board}, each one the board repeats, got match 1 is not repeated`,
+        ...unsigned,
+      ]);
+    // A selector that matches no row on either side fails closed.
+    expect(
+      (await lines({ ...LIST_ROW, board: "ol > li.none" })).slice(0, 2)
+    ).toEqual([
+      "s [default, 1440, light] rows R1 board: expected post rows matching ol > li.none in the committed board, got none",
+      "s [default, 1440, light] box height: expected 487, got 600",
+    ]);
+    expect(
+      (await lines({ ...LIST_ROW, built: "ol > li.none" })).slice(0, 2)
+    ).toEqual([
+      "s [default, 1440, light] rows R1 built: expected a row matching ol > li.none, got none",
+      "s [default, 1440, light] box height: expected 487, got 600",
+    ]);
+    // Once its expiry ticket is merged, it stops.
+    expect(await lines({ ...LIST_ROW, expires: "PRV-99" })).toEqual([]);
+    expect(await lines({ ...LIST_ROW, expires: "PRV-99" }, ["PRV-99"])).toEqual(
+      unsigned
+    );
+  });
+
+  test("a rows row still reports each kind of drift", async ({ browser }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    // AC7: with the rows row in force and an extra row on the page, each of
+    // these is still reported.
+    const B = ["a", "b", "c", "d"].map((n) => listPost(n));
+    const board = { posts: B, count: "4 posts" };
+    const y = listPost("y");
+    const lines = (
+      posts: ListPost[],
+      more: {
+        css?: string;
+        titles?: { title: string; href: string | null }[];
+        boardPosts?: ListPost[];
+      } = {}
+    ) =>
+      listLines(
+        browser,
+        more.boardPosts
+          ? { posts: more.boardPosts, count: board.count }
+          : board,
+        { posts, count: `${posts.length} posts`, css: more.css },
+        { titles: more.titles }
+      );
+    expect(await lines([B[0], y, B[1], B[2], B[3]])).toEqual([]);
+    // A board row missing.
+    expect(await lines([B[0], y, B[2], B[3]])).toEqual([
+      "s [default, 1440, light] rows R1: expected /blog/b, as on the board, got no built row",
+      's [default, 1440, light] copy: expected "Writing 4 posts a Sep Post A and more About a. Project b Sep Post B and more and more About b. Project c Sep Post C About c. Project d Sep Post D and more About d. Project", got "Writing 4 posts a Sep Post A and more About a. Project y Sep Post Y and more About y. Project c Sep Post C About c. Project d Sep Post D and more About d. Project"',
+      "s [default, 1440, light] key control:1 width: expected 273.13, got 169.11",
+    ]);
+    // Two rows swapped.
+    expect((await lines([B[0], y, B[2], B[1], B[3]])).slice(0, 2)).toEqual([
+      "s [default, 1440, light] rows R1 order: expected /blog/a, /blog/b, /blog/c, /blog/d, got /blog/a, /blog/c, /blog/b, /blog/d",
+      "s [default, 1440, light] box height: expected 600, got 713",
+    ]);
+    // A changed title on a matched row.
+    expect(
+      await lines([B[0], y, { ...B[1], title: "Post B, renamed" }, B[2], B[3]])
+    ).toEqual([
+      's [default, 1440, light] copy: expected "Writing 4 posts a Sep Post A and more About a. Project b Sep Post B and more and more About b. Project c Sep Post C About c. Project d Sep Post D and more About d. Project", got "Writing 4 posts a Sep Post A and more About a. Project b Sep Post B, renamed About b. Project c Sep Post C About c. Project d Sep Post D and more About d. Project"',
+      "s [default, 1440, light] key control:1 width: expected 273.13, got 168.22",
+    ]);
+    // A box change outside the rows.
+    expect(
+      await lines([B[0], y, B[1], B[2], B[3]], { css: "#s h1{font-size:44px}" })
+    ).toEqual([
+      "s [default, 1440, light] key heading:0 font-size: expected 40, got 44",
+    ]);
+    // A duplicate identity on the site, and in the board's data.
+    expect(
+      (await lines([B[0], y, B[1], B[1], B[2], B[3]])).slice(0, 2)
+    ).toEqual([
+      "s [default, 1440, light] rows R1 built: expected each post once, got /blog/b twice",
+      "s [default, 1440, light] box height: expected 600, got 826",
+    ]);
+    expect(
+      (
+        await lines([B[0], y, B[1], B[2], B[3]], {
+          titles: [...B, { title: "Post C", href: "/blog/c2" }],
+        })
+      ).slice(0, 2)
+    ).toEqual([
+      's [default, 1440, light] rows R1 board: expected a title the board\'s data links to one post, got "Post C" links 2 posts',
+      "s [default, 1440, light] box height: expected 600, got 713",
+    ]);
+    // An unresolved link on the site, and a board title not in its data.
+    expect(
+      (await lines([B[0], { ...y, href: null }, B[1], B[2], B[3]])).slice(0, 2)
+    ).toEqual([
+      "s [default, 1440, light] rows R1 built: expected one title link on every row, got row 2 links nothing",
+      "s [default, 1440, light] box height: expected 600, got 713",
+    ]);
+    expect(
+      (await lines([B[0], y, B[1], B[2], B[3]], { titles: B.slice(1) })).slice(
+        0,
+        2
+      )
+    ).toEqual([
+      "s [default, 1440, light] rows R1 board: expected a title the board's data links to one post, got \"Post A and more\" is not in the board's data",
+      "s [default, 1440, light] box height: expected 600, got 713",
+    ]);
+    // sol#1, planted: a title link that names no post is not a new post,
+    // and the section is compared as it is.
+    const unsigned = (posts: ListPost[]) =>
+      listLines(
+        browser,
+        board,
+        { posts, count: `${posts.length} posts` },
+        { rows: [] }
+      );
+    const hashed = [B[0], { ...y, href: "#" }, B[1], B[2], B[3]];
+    expect(await lines(hashed)).toEqual([
+      's [default, 1440, light] rows R1 built: expected a title link to a post on every row, got row 2 links "#", a fragment',
+      ...(await unsigned(hashed)),
+    ]);
+    // A drawn post shown where the board does not draw it: in the board's
+    // data (under another filter), so not a new post.
+    const e = listPost("e");
+    const shownElsewhere = [B[0], e, B[1], B[2], B[3]];
+    expect(await lines(shownElsewhere, { titles: [...B, e] })).toEqual([
+      "s [default, 1440, light] rows R1 extra /blog/e: expected a post the board's data does not hold, got a post the board draws in another state",
+      ...(await unsigned(shownElsewhere)),
+    ]);
+    // Final pass, sol#1: a new post must be a post of the site's content,
+    // /blog/<slug>; the site's root and an alias of the list page are not.
+    for (const href of ["/", "/blog/work/"]) {
+      const aliased = [B[0], { ...y, href }, B[1], B[2], B[3]];
+      expect(await lines(aliased), href).toEqual([
+        `s [default, 1440, light] rows R1 extra ${href.replace(/\/$/, "") || "/"}: expected a post of the site's content, /blog/<slug>, got no post`,
+        ...(await unsigned(aliased)),
+      ]);
+    }
+    // A motion change on a matched row: the board's fade is 300ms, the
+    // site's 600ms; the extra row's own fade is left out.
+    const fades = (n: number, ms: number): [string, number][] => [
+      [`li:nth-child(${n}) h2`, ms],
+    ];
+    const site = [B[0], y, B[1], B[2], B[3]];
+    expect(
+      await listLines(
+        browser,
+        { ...board, animate: fades(2, 300) },
+        {
+          posts: site,
+          count: "5 posts",
+          animate: [...fades(3, 300), ["li:nth-child(2) h2", 300]],
+        }
+      )
+    ).toEqual([]);
+    expect(
+      await listLines(
+        browser,
+        { ...board, animate: fades(2, 300) },
+        { posts: site, count: "5 posts", animate: fades(3, 600) }
+      )
+    ).toEqual([
+      "s [default, 1440, light] motion heading:2 fade-in duration: expected 300ms, got 600ms",
+    ]);
+  });
+
+  test("PRV-35 changes only scoped paths", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!onPrv35(range), PRV35_ONLY);
+    const fork = forkOf(range!);
+    const changed = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${range!.base}...${range!.head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    expect(changed).toContain(PRV35_TICKET);
+    const show = (sha: string, p: string) => git(["show", `${sha}:${p}`]);
+    const was = show(fork, REGISTER);
+    const now = show(range!.head, REGISTER);
+    expect(prv35Problems(changed, was, now)).toEqual([]);
+    // The references, the manifest and the sections as at the base.
+    const object = (sha: string, p: string) =>
+      git(["rev-parse", `${sha}:${p}`]).trim();
+    for (const p of [
+      "docs/boards/spec.json",
+      "docs/boards/ref",
+      "docs/boards/manifest.json",
+      "docs/boards/sections.json",
+    ])
+      expect(object(range!.head, p), p).toBe(object(fork, p));
+    // The tolerances as at the base.
+    const compareTs = "scripts/boards/compare.ts";
+    expect(tolerances(show(range!.head, compareTs))).toBe(
+      tolerances(show(fork, compareTs))
+    );
+    // Planted: a path outside the scope, a changed row besides D18, an edit
+    // to the prose besides the kind, and a changed tolerance are reported.
+    expect(
+      prv35Problems([...changed, "components/blog/WorkList.tsx"], was, now)
+    ).toEqual(["components/blog/WorkList.tsx: outside PRV-35's scope"]);
+    expect(
+      prv35Problems([...changed, "docs/boards/sections.json"], was, now)
+    ).toEqual(["docs/boards/sections.json: outside PRV-35's scope"]);
+    const d17 = now.split("\n").find((l) => /^\|\s*D17\s*\|/.test(l))!;
+    expect(
+      prv35Problems(
+        changed,
+        was,
+        now.replace(d17, d17.replace("| - |", "| PRV-14 |"))
+      )
+    ).toEqual([`${REGISTER}: changes beyond the rows kind and D18`]);
+    expect(
+      prv35Problems(
+        changed,
+        was,
+        now.replace(
+          "PRV-22 seeds the rows below.",
+          "PRV-22 seeded the rows below."
+        )
+      )
+    ).toEqual([`${REGISTER}: changes beyond the rows kind and D18`]);
+    // Planted: D18 out of number order, ahead of D17, is reported.
+    const d18 = now.split("\n").find((l) => /^\|\s*D18\s*\|/.test(l))!;
+    expect(
+      prv35Problems(
+        changed,
+        was,
+        now.replace(`${d18}\n`, "").replace(d17, `${d18}\n${d17}`)
+      )
+    ).toEqual([`${REGISTER}: changes beyond the rows kind and D18`]);
+    const head = show(range!.head, compareTs);
+    expect(tolerances(head.replace("key: 2,", "key: 3,"))).not.toBe(
+      tolerances(head)
+    );
+  });
+
   test("PRV-30 changes only scoped paths", () => {
     chromiumOnly();
     const range = prRange();
@@ -6922,6 +8448,7 @@ test.describe("real-board regeneration across host speeds", () => {
     // AC2: the same two conditions, at the base and at the head.
     const runtime = pinnedRuntime();
     test.skip(!runtime, NO_RUNTIME);
+    skipWhenBusy();
     const manifest = readJson<Manifest>(path.join(BOARDS, "manifest.json"));
     const sections = readJson<Sections>(path.join(BOARDS, "sections.json"));
     const register = {
@@ -7012,13 +8539,15 @@ test.describe("real-board regeneration across host speeds", () => {
               return click.apply(this, args);
             };
           await code.load(page, `${BOARD_ORIGIN}/${c.board}`, sections.clock);
-          const capture = await code.captureState(
-            page,
-            sections,
-            code.rowQueries([row], sections.rows, "board"),
-            { state: plan.state, theme: bt.theme, toggle: bt.toggle },
-            "board",
-            { hide: plan.hide }
+          const capture = await skipWhenRefused(
+            code.captureState(
+              page,
+              sections,
+              code.rowQueries([row], sections.rows, "board"),
+              { state: plan.state, theme: bt.theme, toggle: bt.toggle },
+              "board",
+              { hide: plan.hide }
+            )
           );
           return JSON.stringify(capture.motion.filter((m) => m.row === c.row));
         } finally {
@@ -7066,6 +8595,7 @@ test.describe("real-board regeneration across host speeds", () => {
             ["--board", c.board],
             script
           );
+          skipWhenStoppedBusy(run);
           expect(run.status, `${c.board}, ${condition}: ${run.stderr}`).toBe(0);
           return filedIn(readSpec(path.join(work, "spec.json")), c);
         } finally {
@@ -7083,6 +8613,7 @@ test.describe("real-board regeneration across host speeds", () => {
               c.key,
               "reproduced"
             );
+            expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
             const headNormal = await observeKey(head, c, c.key, "normal");
             const headReproduced = await observeKey(
               head,
@@ -7090,7 +8621,6 @@ test.describe("real-board regeneration across host speeds", () => {
               c.key,
               "reproduced"
             );
-            expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
             expect(headReproduced, `${c.id} at the head`).toBe(headNormal);
             return;
           }
@@ -7106,10 +8636,10 @@ test.describe("real-board regeneration across host speeds", () => {
           const headScript = path.join(ROOT, "scripts/boards-regen.ts");
           const baseNormal = await filed(oldScript, c, "normal");
           const baseReproduced = await filed(oldScript, c, "reproduced");
-          const headNormal = await filed(headScript, c, "normal");
-          const headReproduced = await filed(headScript, c, "reproduced");
           expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
+          const headNormal = await filed(headScript, c, "normal");
           expect(headNormal, `${c.id} at the head, normal`).toBe(committed);
+          const headReproduced = await filed(headScript, c, "reproduced");
           expect(headReproduced, `${c.id} at the head, reproduced`).toBe(
             committed
           );
@@ -7125,12 +8655,19 @@ test.describe("real-board regeneration across host speeds", () => {
     chromiumOnly();
     const runtime = pinnedRuntime();
     test.skip(!runtime, NO_RUNTIME);
+    skipWhenBusy();
     const manifest = readJson<Manifest>(path.join(BOARDS, "manifest.json"));
     const boards = Object.keys(manifest.boards).sort();
     // One board per run, twice each: one regen can take minutes.
     test.setTimeout(boards.length * 2 * 15 * 60_000);
     const spec = sha256(readFileSync(path.join(BOARDS, "spec.json")));
     const refs = snapshot(path.join(BOARDS, "ref"));
+    const committed = readSpec(path.join(BOARDS, "spec.json"));
+    /** A board's reference files, by path under its ref/ folder. */
+    const boardRefs = (root: string, board: string) => {
+      const dir = path.join(root, "ref", board.replace(/\.dc\.html$/, ""));
+      return existsSync(dir) ? snapshot(dir) : {};
+    };
     const dir = tmp("fidelity-host-speed-");
     const preload = path.join(dir, "slow-host.cjs");
     writeFileSync(preload, SLOW_HOST);
@@ -7157,7 +8694,18 @@ test.describe("real-board regeneration across host speeds", () => {
             { BOARDS_CACHE: path.join(ROOT, ".cache/boards"), ...extra },
             ["--board", board]
           );
+          skipWhenStoppedBusy(run);
           expect(run.status, `${board}, ${label}: ${run.stderr}`).toBe(0);
+          // Each board as it is done, so a later refusal on a busy host can
+          // skip only the boards not yet captured.
+          expect(
+            readSpec(path.join(work, "spec.json")).boards[board],
+            `${board}, ${label}: its spec.json entry`
+          ).toEqual(committed.boards[board]);
+          expect(
+            boardRefs(work, board),
+            `${board}, ${label}: its ref/ files`
+          ).toEqual(boardRefs(BOARDS, board));
         }
         expect(
           sha256(readFileSync(path.join(work, "spec.json"))),
@@ -8446,6 +9994,381 @@ const d17Problems = (d: Deviation) =>
     (k) => !isDeepStrictEqual(d[k], D17[k])
   );
 
+// --- PRV-35: rows rows ------------------------------------------------------
+
+const PRV35_TICKET = "docs/tickets/PRV-35.md";
+const PRV35_ONLY = "PRV-35's checks run on the PR that adds its ticket";
+
+/** Whether the run is PRV-35's PR: its head adds the ticket. */
+const onPrv35 = (range: PrRange | null) =>
+  !!range &&
+  !existsAt(range.base, PRV35_TICKET) &&
+  existsAt(range.head, PRV35_TICKET);
+
+/**
+ * PRV-35's scope (AC9): scripts/boards/ and the fidelity spec it feeds, the
+ * register, the harness and the ticket.
+ */
+const inPrv35Scope = (f: string) =>
+  f.startsWith("scripts/boards/") ||
+  [
+    "e2e/fidelity.spec.ts",
+    REGISTER,
+    "e2e/fidelity-harness.spec.ts",
+    PRV35_TICKET,
+  ].includes(f);
+
+/**
+ * What PRV-35's PR changes beyond its scope: each path outside it, and a
+ * register that is not the base's text with the rows kind's description
+ * added right before the catch-all property line and D18 added in number
+ * order, right after D17.
+ */
+function prv35Problems(changed: string[], was: string, now: string): string[] {
+  const out = changed
+    .filter((f) => !inPrv35Scope(f))
+    .map((f) => `${f}: outside PRV-35's scope`);
+  const lines = now.split("\n");
+  const start = lines.findIndex((l) => l.startsWith("- `rows` rows"));
+  const end = lines.findIndex((l, i) => i > start && !l.startsWith("  "));
+  const row = lines.findIndex((l) => /^\|\s*D18\s*\|/.test(l));
+  if (
+    start < 0 ||
+    !lines[end]?.startsWith("- Any other property") ||
+    row < 1 ||
+    !/^\|\s*D17\s*\|/.test(lines[row - 1]) ||
+    lines[row] !== D18_LINE ||
+    lines.filter((_, i) => (i < start || i >= end) && i !== row).join("\n") !==
+      was
+  )
+    out.push(`${REGISTER}: changes beyond the rows kind and D18`);
+  return out;
+}
+
+/** D18 as AC5 writes it, with the states the 2026-12-02 amendment decided. */
+const D18: Deviation = {
+  id: "D18",
+  section: ["blog-work/list"],
+  state: [
+    "default",
+    "default-rm",
+    "filter-tt",
+    "filter-tt-rm",
+    "filter-cc",
+    "filter-cc-rm",
+    "filter-site",
+    "filter-site-rm",
+    "filter-workflow",
+    "filter-workflow-rm",
+  ],
+  width: ["1440", "390"],
+  theme: ["light", "dark"],
+  property: "rows",
+  board: "ol > sc-for > li",
+  built: "ol > li",
+  from: "blog lists hold posts published after the boards were drawn; each extra post must look like a board row (owner, 2026-12-02)",
+  accepted: "owner, 2026-12-02",
+  expires: null,
+};
+const D18_LINE =
+  "| D18 | blog-work/list | default, default-rm, filter-tt, filter-tt-rm, filter-cc, filter-cc-rm, filter-site, filter-site-rm, filter-workflow, filter-workflow-rm | 1440, 390 | light, dark | `rows` | `ol > sc-for > li` | `ol > li` | blog lists hold posts published after the boards were drawn; each extra post must look like a board row (owner, 2026-12-02) | owner, 2026-12-02 | - |";
+
+/** The fields in which a register row differs from D18 as AC5 writes it. */
+const d18Problems = (d: Deviation) =>
+  (Object.keys(D18) as (keyof Deviation)[]).filter(
+    (k) => !isDeepStrictEqual(d[k], D18[k])
+  );
+
+/**
+ * The amendment's inventory (AC1): each covered state's board rows and its
+ * count line, at both widths, as the reference measures them.
+ */
+const D18_INVENTORY: Record<string, { rows: number; count: string }> = {
+  default: { rows: 20, count: "20 posts" },
+  "filter-tt": { rows: 9, count: "9 of 20 posts" },
+  "filter-cc": { rows: 4, count: "4 of 20 posts" },
+  "filter-site": { rows: 3, count: "3 of 20 posts" },
+  "filter-workflow": { rows: 4, count: "4 of 20 posts" },
+};
+/** The count key's box by width: filtered or not at 1440, one at 390. */
+const D18_COUNT_BOX = (width: string, filtered: boolean): Box4 =>
+  width === "390"
+    ? [16, 300, 358, 20]
+    : filtered
+      ? [1227, 304, 93, 24]
+      : [1259, 304, 61, 24];
+
+/** A post row on a synthetic blog list (PRV-35), with optional styles. */
+interface ListPost {
+  /** The title link's href; null draws the title without a link. */
+  href: string | null;
+  title: string;
+  /** null leaves the date out. */
+  date?: string | null;
+  desc?: string;
+  /** Inline styles of the row, its title, its summary, its date. */
+  li?: string;
+  h2?: string;
+  x?: string;
+  d?: string;
+  /** The project, as a link (plain "Project" text when unset), and its style. */
+  project?: string;
+  p?: string;
+  /** Markup added at the end of the row. */
+  extra?: string;
+}
+/** Titles of varied length, as a board's are: "Post A and more"... */
+const listPost = (n: string, more: Partial<ListPost> = {}): ListPost => ({
+  href: `/blog/${n}`,
+  title: `Post ${n.toUpperCase()}${" and more".repeat(n.charCodeAt(0) % 3)}`,
+  date: `${n} Sep`,
+  desc: `About ${n}.`,
+  ...more,
+});
+const LIST_KEYS = {
+  heading: "h1, h2",
+  control: "a[href]",
+  text: "p",
+  image: "img",
+};
+/** The synthetic site's posts: /blog/a to /blog/z. */
+const LIST_POSTS = new Set(
+  [..."abcdefghijklmnopqrstuvwxyz"].map((n) => `/blog/${n}`)
+);
+/** The synthetic pages' site, served by the browser, never a server. */
+const LIST_ORIGIN = "http://list.invalid";
+const LIST_WHERE: Where = { state: "default", width: "1440", theme: "light" };
+/** A signed rows row for the synthetic list: its rows on both sides. */
+const LIST_ROW: Deviation = {
+  id: "R1",
+  section: ["s"],
+  state: ["default"],
+  width: ["1440"],
+  theme: ["light"],
+  property: "rows",
+  board: "ol > sc-for > li",
+  built: "ol > li",
+  from: "harness",
+  accepted: "owner, 2026-12-02",
+  expires: null,
+};
+/**
+ * A synthetic blog list page: section `s` (a heading, a right-aligned count
+ * line, the posts as grid rows of date, title and summary, and project) and
+ * section `n` after it. `css` is added to the page's styles; `countLabel`
+ * gives the count line an accessible label; `repeat` puts the rows in an
+ * sc-for, as a board repeats them.
+ */
+function listHtml(
+  posts: ListPost[],
+  count: string,
+  css = "",
+  countLabel?: string,
+  repeat = false
+): string {
+  const rows = posts
+    .map(
+      (p) =>
+        `<li style="${p.li ?? ""}">` +
+        (p.date === null ? "" : `<p style="${p.d ?? ""}">${p.date}</p>`) +
+        `<div><h2 style="${p.h2 ?? ""}">` +
+        (p.href === null ? p.title : `<a href="${p.href}">${p.title}</a>`) +
+        `</h2><p class="x" style="${p.x ?? ""}">${p.desc}</p></div>` +
+        `<p class="p" style="${p.p ?? ""}">` +
+        (p.project ? `<a href="/p">${p.project}</a>` : "Project") +
+        `</p>${p.extra ?? ""}</li>`
+    )
+    .join("");
+  return (
+    "<style>body{margin:0;font:16px/24px sans-serif}" +
+    "#s{width:800px;padding:20px 20px 40px}#s h1{margin:0;font:700 40px/48px serif}" +
+    ".c{display:flex;justify-content:flex-end}.c p{margin:0;color:#555}" +
+    "ol{list-style:none;margin:16px 0 0;padding:0}" +
+    "li{display:grid;grid-template-columns:100px 480px 160px;column-gap:20px;padding:24px 0;border-top:1px solid #ccc}" +
+    "h2{margin:0;font:600 24px/32px serif}h2 a{color:#123}li p{margin:0}" +
+    `.x{margin-top:8px}.p{text-align:right}#n{padding:20px}#n h2{font-size:20px}${css}</style>` +
+    `<section id="s"><h1>Writing</h1><div class="c"><p aria-live="polite"${countLabel ? ` aria-label="${countLabel}"` : ""}>${count}</p></div>` +
+    `<ol>${repeat ? `<sc-for>${rows}</sc-for>` : rows}</ol></section><section id="n"><h2>Next</h2></section>`
+  );
+}
+/** Each post the synthetic board's data links to, as a board's script. */
+const listTitles = (posts: { title: string; href: string | null }[]) =>
+  boardTitles(
+    `const posts = ${JSON.stringify(posts.map((p) => ({ title: p.title, href: p.href })))};`
+  );
+/**
+ * A synthetic page's capture: sections `s` and `n`, the rows `lists` asks
+ * for in `s`, and the motion of a fade on each element `animate` names
+ * (selector, duration in ms).
+ */
+async function listCapture(
+  browser: Browser,
+  html: string,
+  lists: { id: string; selector: string }[] = [],
+  animate: [string, number][] = []
+): Promise<Capture> {
+  const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
+  try {
+    await page.addInitScript({ path: INPAGE });
+    // On a site of its own, so its links resolve as a built page's do.
+    await page.route(`${LIST_ORIGIN}/**`, (route) =>
+      route.fulfill({ contentType: "text/html", body: html })
+    );
+    await page.goto(`${LIST_ORIGIN}/blog/work`);
+    return await page.evaluate(
+      async ({ lists, keys, animate }) => {
+        const f = (
+          window as unknown as {
+            __fidelity: {
+              motionStart(): void;
+              motionTake(s: unknown): Motion[];
+              measure(s: unknown): Capture;
+            };
+          }
+        ).__fidelity;
+        const spec = {
+          rows: [
+            { id: "s", selector: "#s", exclude: [], named: [], lists },
+            { id: "n", selector: "#n", exclude: [], named: [] },
+          ],
+          keys,
+        };
+        f.motionStart();
+        for (const [selector, duration] of animate)
+          document
+            .querySelector(selector)!
+            .animate([{ opacity: 0 }, { opacity: 1 }], {
+              duration,
+              id: "fade",
+            });
+        await new Promise((r) => setTimeout(r, 50));
+        const motion = f.motionTake(spec);
+        const cap = f.measure(spec);
+        cap.rows.n = { ...cap.rows.n!, order: 1 };
+        return { ...cap, motion };
+      },
+      { lists, keys: LIST_KEYS, animate }
+    );
+  } finally {
+    await page.close();
+  }
+}
+/**
+ * A synthetic list compared as the check compares it: the rows rows in
+ * force (`rows`, through activeDeviations and listRowsFor with `merged`),
+ * each resolved on both sides, then section `s` (copy, boxes, keys), its
+ * motion and the gap line to `n`. `board` and `site` are the pages; the
+ * board's data is `titles` (by default the board's own posts).
+ */
+async function listLines(
+  browser: Browser,
+  board: {
+    posts: ListPost[];
+    count: string;
+    css?: string;
+    animate?: [string, number][];
+  },
+  site: {
+    posts: ListPost[];
+    count: string;
+    css?: string;
+    animate?: [string, number][];
+    /** The count line's accessible label, beside its visible text. */
+    countLabel?: string;
+  },
+  opts: {
+    rows?: Deviation[];
+    merged?: string[];
+    total?: number | null;
+    titles?: { title: string; href: string | null }[];
+    where?: Where;
+  } = {}
+): Promise<string[]> {
+  const where = opts.where ?? LIST_WHERE;
+  const active = listRowsFor(
+    activeDeviations(opts.rows ?? [LIST_ROW], opts.merged ?? []),
+    "s",
+    where
+  );
+  const ref = await listCapture(
+    browser,
+    listHtml(board.posts, board.count, board.css, undefined, true),
+    active.map((d) => ({ id: d.id, selector: d.board })),
+    board.animate
+  );
+  const cap = await listCapture(
+    browser,
+    listHtml(site.posts, site.count, site.css, site.countLabel),
+    active.map((d) => ({ id: d.id, selector: d.built })),
+    site.animate
+  );
+  const failures: Failure[] = [];
+  let listed: Listed | null = null;
+  for (const d of active) {
+    const r = resolveRows(
+      "s",
+      where,
+      d,
+      ref.rows.s!,
+      listTitles(opts.titles ?? board.posts),
+      ref.rows.s!,
+      cap.rows.s!,
+      opts.total === undefined ? site.posts.length : opts.total,
+      LIST_POSTS
+    );
+    failures.push(...r.failures);
+    listed = r.listed;
+  }
+  const bareRef = { ...ref.rows.s! };
+  delete bareRef.lists;
+  delete bareRef.listCounts;
+  delete bareRef.keyText;
+  delete bareRef.listCopy;
+  delete bareRef.keyEls;
+  failures.push(
+    ...compareRow("s", where, bareRef, listed?.site ?? cap.rows.s!)
+  );
+  const row = { id: "s" } as Row;
+  const bound = listed
+    ? boundMotion(
+        "s",
+        where,
+        rowMotion(cap.motion, row),
+        listed.siteNames,
+        listed.held,
+        cap.rows.s!.keyEls ?? {}
+      )
+    : null;
+  failures.push(
+    ...(bound?.failures ?? []),
+    ...compareMotion(
+      "s",
+      where,
+      rowMotion(ref.motion, row),
+      bound?.motion ??
+        rowMotion(cap.motion, row).map((m) => {
+          const rest = { ...m };
+          delete rest.in;
+          delete rest.at;
+          return rest;
+        })
+    )
+  );
+  failures.push(
+    ...compareLayout(
+      where,
+      ["s", "n"],
+      new Set(["s", "n"]),
+      ref,
+      foldCapture(
+        cap,
+        listed ? [{ row: "s", folds: listed.folds, holders: ["s"] }] : []
+      )
+    )
+  );
+  return failures.map(describeFailure);
+}
+
 const PRV30_TICKET = "docs/tickets/PRV-30.md";
 const PRV30_ONLY = "PRV-30's checks run on the PR that adds its ticket";
 /** Where AC4 lets PRV-30's PR change files: any path under it. */
@@ -8621,6 +10544,30 @@ function d9HeaderKept(
 }
 
 /**
+ * PRV-36: a merge that lifts only D19, read where D11 is pending on both
+ * sides, on one of D19's interiors, which D11 leaves undrawn on both sides.
+ * Only this case is skipped as a control in expiryVariantChecks.
+ */
+function d11HidesD19Interior(
+  row: string,
+  lifted: string[],
+  a: { pending: string[] },
+  b: { pending: string[] },
+  ca: Capture,
+  cb: Capture
+): boolean {
+  return (
+    D19_INTERIORS.includes(row) &&
+    lifted.length === 1 &&
+    lifted[0] === "D19" &&
+    a.pending.includes("D11") &&
+    b.pending.includes("D11") &&
+    !ca.rows[row] &&
+    !cb.rows[row]
+  );
+}
+
+/**
  * AC2 over a boards directory: every variant the check reads, per board,
  * theme, state and motion setting, judged against the register and against
  * its controls. Returns the problems, the deviations each merge reveals and
@@ -8774,6 +10721,15 @@ function expiryVariantChecks(boards: BoardsDir) {
                   byId(id).section.filter(onBoard)
                 )
               )) {
+                // D11 removes the Finance, Sites and Testing plates'
+                // contents until PRV-6, so where it is pending on both sides
+                // D19's interiors are undrawn and lifting D19 shows nothing:
+                // that is no control. Any other row missing on both sides
+                // still counts.
+                if (
+                  d11HidesD19Interior(r, [...lifted, ...copies], a, b, ca, cb)
+                )
+                  continue;
                 const merge = `${where.state} +${t} [${[...lifted, ...copies].join("+")}] ${r}`;
                 const g = `${family(bt)} ${merge}`;
                 const c = controls.get(g) ?? {
@@ -9433,4 +11389,1407 @@ async function prv30RegeneratesExactly(range: PrRange) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * PRV-33: repeated-click motion and the opener's settled shot do not depend
+ * on timing, and both sides record a repeated click alike.
+ */
+test.describe("motion and opener captures", () => {
+  test("motion and opener captures do not depend on timing", async () => {
+    chromiumOnly();
+    // Each frame case captures its state five times, every row shot.
+    test.setTimeout(60 * 60_000);
+
+    // AC1: a root-cause record for each instability, citing its cases.
+    const doc = readFileSync(path.join(ROOT, TICKET_33), "utf8");
+    const at = doc.indexOf("\n## Root cause\n");
+    expect(at, "a Root cause section").toBeGreaterThan(0);
+    const records = doc
+      .slice(at)
+      .split(/\n## (?!Root cause)/)[0]
+      .split("\n### ")
+      .slice(1);
+    for (const [title, row] of [
+      ["Repeated-click start direction", "home/holly"],
+      ["Opener `tab-sites` frame", "home/opener"],
+    ]) {
+      const record = records.find((r) => r.startsWith(title));
+      expect(record, `a root-cause record: ${title}`).toBeDefined();
+      expect(record, `${title} names ${row}`).toContain(`\`${row}\``);
+    }
+    for (const c of TIMING_CASES) {
+      const record = records.find((r) => r.includes(`\`${c.id}\``));
+      expect(record, `a root-cause record cites ${c.id}`).toBeDefined();
+      expect(record, `${c.id}'s record names ${c.row}`).toContain(
+        `\`${c.row}\``
+      );
+      expect(record, `${c.id}'s record names ${c.board}`).toContain(
+        `\`${c.board}\``
+      );
+    }
+
+    // AC2: the same two conditions, at the base and at the head.
+    const runtime = pinnedRuntime33();
+    test.skip(!runtime, NO_RUNTIME_33);
+    skipWhenBusy();
+    const manifest = readJson<Manifest>(path.join(BOARDS, "manifest.json"));
+    const sections = readJson<Sections>(path.join(BOARDS, "sections.json"));
+    const register = {
+      deviations: parseDeviations(
+        readFileSync(path.join(BOARDS, "deviations.md"), "utf8")
+      ),
+      merged: readJson<string[]>(path.join(BOARDS, "merged.json")),
+    };
+    const committed = readSpec(path.join(BOARDS, "spec.json"));
+    const archives = new Map<string, string>();
+    /** The capture code at a revision, from a git archive of it. */
+    const codeAt = (rev: string): CaptureCode => {
+      let dir = archives.get(rev);
+      if (!dir) {
+        dir = tmp("fidelity-prv33-base-");
+        archives.set(rev, dir);
+        const archive = spawnSync(
+          "git",
+          ["archive", "--format=tar", rev, "scripts/boards"],
+          { cwd: ROOT, env: cleanEnv(), maxBuffer: 1 << 28 }
+        );
+        expect(archive.status).toBe(0);
+        const untar = spawnSync("tar", ["-x", "-C", dir], {
+          input: archive.stdout,
+        });
+        expect(untar.status).toBe(0);
+        symlinkSync(
+          path.join(ROOT, "node_modules"),
+          path.join(dir, "node_modules")
+        );
+      }
+      return createRequire(__filename)(
+        path.join(dir, "scripts/boards/capture.ts")
+      ) as CaptureCode;
+    };
+    const head: CaptureCode = {
+      boardContext,
+      load,
+      captureState,
+      rowQueries,
+      shoot,
+    };
+    const browser = await chromium.launch({ args: RASTER_ARGS });
+
+    /**
+     * One capture of a case's board, as regeneration makes it: every row the
+     * board-theme draws is measured and shot in turn. Returns the case row's
+     * recorded motion, or the WebP digest of its shot.
+     */
+    const observe = async (
+      code: CaptureCode,
+      c: TimingCase,
+      key: string,
+      condition: "normal" | "reproduced"
+    ) => {
+      const width = manifest.boards[c.board].width;
+      const bt = boardThemes(sections, c.board, width).find(
+        (t) => t.theme === c.theme
+      )!;
+      const plan = plannedCaptures(sections, bt, register).find(
+        (p) => p.key === key
+      );
+      expect(plan, `${c.board} plans ${key}`).toBeDefined();
+      const ctx = await code.boardContext(
+        browser,
+        sections,
+        BOARDS,
+        manifest,
+        runtime!,
+        { width, reducedMotion: plan!.rm }
+      );
+      const page = await ctx.newPage();
+      const undo =
+        condition === "reproduced"
+          ? c.kind === "steps"
+            ? await hostSpeed(ctx, page, "slow driver")
+            : await loadedHost(ctx, page)
+          : c.kind === "steps"
+            ? await hostSpeed(ctx, page, "never behind")
+            : () => {};
+      try {
+        await code.load(page, `${BOARD_ORIGIN}/${c.board}`, sections.clock);
+        const rows =
+          c.kind === "steps"
+            ? [sections.rows.find((r) => r.id === c.row)!]
+            : bt.rows;
+        const capture = await skipWhenRefused(
+          code.captureState(
+            page,
+            sections,
+            code.rowQueries(rows, sections.rows, "board"),
+            { state: plan!.state, theme: bt.theme, toggle: bt.toggle },
+            "board",
+            { hide: plan!.hide, allMotion: plan!.rm }
+          )
+        );
+        if (c.kind === "steps")
+          return JSON.stringify(capture.motion.filter((m) => m.row === c.row));
+        let digest = "";
+        for (const [id, row] of Object.entries(capture.rows)) {
+          if (!row) continue;
+          const png = await code.shoot(page, row.box, capture.frame);
+          if (id === c.row) digest = sha256(await toWebp(page, png));
+        }
+        expect(digest, `${key} shoots ${c.row}`).not.toBe("");
+        return digest;
+      } finally {
+        undo();
+        await ctx.close();
+      }
+    };
+
+    try {
+      for (const c of TIMING_CASES)
+        await test.step(c.id, async () => {
+          const base = codeAt(c.base);
+          if (c.kind === "steps") {
+            // The affected record's directions in one capture: the record
+            // must be there, and only its direction is compared.
+            const affected = (json: string, label: string) => {
+              const found = (JSON.parse(json) as Motion[])
+                .filter(
+                  (m) => m.key === c.affected.key && m.name === c.affected.name
+                )
+                .map((m) => m.direction)
+                .sort();
+              expect(
+                found.length,
+                `${c.id}, ${label}: ${c.affected.key} ${c.affected.name}`
+              ).toBeGreaterThan(0);
+              return found;
+            };
+            // The committed lines hold the direction at rest.
+            const rested = committed.boards[c.board].captures[c.key].motion
+              .filter(
+                (m) =>
+                  m.row === c.row &&
+                  m.key === c.affected.key &&
+                  m.name === c.affected.name
+              )
+              .map((m) => m.direction)
+              .sort();
+            expect(rested, `${c.id}: the committed direction`).toContain(
+              c.affected.rested
+            );
+            // Both base captures hold every committed record, so the
+            // difference between them is a direction, not a missing record.
+            const baseNormal = affected(
+              await observe(base, c, c.key, "normal"),
+              "base, normal"
+            );
+            expect(baseNormal, `${c.id} at the base, normal`).toHaveLength(
+              rested.length
+            );
+            const baseReproduced = affected(
+              await observe(base, c, c.key, "reproduced"),
+              "base, reproduced"
+            );
+            expect(
+              baseReproduced,
+              `${c.id} at the base, reproduced`
+            ).toHaveLength(rested.length);
+            expect(baseReproduced, `${c.id} at the base`).not.toEqual(
+              baseNormal
+            );
+            for (const condition of ["normal", "reproduced"] as const)
+              expect(
+                affected(
+                  await observe(head, c, c.key, condition),
+                  `head, ${condition}`
+                ),
+                `${c.id} at the head, ${condition}`
+              ).toEqual(rested);
+            return;
+          }
+          const baseNormal = await observe(base, c, c.key, "normal");
+          const baseReproduced = await observe(base, c, c.key, "reproduced");
+          expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
+          // The planned capture point is the state at rest, once the page
+          // has drawn on after it settled. The base files that frame when
+          // its first full-page shot is held back while the page draws on
+          // (the reproduction), so that is the frame the head must file.
+          const expected = baseReproduced;
+          // The committed reference holds that frame: checked before the
+          // head captures, which a busy host may refuse.
+          const ref =
+            committed.boards[c.board].captures[c.key].rows[c.row]?.shotSha;
+          expect(ref, `${c.id}: the committed shot`).toBe(expected);
+          for (const condition of ["normal", "reproduced"] as const)
+            expect(
+              await observe(head, c, c.key, condition),
+              `${c.id} at the head, ${condition}`
+            ).toBe(expected);
+        });
+    } finally {
+      await browser.close();
+      for (const dir of archives.values())
+        rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("repeated-click motion is recorded the same on boards and site", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    test.setTimeout(20 * 60_000);
+    const sections = readJson<Sections>(path.join(BOARDS, "sections.json"));
+    const manifest = readJson<Manifest>(path.join(BOARDS, "manifest.json"));
+    const spec = readSpec(path.join(BOARDS, "spec.json"));
+    const row = sections.rows.find((r) => r.id === "home/holly")!;
+    const html = pileFixture();
+    const dir = tmp("fidelity-pile-");
+    writeFileSync(path.join(dir, PILE_BOARD), html);
+    const pinned: Manifest = {
+      ...manifest,
+      boards: {
+        [PILE_BOARD]: { sha256: sha256(html), width: "1440", theme: "light" },
+      },
+    };
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://pile.local");
+      if (url.pathname !== "/") {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(html);
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const site = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+    try {
+      const lines: Record<string, string> = {};
+      for (const width of ["1440", "390"] as const) {
+        // The states that click the same control more than once.
+        const repeated = rowStates(sections, row, width).filter(
+          (s) => (sections.states[s]?.steps?.length ?? 0) > 1
+        );
+        expect(repeated, `repeated clicks at ${width}`).toEqual([
+          "holly-3",
+          "holly-4",
+          "holly-5",
+          "holly-6",
+        ]);
+        for (const theme of THEMES)
+          for (const state of repeated) {
+            const seen: Record<string, string> = {};
+            for (const side of ["board", "site"] as const)
+              for (const condition of PILE_CONDITIONS) {
+                const source = row.sources[width]![theme]!;
+                // Each side reaches the theme as its check does: a board
+                // drawn in it, or the toggle pressed; the site toggles.
+                const toggle =
+                  side === "board"
+                    ? source.theme === "toggle"
+                    : theme === "dark";
+                const drawnDark =
+                  side === "board" && theme === "dark" && !toggle;
+                const opts = { width, reducedMotion: false };
+                const ctx =
+                  side === "board"
+                    ? await boardContext(
+                        browser,
+                        sections,
+                        dir,
+                        pinned,
+                        Buffer.from(""),
+                        opts
+                      )
+                    : await siteContext(browser, sections, site, opts);
+                const page = await ctx.newPage();
+                const restore = await hostSpeed(ctx, page, condition);
+                try {
+                  await load(
+                    page,
+                    side === "board"
+                      ? `${BOARD_ORIGIN}/${PILE_BOARD}${drawnDark ? "?theme=dark" : ""}`
+                      : "/",
+                    sections.clock
+                  );
+                  const capture = await captureState(
+                    page,
+                    sections,
+                    rowQueries([row], sections.rows, side),
+                    { state, theme, toggle },
+                    side
+                  );
+                  seen[`${side} ${condition}`] = motionLines(
+                    capture.motion,
+                    row.id
+                  );
+                } finally {
+                  restore();
+                  await ctx.close();
+                }
+              }
+            const label = `${state} ${width} ${theme}`;
+            const [first, ...rest] = Object.values(seen);
+            expect(first, `${label}: the slides are recorded`).toContain(
+              "transition:transform enter"
+            );
+            for (const [k, v] of Object.entries(seen))
+              expect(v, `${label}, ${k}`).toBe(first);
+            expect(rest.length).toBe(Object.keys(seen).length - 1);
+            lines[label] = first;
+            // The fixture runs the board's own pile: it records what
+            // regeneration committed for the real board.
+            const committed =
+              spec.boards[boardOf(row, width, theme)].captures[
+                `${theme}/${state}`
+              ];
+            expect(committed, `${label} is committed`).toBeDefined();
+            expect(first, `${label}: as committed`).toBe(
+              motionLines(committed.motion, row.id)
+            );
+          }
+      }
+      expect(Object.keys(lines)).toHaveLength(16);
+    } finally {
+      await new Promise((r) => server.close(r));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+/** The board a row is drawn on at a width and theme. */
+const boardOf = (row: Row, width: Width, theme: Theme) =>
+  row.sources[width]![theme]!.board;
+
+/** A row's recorded motion, one line per motion, in recorded order. */
+const motionLines = (motion: Motion[], row: string) =>
+  motion
+    .filter((m) => m.row === row)
+    .map((m) => `${m.key} ${m.name} ${m.direction} ${m.duration}`)
+    .join("\n");
+
+/**
+ * A holly-style deck for the fixture's two Holly photos: each slides in on a
+ * 220 ms transform transition from its resting `offset`.
+ */
+const deckCss = (offset: string) =>
+  `.frame.holly img { transform: ${offset}; transition: transform 220ms ease; }\n.frame.holly img.on { transform: none; }`;
+
+/** The fixture page's name when it is served as a board. */
+const PILE_BOARD = "pile.dc.html";
+
+/**
+ * The two host speeds a repeated click is captured under: one never behind
+ * (the page's animation clock at 1/100, so no slide has moved when the next
+ * click lands) and a slow driver (each click waits SLOW_CLICK_MS, longer
+ * than the slide and the tuck, while the page draws frames throughout).
+ */
+const PILE_CONDITIONS = ["never behind", "slow driver"] as const;
+
+/** The capture code PRV-33 starts from: its PR base on main (PRV-30). */
+const PRE_PRV33 = "2e6f4a3";
+
+/**
+ * The two captures PRV-33 makes independent of timing, each with the case
+ * that reproduces it. A "steps" case records the row's motion after
+ * repeated clicks; its base is the capture code PRV-9 and PRV-10 are built
+ * on, where the motion still depended on timing (see the root-cause record).
+ * A "frame" case shoots the row once its state has settled; its base is
+ * PRV-33's PR base.
+ */
+const TIMING_CASES = [
+  {
+    id: "pile-click-mid-slide",
+    kind: "steps",
+    row: "home/holly",
+    board: "range-light-desktop.dc.html",
+    theme: "light",
+    key: "light/holly-4",
+    base: PRE_PRV29,
+    // The depth 2 to depth 1 slide, and its direction from rest.
+    affected: {
+      key: "image:2",
+      name: "transition:transform",
+      rested: "enter x-y+",
+    },
+  },
+  {
+    id: "opener-late-frame-dark",
+    kind: "frame",
+    row: "home/opener",
+    board: "range-dark-desktop.dc.html",
+    theme: "dark",
+    key: "dark/tab-sites",
+    base: PRE_PRV33,
+  },
+  {
+    id: "opener-late-frame-light",
+    kind: "frame",
+    row: "home/opener",
+    board: "range-light-desktop.dc.html",
+    theme: "light",
+    key: "light/tab-sites",
+    base: PRE_PRV33,
+  },
+] as const;
+type TimingCase = (typeof TIMING_CASES)[number];
+
+/** The pinned runtime, or null when .cache/boards/ lacks it. */
+function pinnedRuntime33(): Buffer | null {
+  const file = path.join(ROOT, ".cache/boards/support.js");
+  if (!existsSync(file)) return null;
+  const bytes = readFileSync(file);
+  const pin = readJson<Manifest>(path.join(BOARDS, "manifest.json")).runtime
+    .sha256;
+  return sha256(bytes) === pin ? bytes : null;
+}
+const NO_RUNTIME_33 = "the pinned canvas runtime is not in .cache/boards/";
+
+/**
+ * Skips a real board's capture on a busy host: the capture of a finished
+ * animation that still fills refuses to run there (`hostBusy`), as CI skips
+ * these for want of the pinned runtime.
+ */
+function skipWhenBusy() {
+  const busy = hostBusy();
+  test.skip(busy !== null, busy ?? "");
+}
+
+/**
+ * The guard's refusal as a regeneration prints it when it stops there: the
+ * trace of the HostBusyError fixRendering threw, with its load reading.
+ */
+const BUSY_STOP =
+  /^HostBusyError: (the host is busy \(1-minute load [^\n]*)\n\s+at fixRendering /m;
+
+/**
+ * Skips, as skipWhenBusy does, when a real board's regeneration stopped
+ * partway because the host became busy meanwhile (`hostBusy`): it exited
+ * with the guard's own status (HOST_BUSY_EXIT), not on a boards:regen error
+ * (a page error, whatever it says), and not killed or timed out.
+ */
+function skipWhenStoppedBusy(run: { status: number | null; stderr: string }) {
+  const busy =
+    run.status === HOST_BUSY_EXIT && !/^boards:regen: /m.test(run.stderr)
+      ? BUSY_STOP.exec(run.stderr)
+      : null;
+  test.skip(busy !== null, busy?.[1] ?? "");
+}
+
+/**
+ * A direct capture, skipped as skipWhenBusy does when the guard refused it
+ * because the host became busy meanwhile (HostBusyError); any other error
+ * fails.
+ */
+async function skipWhenRefused<T>(capture: Promise<T>): Promise<T> {
+  try {
+    return await capture;
+  } catch (e) {
+    test.skip(e instanceof HostBusyError, (e as Error).message);
+    throw e;
+  }
+}
+
+/**
+ * A loaded host, for a new page: the page draws frames all the time, and
+ * every request for a full-page shot (raw or through Playwright) waits
+ * SLOW_SHOT_MS before it goes out, long enough for the page's own late
+ * rendering to land first. Returns what undoes it.
+ */
+async function loadedHost(
+  ctx: Awaited<ReturnType<Browser["newContext"]>>,
+  page: Page
+): Promise<() => void> {
+  await page.addInitScript(() => {
+    const loop = () => requestAnimationFrame(loop);
+    loop();
+  });
+  const session = await ctx.newCDPSession(page);
+  const cdp = Object.getPrototypeOf(session) as {
+    send: (method: string, params?: Record<string, unknown>) => unknown;
+  };
+  await session.detach();
+  const send = cdp.send;
+  cdp.send = async function (this: unknown, method, params) {
+    if (method === "Page.captureScreenshot" && params?.captureBeyondViewport)
+      await new Promise((r) => setTimeout(r, SLOW_SHOT_MS));
+    return send.call(this, method, params);
+  };
+  const shots = Object.getPrototypeOf(page) as {
+    screenshot: Page["screenshot"];
+  };
+  const screenshot = shots.screenshot;
+  shots.screenshot = async function (this: Page, opts) {
+    if (opts?.fullPage) await new Promise((r) => setTimeout(r, SLOW_SHOT_MS));
+    return screenshot.call(this, opts);
+  };
+  return () => {
+    cdp.send = send;
+    shots.screenshot = screenshot;
+  };
+}
+
+/** Applies a host speed to a new page; returns what undoes it. */
+async function hostSpeed(
+  ctx: Awaited<ReturnType<Browser["newContext"]>>,
+  page: Page,
+  condition: (typeof PILE_CONDITIONS)[number]
+): Promise<() => void> {
+  if (condition === "never behind") {
+    const cdp = await ctx.newCDPSession(page);
+    await cdp.send("Animation.enable");
+    await cdp.send("Animation.setPlaybackRate", { playbackRate: 0.01 });
+    return () => {};
+  }
+  await page.addInitScript(() => {
+    const loop = () => requestAnimationFrame(loop);
+    loop();
+  });
+  const proto = Object.getPrototypeOf(page.locator("html")) as {
+    click: Locator["click"];
+  };
+  const click = proto.click;
+  proto.click = async function (this: Locator, ...args) {
+    await new Promise((r) => setTimeout(r, SLOW_CLICK_MS));
+    return click.apply(this, args);
+  };
+  return () => {
+    proto.click = click;
+  };
+}
+
+/**
+ * A page that runs Holly's pile script as the range boards carry it: the
+ * board's own lines, from her treats to the `holly` object it draws (the
+ * layout array, the depth, the tuck and untuck animations and the turns),
+ * on six prints with the board's 220 ms transform transition and the
+ * board's tuck keyframes. It carries both the board's and the site's row
+ * selector, and a theme toggle, so it is captured as a board and as a site.
+ */
+function pileFixture(): string {
+  const board = readFileSync(
+    path.join(BOARDS, "range-light-desktop.dc.html"),
+    "utf8"
+  );
+  const lines = board.split("\n");
+  const from = lines.findIndex((l) => l.includes("const treats = st.treats"));
+  const give = lines.findIndex(
+    (l, i) => i > from && l.includes("give: () => hTurn(")
+  );
+  expect(from, "the board's pile script").toBeGreaterThan(0);
+  expect(give, "the board's pile script ends").toBeGreaterThan(from);
+  const script = lines.slice(from, give + 2).join("\n");
+  expect(script.trimEnd().endsWith("};"), "the holly object closes").toBe(true);
+  // Every range board carries the same pile.
+  for (const other of ["range-dark-desktop.dc.html", "range-phone.dc.html"])
+    expect(
+      readFileSync(path.join(BOARDS, other), "utf8"),
+      `${other} carries the same pile script`
+    ).toContain(script);
+  const keyframes = board.match(/@keyframes (?:un)?tuck-[ab]\{.*\}\}/g) ?? [];
+  expect(keyframes, "the tuck keyframes").toHaveLength(4);
+  const transition = "transition: transform 220ms ease;";
+  const prints = board.match(/<img src="img\/holly-[^>]*>/g) ?? [];
+  expect(prints, "six prints").toHaveLength(6);
+  for (const p of prints) expect(p).toContain(transition);
+  const photo =
+    "data:image/svg+xml," +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600"><rect width="600" height="600" fill="#8a7"/></svg>'
+    );
+  const imgs = prints
+    .map(
+      (_, i) =>
+        `<img src="${photo}" alt="" width="600" height="600" data-print="${i}" style="position: absolute; top: 0.75rem; left: 0.75rem; display: block; width: calc(100% - 1.5rem); height: calc(100% - 1.5rem); box-sizing: border-box; ${transition}">`
+    )
+    .join("\n      ");
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Pile</title>
+<style>
+:root { --ink: #1a1a1a; --paper: #fbfaf7; }
+:root.dark { --ink: #f2f0ea; --paper: #141414; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/24px sans-serif; }
+${keyframes.join("\n")}
+</style></head>
+<body>
+<header><button type="button" id="theme"></button></header>
+<main>
+  <section aria-labelledby="holly-title" data-board-section="home/holly" style="padding: 40px;">
+    <h2 id="holly-title">Holly</h2>
+    <div role="group" aria-label="Photos of Holly" style="position: relative; width: 13rem; height: 13rem;">
+      ${imgs}
+    </div>
+    <button type="button" id="prev" aria-label="Previous photo of Holly">&lsaquo;</button>
+    <p id="counter" aria-live="polite"></p>
+    <button type="button" id="next" aria-label="Next photo of Holly">&rsaquo;</button>
+  </section>
+</main>
+<script>
+(() => {
+  let st = {};
+  let dark = location.search.includes("theme=dark");
+  const set = (patch) => {
+    st = Object.assign({}, st, patch);
+    draw();
+  };
+  const view = () => {
+${script}
+    return holly;
+  };
+  let holly;
+  const theme = document.getElementById("theme");
+  function draw() {
+    holly = view();
+    document.querySelectorAll("[data-print]").forEach((img, i) => {
+      img.alt = holly["alt" + i];
+      img.style.zIndex = holly["z" + i];
+      img.style.transform = holly["tf" + i];
+      img.style.animation = holly["an" + i];
+    });
+    document.getElementById("counter").textContent = holly.counter;
+    document.documentElement.classList.toggle("dark", dark);
+    theme.textContent = dark ? "Switch to the light theme" : "Switch to the dark theme";
+  }
+  draw();
+  document.getElementById("prev").addEventListener("click", () => holly.prev());
+  document.getElementById("next").addEventListener("click", () => holly.next());
+  theme.addEventListener("click", () => {
+    dark = !dark;
+    draw();
+  });
+})();
+</script>
+</body></html>
+`;
+}
+
+test("PRV-33 changes only scoped paths", () => {
+  chromiumOnly();
+  const range = prRange();
+  test.skip(!range, "a build without PR_HEAD_SHA has no PR to judge");
+  const { base, head } = range!;
+  test.skip(
+    existsAt(base, TICKET_33),
+    `${base} already holds ${TICKET_33}: PRV-33's scope is checked on its own PR`
+  );
+  expect(existsAt(head, TICKET_33), "the PR adds its ticket").toBe(true);
+  const changed = git([
+    "diff",
+    "--name-only",
+    "--no-renames",
+    `${base}...${head}`,
+  ])
+    .split("\n")
+    .filter(Boolean);
+  const scope =
+    /^(scripts\/boards\/|e2e\/fidelity-harness\.spec\.ts$|docs\/boards\/spec\.json$|docs\/boards\/ref\/|docs\/tickets\/PRV-33\.md$)/;
+  expect(
+    changed.filter((f) => !scope.test(f)),
+    "outside Scope"
+  ).toEqual([]);
+
+  // Tolerances (compare.ts), row definitions (sections.json), the
+  // deviations register and the manifest equal the base.
+  for (const f of [
+    "scripts/boards/compare.ts",
+    "docs/boards/sections.json",
+    "docs/boards/deviations.md",
+    "docs/boards/manifest.json",
+  ])
+    expect(git(["rev-parse", `${head}:${f}`]), f).toBe(
+      git(["rev-parse", `${base}:${f}`])
+    );
+
+  // The root-cause record lists every capture whose values may change.
+  const record = git(["show", `${head}:${TICKET_33}`]);
+  for (const [row, { states, boards }] of Object.entries(PRV33_MOTION))
+    expect(record, `the record lists ${row}`).toContain(
+      `\`${row}\`: ${states.map((s) => `\`${s}\``).join(", ")} on ${boards
+        .map((b) => `\`${b}\``)
+        .join(", ")}.`
+    );
+  expect(record, "the record lists the opener's captures").toContain(
+    `\`home/opener\`: every \`${PRV33_OPENER.state}\` capture on ${PRV33_OPENER.boards
+      .map((b) => `\`${b}\``)
+      .join(", ")}.`
+  );
+
+  /** The state a capture key reaches: its theme, variant and -rm dropped. */
+  const stateOf = (key: string) =>
+    key
+      .slice(key.indexOf("/") + 1)
+      .replace(/-rm$/, "")
+      .split("+")[0];
+  const motionListed = (board: string, row: string | null, key: string) =>
+    row !== null &&
+    !!PRV33_MOTION[row]?.boards.includes(board) &&
+    PRV33_MOTION[row].states.includes(stateOf(key));
+  const openerListed = (board: string, key: string) =>
+    (PRV33_OPENER.boards as readonly string[]).includes(board) &&
+    stateOf(key) === PRV33_OPENER.state;
+  /** A capture with what the record lets change left out. */
+  const rest = (board: string, key: string, capture: Capture) => {
+    const rows = { ...capture.rows };
+    const opener = rows["home/opener"];
+    if (opener && openerListed(board, key)) {
+      const kept: Partial<RowMeasure> = { ...opener };
+      delete kept.shot;
+      delete kept.shotSha;
+      rows["home/opener"] = kept as RowMeasure;
+    }
+    return JSON.stringify({
+      ...capture,
+      rows,
+      motion: capture.motion.filter((m) => !motionListed(board, m.row, key)),
+    });
+  };
+  // Each side must pack back to its own bytes, so nothing the comparison
+  // below cannot see is in either file.
+  const specAt = (sha: string) => {
+    const text = git(["show", `${sha}:docs/boards/spec.json`]);
+    const spec = unpackSpec(text);
+    expect(packSpec(spec), `${sha}: spec.json packs back to its bytes`).toBe(
+      text
+    );
+    return spec;
+  };
+  const was = specAt(base);
+  const now = specAt(head);
+  const { boards: wasBoards, ...wasTop } = was;
+  const { boards: nowBoards, ...nowTop } = now;
+  expect(JSON.stringify(nowTop), "the spec's top level").toBe(
+    JSON.stringify(wasTop)
+  );
+  expect(Object.keys(nowBoards)).toEqual(Object.keys(wasBoards));
+  const stray: string[] = [];
+  for (const [board, b] of Object.entries(nowBoards)) {
+    const { captures: ca, ...restA } = wasBoards[board];
+    const { captures: cb, ...restB } = b;
+    if (JSON.stringify(restA) !== JSON.stringify(restB)) stray.push(board);
+    expect(Object.keys(cb), board).toEqual(Object.keys(ca));
+    for (const [key, capture] of Object.entries(cb))
+      if (rest(board, key, capture) !== rest(board, key, ca[key]))
+        stray.push(`${board} ${key}`);
+  }
+  expect(stray, "spec.json changes outside the recorded captures").toEqual([]);
+
+  // A reference file may be added, removed or changed only when every
+  // capture that names it, at the base or the head, is a listed opener
+  // capture's opener shot.
+  const namedBy = new Map<string, string[]>();
+  for (const spec of [was, now])
+    for (const [board, b] of Object.entries(spec.boards))
+      for (const [key, capture] of Object.entries(b.captures))
+        for (const [row, m] of Object.entries(capture.rows))
+          if (m?.shot)
+            namedBy.set(m.shot, [
+              ...(namedBy.get(m.shot) ?? []),
+              row === "home/opener" && openerListed(board, key)
+                ? "listed"
+                : `${board} ${key} ${row}`,
+            ]);
+  const refs = changed.filter((f) => f.startsWith("docs/boards/ref/"));
+  const unlisted = refs.filter((f) => {
+    const users = namedBy.get(f.slice("docs/boards/".length)) ?? [];
+    return !users.length || users.some((u) => u !== "listed");
+  });
+  expect(unlisted, "reference files outside the recorded captures").toEqual([]);
+});
+
+/** PRV-33's ticket, with the root-cause records. */
+const TICKET_33 = "docs/tickets/PRV-33.md";
+
+/**
+ * The repeated-click captures PRV-33's root-cause record lists: on these
+ * boards, these states' recorded motion of the row may change.
+ */
+const PRV33_MOTION: Record<
+  string,
+  { states: readonly string[]; boards: readonly string[] }
+> = {
+  "home/holly": {
+    states: ["holly-3", "holly-4", "holly-5", "holly-6"],
+    boards: [
+      "range-light-desktop.dc.html",
+      "range-dark-desktop.dc.html",
+      "range-phone.dc.html",
+    ],
+  },
+  "seth/photos": {
+    states: ["gallery-3", "gallery-4"],
+    boards: ["range-profile-seth-desktop.dc.html", "pages-seth-phone.dc.html"],
+  },
+  "christine/photos": {
+    states: ["gallery-3", "gallery-4"],
+    boards: [
+      "range-profile-christine-desktop.dc.html",
+      "pages-christine-phone.dc.html",
+    ],
+  },
+  "post-life/gallery": {
+    states: ["gallery-3", "gallery-4", "gallery-5", "gallery-6"],
+    boards: [
+      "pages-post-life-desktop.dc.html",
+      "pages-post-life-phone.dc.html",
+    ],
+  },
+};
+
+/** The opener captures PRV-33's record lists: their opener shot may change. */
+const PRV33_OPENER = {
+  state: "tab-sites",
+  boards: ["range-light-desktop.dc.html", "range-dark-desktop.dc.html"],
+} as const;
+
+/** PRV-36's ticket: its PR-boundary checks run on the PR that adds it. */
+const PRV36_TICKET = "docs/tickets/PRV-36.md";
+const PRV36_ONLY = "PRV-36's checks run on the PR that adds its ticket";
+/** The paths PRV-36's PR may change, beside the range boards' ref/ files. */
+const PRV36_SCOPE = [
+  "docs/boards/deviations.md",
+  "docs/boards/sections.json",
+  "docs/boards/spec.json",
+  "e2e/fidelity-harness.spec.ts",
+  PRV36_TICKET,
+];
+/**
+ * The main commit PRV-36 rebased onto (PRV-5's merge, after PRV-34), where
+ * AC6 counts its keys.
+ */
+const PRV36_COUNTED_BASE = "9804df42b0a2941ca81fbf58294fba17fa7ab3ad";
+/** The capture keys D19 adds at PRV36_COUNTED_BASE (AC6). */
+const PRV36_ADDED_AT_COUNTED_BASE = 120;
+/**
+ * The interiors D19 covers and the states each is drawn and compared in
+ * (each with its reduced-motion variant), the same at 1440 and 390.
+ */
+const D19_CELLS: Record<string, string[]> = {
+  "home/plate-finance-interior": ["tab-finance", "plate-next"],
+  "home/plate-sites-interior": ["tab-sites"],
+  "home/plate-testing-interior": ["tab-testing", "plate-prev"],
+};
+const D19_INTERIORS = Object.keys(D19_CELLS);
+/** The lab interiors: their plates draw no credit line, so D19 skips them. */
+const LAB_INTERIORS = [
+  "home/plate-mobile-interior",
+  "home/plate-ai-interior",
+  "home/plate-3d-interior",
+];
+/** D19's line in the register, exactly as signed (owner, 2026-12-02). */
+const D19_ROW =
+  '| D19 | home/plate-finance-interior, home/plate-sites-interior, home/plate-testing-interior | tab-finance, tab-finance-rm, plate-next, plate-next-rm, tab-sites, tab-sites-rm, tab-testing, tab-testing-rm, plate-prev, plate-prev-rm | 1440, 390 | light, dark | `later` | `a[href="#seth"], a[href="#christine"]` | `text` | each plate\'s credit line ships as plain text until PRV-8 links the names (owner, 2026-12-02: "Only the three with the line") | owner, 2026-12-02 | PRV-8 |';
+/** D19 as the owner signed it (2026-12-02): every cell, its expiry included. */
+const D19_SIGNED: Deviation = {
+  id: "D19",
+  section: D19_INTERIORS,
+  state: Object.values(D19_CELLS)
+    .flat()
+    .flatMap((s) => [s, `${s}-rm`]),
+  width: ["1440", "390"],
+  theme: ["light", "dark"],
+  property: "later",
+  board: 'a[href="#seth"], a[href="#christine"]',
+  built: "text",
+  from: 'each plate\'s credit line ships as plain text until PRV-8 links the names (owner, 2026-12-02: "Only the three with the line")',
+  accepted: "owner, 2026-12-02",
+  expires: "PRV-8",
+};
+/** The later entry each D19 interior carries, as the Dashboards plate's. */
+const D19_ENTRY: Later = {
+  ticket: "PRV-8",
+  hide: [{ selector: 'a[href="#seth"], a[href="#christine"]', mode: "unwrap" }],
+};
+
+/** Whether the run is PRV-36's PR: its head adds the ticket. */
+const onPrv36 = (range: PrRange | null) =>
+  !!range &&
+  !existsAt(range.base, PRV36_TICKET) &&
+  existsAt(range.head, PRV36_TICKET);
+
+/** How a register's D19 differs from the signed row, one line per cell. */
+function d19Problems(deviations: Deviation[]): string[] {
+  const d = deviations.find((x) => x.id === "D19");
+  if (!d) return ["D19 is not in the register"];
+  return (Object.keys(D19_SIGNED) as (keyof Deviation)[])
+    .filter((k) => JSON.stringify(d[k]) !== JSON.stringify(D19_SIGNED[k]))
+    .map(
+      (k) =>
+        `D19 ${k}: expected ${JSON.stringify(D19_SIGNED[k])}, got ${JSON.stringify(d[k])}`
+    );
+}
+
+/**
+ * Where D19's line sits: after D16's, as the register's last row (rows
+ * added before it, such as PRV-34's D17, keep their place).
+ */
+function d19PlaceProblems(lines: string[]): string[] {
+  const at = lines.indexOf(D19_ROW);
+  const d16 = lines.findIndex((l) => l.startsWith("| D16 |"));
+  const out: string[] = [];
+  if (at < 0) return ["deviations.md: D19's signed line is missing"];
+  if (d16 < 0 || d16 > at) out.push("deviations.md: D19 does not follow D16");
+  if (lines[at + 1]?.startsWith("|"))
+    out.push("deviations.md: D19 is not the register's last row");
+  return out;
+}
+
+/** Every D19 cell: interior, width, theme and state (reduced motion too). */
+function d19Cells() {
+  const out: {
+    id: string;
+    width: Width;
+    theme: Theme;
+    state: string;
+    rm: boolean;
+  }[] = [];
+  for (const id of D19_INTERIORS)
+    for (const width of WIDTHS)
+      for (const theme of THEMES)
+        for (const state of D19_CELLS[id])
+          for (const rm of [false, true])
+            out.push({ id, width, theme, state, rm });
+  return out;
+}
+
+/** Sections with D19's three later entries taken out, as at PRV-36's base. */
+function withoutD19(sections: Sections): Sections {
+  const out = structuredClone(sections);
+  for (const row of out.rows) {
+    if (!D19_INTERIORS.includes(row.id) || !row.later) continue;
+    row.later = row.later.filter(
+      (l) => JSON.stringify(l) !== JSON.stringify(D19_ENTRY)
+    );
+    if (!row.later.length) delete row.later;
+  }
+  return out;
+}
+
+/** A capture key's parts: theme, state, pending deviations, reduced motion. */
+function keyParts(key: string) {
+  const m = /^([^/]+)\/(.+?)(?:\+pre-([^-]+))?(-rm)?$/.exec(key);
+  if (!m) throw new Error(`not a capture key: ${key}`);
+  return {
+    theme: m[1],
+    state: m[2],
+    pending: m[3]?.split("+") ?? [],
+    rm: !!m[4],
+  };
+}
+
+const isCredit = (k: KeyMeasure) =>
+  k.key.startsWith("control:") &&
+  (k.label === "Seth" || k.label === "Christine");
+
+/**
+ * How an interior's entry in a D19 variant differs from its twin's (the same
+ * key without D19), beyond losing the Seth and Christine controls and the
+ * gaps they make: its copy, order and what it shows are the twin's, its box
+ * and every other key within the key tolerance, the remaining controls
+ * renumbered in order. The twin must link both names.
+ */
+function creditProblems(
+  at: string,
+  was: RowMeasure | null | undefined,
+  now: RowMeasure | null | undefined
+): string[] {
+  if (!was || !now) return was || now ? [`${at}: drawn on one side only`] : [];
+  const out: string[] = [];
+  const labels = was.keys.filter(isCredit).map((k) => k.label);
+  if (labels.join(",") !== "Seth,Christine")
+    out.push(`${at}: the twin links [${labels.join(", ")}]`);
+  if (now.keys.some(isCredit)) out.push(`${at}: still counts a credit link`);
+  if (now.copy !== was.copy) out.push(`${at}: its copy differs`);
+  if (now.order !== was.order) out.push(`${at}: its order differs`);
+  if (JSON.stringify(now.shows) !== JSON.stringify(was.shows))
+    out.push(`${at}: what it shows differs`);
+  if (now.box.some((v, i) => Math.abs(v - was.box[i]) > TOLERANCE.key))
+    out.push(`${at}: its box moves`);
+  let control = 0;
+  const want = was.keys
+    .filter((k) => !isCredit(k))
+    .map((k) =>
+      k.key.startsWith("control:") ? { ...k, key: `control:${control++}` } : k
+    );
+  if (want.length !== now.keys.length)
+    out.push(`${at}: ${now.keys.length} keys, want ${want.length}`);
+  want.forEach((w, i) => {
+    const k = now.keys[i];
+    if (!k) return;
+    const rest = (x: KeyMeasure) => JSON.stringify({ ...x, box: null });
+    if (rest(k) !== rest(w)) out.push(`${at} ${w.key} ${w.label}: differs`);
+    else if (keyDrift(w, k).length)
+      out.push(
+        `${at} ${w.key} ${w.label}: moves on ${keyDrift(w, k).join(", ")}`
+      );
+  });
+  return out;
+}
+
+/**
+ * A parent row's shot in a D19 variant and its twin's, with the interior's
+ * credit line in the shot's pixels: the one place the two may differ.
+ */
+interface UnderlinePair {
+  at: string;
+  shot: string;
+  twinShot: string;
+  credit: [number, number, number, number];
+}
+
+/** The rows whose shots draw an interior: the range and its plate. */
+const d19Parents = (interior: string) => [
+  "home/range",
+  interior.replace(/-interior$/, ""),
+];
+
+/**
+ * AC3 on committed references: every capture key the plan adds with D19
+ * pending, against its twin (the same key without D19). The D19 interiors,
+ * in their listed cells, lose only the credit links (creditProblems). The
+ * rows whose shots draw that interior (the range and its plate) equal the
+ * twin's in every field but `shot` and `shotSha`; where their shots differ,
+ * the pair is returned for the pixel check (underlineProblems). Every other
+ * entry, and the capture's motion, palette and frame, equal the twin's byte
+ * for byte (amendment, 2026-12-02).
+ */
+function d19TwinProblems(inputs: BoardInputs): {
+  problems: string[];
+  pairs: UnderlinePair[];
+} {
+  const out: string[] = [];
+  const pairs = new Map<string, UnderlinePair>();
+  const noShot = (r: RowMeasure | null | undefined) =>
+    JSON.stringify(r, (k, v: unknown) =>
+      k === "shot" || k === "shotSha" ? undefined : v
+    );
+  for (const board of RANGE_BOARDS) {
+    const pin = inputs.manifest.boards[board];
+    const captures = inputs.spec.boards[board].captures;
+    for (const bt of boardThemes(inputs.sections, board, pin.width))
+      for (const plan of plannedCaptures(
+        inputs.sections,
+        bt,
+        inputs.register
+      )) {
+        if (!plan.pending.includes("D19")) continue;
+        const twinKey = keyWithout(plan.key, "D19");
+        const now = captures[plan.key];
+        const was = captures[twinKey];
+        const at = `${board} ${plan.key}`;
+        if (!now || !was) {
+          out.push(`${at}: ${now ? `no twin ${twinKey}` : "missing"}`);
+          continue;
+        }
+        const { rows: nowRows, ...nowRest } = now;
+        const { rows: wasRows, ...wasRest } = was;
+        if (JSON.stringify(nowRest) !== JSON.stringify(wasRest))
+          out.push(
+            `${at}: its motion, palette or frame differs from ${twinKey}`
+          );
+        const state = stateName(plan.state, { rm: plan.rm });
+        const inCell = (id: string) =>
+          D19_INTERIORS.includes(id) &&
+          D19_CELLS[id].flatMap((s) => [s, `${s}-rm`]).includes(state);
+        const interior = D19_INTERIORS.find((id) => inCell(id) && nowRows[id]);
+        for (const id of new Set([
+          ...Object.keys(wasRows),
+          ...Object.keys(nowRows),
+        ])) {
+          const now = nowRows[id];
+          const was = wasRows[id];
+          if (inCell(id)) out.push(...creditProblems(`${at} ${id}`, was, now));
+          else if (JSON.stringify(now) === JSON.stringify(was)) continue;
+          else if (
+            !interior ||
+            !d19Parents(interior).includes(id) ||
+            noShot(now) !== noShot(was)
+          )
+            out.push(`${at} ${id}: differs from ${twinKey}`);
+          else {
+            // The credit line in this row's shot: the interior's text key,
+            // moved from the interior's box into the parent's.
+            const line = nowRows[interior]!.keys.find(
+              (k) => k.label === CREDIT
+            );
+            if (!line || !now!.shot || !was!.shot) {
+              out.push(`${at} ${id}: its shot differs, no credit line`);
+              continue;
+            }
+            const box = nowRows[interior]!.box;
+            pairs.set(`${now!.shot} ${was!.shot}`, {
+              at: `${at} ${id}`,
+              shot: now!.shot,
+              twinShot: was!.shot,
+              credit: [
+                box[0] + line.box[0] - now!.box[0],
+                box[1] + line.box[1] - now!.box[1],
+                line.box[2],
+                line.box[3],
+              ],
+            });
+          }
+        }
+      }
+  }
+  return { problems: out, pairs: [...pairs.values()] };
+}
+
+/** At most this many pixels differ strongly: the two names' underlines. */
+const UNDERLINE_PIXELS = 90;
+/** A channel difference above this is drawn, not lossy re-encoding noise. */
+const UNDERLINE_LEVELS = 48;
+
+/**
+ * The pixel check on each parent pair: the two shots, decoded in Chromium,
+ * differ by more than UNDERLINE_LEVELS in at most UNDERLINE_PIXELS pixels,
+ * all in one pixel row inside the interior's credit line. Everything else
+ * is lossy WebP re-encoding noise below that level.
+ */
+async function underlineProblems(
+  browser: Browser,
+  pairs: UnderlinePair[],
+  file: (shot: string) => Buffer
+): Promise<string[]> {
+  const out: string[] = [];
+  const page = await browser.newPage();
+  try {
+    for (const p of pairs) {
+      const strong = await page.evaluate(
+        async ({ a, b, level }) => {
+          const decode = async (b64: string) => {
+            const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+            const bmp = await createImageBitmap(
+              new Blob([bytes], { type: "image/webp" })
+            );
+            const canvas = new OffscreenCanvas(bmp.width, bmp.height);
+            const ctx = canvas.getContext("2d")!;
+            ctx.drawImage(bmp, 0, 0);
+            return ctx.getImageData(0, 0, bmp.width, bmp.height);
+          };
+          const x = await decode(a);
+          const y = await decode(b);
+          if (x.width !== y.width || x.height !== y.height)
+            return { size: false, n: 0, x0: 0, y0: 0, x1: 0, y1: 0 };
+          let n = 0;
+          let [x0, y0, x1, y1] = [Infinity, Infinity, -1, -1];
+          for (let i = 0; i < x.data.length; i += 4) {
+            let d = 0;
+            for (let c = 0; c < 3; c++)
+              d = Math.max(d, Math.abs(x.data[i + c] - y.data[i + c]));
+            if (d <= level) continue;
+            n++;
+            const px = (i / 4) % x.width;
+            const py = Math.floor(i / 4 / x.width);
+            [x0, y0] = [Math.min(x0, px), Math.min(y0, py)];
+            [x1, y1] = [Math.max(x1, px), Math.max(y1, py)];
+          }
+          return { size: true, n, x0, y0, x1, y1 };
+        },
+        {
+          a: file(p.shot).toString("base64"),
+          b: file(p.twinShot).toString("base64"),
+          level: UNDERLINE_LEVELS,
+        }
+      );
+      const [cx, cy, cw, ch] = p.credit;
+      if (!strong.size) out.push(`${p.at}: its shot's size differs`);
+      else if (strong.n > UNDERLINE_PIXELS)
+        out.push(`${p.at}: ${strong.n} pixels differ strongly`);
+      else if (
+        strong.n &&
+        (strong.y0 !== strong.y1 ||
+          strong.x0 < cx ||
+          strong.x1 > cx + cw ||
+          strong.y0 < cy ||
+          strong.y1 > cy + ch)
+      )
+        out.push(
+          `${p.at}: strong pixels ${strong.x0},${strong.y0}-${strong.x1},${strong.y1} outside the credit line ${p.credit.join(",")} or over several rows`
+        );
+    }
+  } finally {
+    await page.close();
+  }
+  return out;
+}
+
+/**
+ * What PRV-36's PR changed in the committed references, judged with each
+ * side's own planner: the boards whose plans differ, the capture keys the
+ * head adds, the shots it re-files, and every problem. Only D19 variants are
+ * added (each with D19 pending); no capture is dropped or re-planned; every
+ * pre-existing capture equals the base's apart from re-filed shot paths. A
+ * shot is re-filed only where regen now makes the same bytes first in a D19
+ * variant, so the file is named after that variant (and the row of it that
+ * draws the image first): same digest, same bytes, a path the base did not
+ * have. Every file under the range boards'
+ * ref/ is one a capture names; unaffected boards equal the base. `plant`
+ * edits the head's spec and blobs first, for planted defects.
+ */
+function prv36Changes(
+  range: PrRange,
+  plant?: (spec: SpecFile, blobs: Map<string, string>) => void
+) {
+  const fork = forkOf(range);
+  const base = inputsAt(fork);
+  const head = inputsAt(range.head);
+  const before = plansOnce(fork);
+  const after = plansOnce(range.head);
+  const boards = Object.keys(head.manifest.boards).sort();
+  const affected = boards.filter(
+    (b) => JSON.stringify(before[b]) !== JSON.stringify(after[b])
+  );
+  const added: Record<string, string[]> = {};
+  const moved: string[] = [];
+  const problems: string[] = [];
+  const baseBlobs = refBlobs(fork);
+  const headBlobs = refBlobs(range.head);
+  plant?.(head.spec, headBlobs);
+  const prefix = (board: string) => `ref/${board.replace(/\.dc\.html$/, "")}/`;
+  for (const board of boards) {
+    if (!affected.includes(board)) {
+      if (
+        JSON.stringify(head.spec.boards[board]) !==
+        JSON.stringify(base.spec.boards[board])
+      )
+        problems.push(`${board}: its spec.json entry differs from the base`);
+      for (const f of new Set([...baseBlobs.keys(), ...headBlobs.keys()]))
+        if (
+          f.startsWith(prefix(board)) &&
+          baseBlobs.get(f) !== headBlobs.get(f)
+        )
+          problems.push(`${f}: differs from the base`);
+      continue;
+    }
+    const pin = head.manifest.boards[board];
+    const { captures: was, ...wasMeta } = base.spec.boards[board];
+    const { captures: now, ...nowMeta } = head.spec.boards[board];
+    if (JSON.stringify(nowMeta) !== JSON.stringify(wasMeta))
+      problems.push(`${board}: its pins or photos differ from the base`);
+    added[board] = Object.keys(after[board]).filter(
+      (k) => !(k in before[board])
+    );
+    for (const k of Object.keys(before[board]))
+      if (!(k in after[board]))
+        problems.push(`${board} ${k}: no longer planned`);
+      else if (after[board][k] !== before[board][k])
+        problems.push(`${board} ${k}: re-planned`);
+    for (const k of added[board]) {
+      const { plan } = JSON.parse(after[board][k]) as { plan: PlannedCapture };
+      if (!plan.pending.includes("D19"))
+        problems.push(`${board} ${k}: added without D19 pending`);
+      if (!(keyWithout(k, "D19") in before[board]))
+        problems.push(`${board} ${k}: its twin is not planned at the base`);
+      if (!now[k]) problems.push(`${board} ${k}: planned, not in spec.json`);
+    }
+    for (const k of Object.keys(now))
+      if (!(k in was) && !added[board].includes(k))
+        problems.push(`${board} ${k}: in spec.json, not an added variant`);
+    for (const k of Object.keys(was)) {
+      if (!now[k]) {
+        problems.push(`${board} ${k}: dropped from spec.json`);
+        continue;
+      }
+      if (withoutPaths(now[k]) !== withoutPaths(was[k]))
+        problems.push(`${board} ${k}: its entry differs from the base`);
+      for (const [id, row] of Object.entries(now[k].rows)) {
+        const old = was[k].rows[id];
+        if (!row?.shot || !old?.shot) continue;
+        if (row.shot === old.shot) {
+          if (headBlobs.get(row.shot) !== baseBlobs.get(old.shot))
+            problems.push(
+              `${board} ${k} ${id}: ${row.shot} differs from the base`
+            );
+          continue;
+        }
+        const label = (key: string) => key.slice(key.indexOf("/") + 1);
+        // A D19 variant names the file: regen keeps one file per image on
+        // a board, named after the first row and capture that draws it.
+        const namedAfterVariant = added[board].some(
+          (a) =>
+            a.startsWith(`${keyParts(k).theme}/`) &&
+            Object.entries(now[a]?.rows ?? {}).some(
+              ([rid, r]) =>
+                r?.shot === row.shot &&
+                row.shot ===
+                  refPath(board, rid, label(a), pin.width, keyParts(a).theme)
+            )
+        );
+        if (
+          baseBlobs.has(row.shot) ||
+          !namedAfterVariant ||
+          headBlobs.get(row.shot) !== baseBlobs.get(old.shot)
+        )
+          problems.push(
+            `${board} ${k} ${id}: re-filed ${old.shot} -> ${row.shot} is not a D19 variant's same bytes`
+          );
+        else moved.push(`${board} ${k} ${id}`);
+      }
+    }
+    // Every file under this board's ref/ is named by a capture.
+    const named = new Set(
+      Object.values(now).flatMap((c) =>
+        Object.values(c.rows)
+          .map((r) => r?.shot)
+          .filter((f): f is string => !!f)
+      )
+    );
+    for (const f of headBlobs.keys())
+      if (f.startsWith(prefix(board)) && !named.has(f))
+        problems.push(`${f}: no capture names it`);
+    for (const f of named)
+      if (!headBlobs.has(f)) problems.push(`${f}: named, not committed`);
+  }
+  return { fork, base, head, affected, added, moved, problems };
+}
+
+/**
+ * What PRV-36's diff changes beyond its scope: a path outside it; any
+ * register line but D19's, or D19's off its signed text or place (after
+ * D16, the register's last row); and any sections.json change but the three interiors' later
+ * entries, each exactly the Dashboards plate's.
+ */
+function prv36ScopeProblems(diff: {
+  files: string[];
+  baseRegister: string;
+  headRegister: string;
+  baseSections: Sections;
+  headSections: Sections;
+}): string[] {
+  const out: string[] = [];
+  const refDirs = RANGE_BOARDS.map(
+    (b) => `docs/boards/ref/${b.replace(/\.dc\.html$/, "")}/`
+  );
+  if (!diff.files.includes(PRV36_TICKET))
+    out.push(`${PRV36_TICKET}: not added`);
+  for (const f of diff.files)
+    if (!PRV36_SCOPE.includes(f) && !refDirs.some((d) => f.startsWith(d)))
+      out.push(`${f}: outside PRV-36's scope`);
+  const was = diff.baseRegister.split("\n");
+  const now = diff.headRegister.split("\n");
+  const at = now.indexOf(D19_ROW);
+  if (at < 0 || now.lastIndexOf(D19_ROW) !== at)
+    out.push("deviations.md: D19's signed line is not there once");
+  else out.push(...d19PlaceProblems(now));
+  if (JSON.stringify(now.filter((l) => l !== D19_ROW)) !== JSON.stringify(was))
+    out.push("deviations.md: changes beyond D19's line");
+  for (const id of D19_INTERIORS) {
+    const row = diff.headSections.rows.find((r) => r.id === id);
+    if (JSON.stringify(row?.later) !== JSON.stringify([D19_ENTRY]))
+      out.push(`sections.json ${id}: its later list is not D19's entry`);
+  }
+  if (!isDeepStrictEqual(withoutD19(diff.headSections), diff.baseSections))
+    out.push("sections.json: changes beyond D19's later entries");
+  return out;
+}
+
+/** The worktrees of this repository: path and checked-out commit. */
+function worktrees(): { path: string; head: string }[] {
+  return git(["worktree", "list", "--porcelain"])
+    .split("\n\n")
+    .map((block) => ({
+      path: /^worktree (.+)$/m.exec(block)?.[1] ?? "",
+      head: /^HEAD ([0-9a-f]{40})$/m.exec(block)?.[1] ?? "",
+    }))
+    .filter((w) => w.path && w.head);
 }
