@@ -8219,6 +8219,15 @@ test.describe("fidelity harness", () => {
         )
       )
     ).toEqual([`${REGISTER}: changes beyond the rows kind and D18`]);
+    // Planted: D18 out of number order, ahead of D17, is reported.
+    const d18 = now.split("\n").find((l) => /^\|\s*D18\s*\|/.test(l))!;
+    expect(
+      prv35Problems(
+        changed,
+        was,
+        now.replace(`${d18}\n`, "").replace(d17, `${d18}\n${d17}`)
+      )
+    ).toEqual([`${REGISTER}: changes beyond the rows kind and D18`]);
     const head = show(range!.head, compareTs);
     expect(tolerances(head.replace("key: 2,", "key: 3,"))).not.toBe(
       tolerances(head)
@@ -9921,8 +9930,8 @@ const inPrv35Scope = (f: string) =>
 /**
  * What PRV-35's PR changes beyond its scope: each path outside it, and a
  * register that is not the base's text with the rows kind's description
- * added right before the catch-all property line and D18 added as the last
- * row.
+ * added right before the catch-all property line and D18 added in number
+ * order, right after D17.
  */
 function prv35Problems(changed: string[], was: string, now: string): string[] {
   const out = changed
@@ -9932,11 +9941,11 @@ function prv35Problems(changed: string[], was: string, now: string): string[] {
   const start = lines.findIndex((l) => l.startsWith("- `rows` rows"));
   const end = lines.findIndex((l, i) => i > start && !l.startsWith("  "));
   const row = lines.findIndex((l) => /^\|\s*D18\s*\|/.test(l));
-  const last = lines.map((l) => l.startsWith("|")).lastIndexOf(true);
   if (
     start < 0 ||
     !lines[end]?.startsWith("- Any other property") ||
-    row !== last ||
+    row < 1 ||
+    !/^\|\s*D17\s*\|/.test(lines[row - 1]) ||
     lines[row] !== D18_LINE ||
     lines.filter((_, i) => (i < start || i >= end) && i !== row).join("\n") !==
       was
