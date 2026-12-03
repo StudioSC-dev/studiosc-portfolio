@@ -1173,6 +1173,11 @@ test("credit lines link the people", async ({ page }, testInfo) => {
         await expect(credit, at).toHaveCount(0);
         continue;
       }
+      // A lab plate draws its demo but carries no credit line (D19, PRV-7).
+      if (RANGE_CATEGORIES[i].plate.kind === "lab") {
+        await expect(credit, at).toHaveCount(0);
+        continue;
+      }
       built++;
       for (const [name, id, full] of [
         ["Seth", "seth", "Seth Palileo"],

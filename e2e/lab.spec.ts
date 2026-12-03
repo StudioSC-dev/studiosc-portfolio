@@ -150,7 +150,7 @@ const PARENT_REASON =
   "the 3D plate's owner wording (D1, P7-3) wraps differently from the board; the parent rows follow the interior's accepted height (PRV-7 scope)";
 
 /**
- * The three edits outside PRV-7's own files its amendment allows
+ * The four edits outside PRV-7's own files its amendment allows
  * (orchestrator, 2026-12-03): each file, the test the edit sits in, and the
  * exact lines it removes and adds. Merging PRV-7 expires D12 and D14 and builds
  * the lab interiors, which those inherited tests had not foreseen.
@@ -200,6 +200,18 @@ const ALLOWED_EDITS = [
       "          .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)",
       "          .map((a) => a.finished)",
       "      )",
+    ],
+  },
+  {
+    file: "e2e/people.spec.ts",
+    test: "credit lines link the people",
+    removed: [],
+    added: [
+      "      // A lab plate draws its demo but carries no credit line (D19, PRV-7).",
+      '      if (RANGE_CATEGORIES[i].plate.kind === "lab") {',
+      "        await expect(credit, at).toHaveCount(0);",
+      "        continue;",
+      "      }",
     ],
   },
 ] as const;
@@ -949,7 +961,7 @@ test("changes stay within PRV-7 scope", async ({ page }, testInfo) => {
   expect(
     outsideScope(files).filter((f) => !ALLOWED_EDITS.some((e) => e.file === f))
   ).toEqual([]);
-  // The amendment's three edits, exactly, each inside its own test.
+  // The amendment's four edits, exactly, each inside its own test.
   for (const edit of ALLOWED_EDITS) {
     if (!files.includes(edit.file)) continue;
     const diff = git([
