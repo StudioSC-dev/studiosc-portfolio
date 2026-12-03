@@ -1000,10 +1000,10 @@ function outsideScope(
   return problems;
 }
 
-/** The `redirects` block of next.config.ts, removed. */
+/** next.config.ts without the two resume redirects. */
 const withoutRedirects = (source: string) =>
   source.replace(
-    /\n {2}\/\/ The two resume[^\n]*\n {2}async redirects\(\) \{[\s\S]*?\n {2}\},/,
+    /\n {6}\/\/ The two resume[^\n]*(\n {6}\{\n {8}source: "\/resumes\/[a-z-]+\.pdf",[^}]*\},)+/,
     ""
   );
 
@@ -1244,7 +1244,8 @@ test("changes stay within PRV-10 scope", async ({
   const configBefore = git(["show", `${base}:next.config.ts`]);
   const configAfter = git(["show", `${head}:next.config.ts`]);
   expect(withoutRedirects(configAfter)).toBe(withoutRedirects(configBefore));
-  expect(configBefore).not.toContain("async redirects()");
+  expect(configBefore).not.toContain("/resumes/");
+  expect(configAfter).toContain("/resumes/seth-cv.pdf");
 
   // Every base URL answers as it did, and the shared navigation keeps every
   // link in order and gains only Seth and Christine.
