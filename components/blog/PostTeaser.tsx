@@ -26,7 +26,7 @@ export default function PostTeaser({
         {showReadingTime && post.readingTime
           ? ` · ${post.readingTime} min`
           : ""}
-        {` · ${post.category === "technical" ? "Technical" : "Non-Technical"}`}
+        {` · ${post.category === "work" ? "Technical" : "Non-Technical"}`}
       </p>
       <h3 className="mb-3 font-serif text-2xl leading-snug text-ink">
         {post.title}

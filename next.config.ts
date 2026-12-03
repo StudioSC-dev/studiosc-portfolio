@@ -61,6 +61,10 @@ const nextConfig: NextConfig = {
       },
     ],
   },
+  async redirects() {
+    // The combined list is retired: Writing is two views, and /blog opens the first.
+    return [{ source: "/blog", destination: "/blog/work", permanent: true }];
+  },
   async headers() {
     return [
       {
