@@ -62,6 +62,14 @@ Sol's diff audit of 6c90b2c came back NO-GO (5 critical, 3 warning). The orchest
 7. **Filtered-only local runs.** No code change; see Known gaps.
 8. **AC8 in both motion modes.** See the AC8 record below.
 
+### Final fix pass (Sol recheck r1, 2026-12-03)
+
+Sol's recheck of acabb36 confirmed sol#2, #3, #5, #6, #7 and #8 fixed and upheld sol#1 and sol#4, with three new warnings. The orchestrator's decisions, applied with no further audit; each planted case passes on acabb36 and fails here:
+
+- **sol#1.** A new post's identity must be a post of the site's content: `/blog/<slug>` for a post in `content/blog`. The site's root, an alias of the list page (`/blog/work/`) and any other path fail closed, and the section is compared as if unsigned. Planted in `a rows row still reports each kind of drift`: `href="/"` and `href="/blog/work/"` on the extra row.
+- **r1#1.** A count line's explicit `aria-label` must agree with its visible text, checked before the count is normalised; the visible text alone counts the rows. Planted in `a rows row allows posts the board doesn't draw`: `4 posts` shown with the label `3 posts`.
+- **r1#3.** Where the board's rows share neither of a role's edges, its left edge is still compared with the reference row's, as before the first fix round. Planted in the same test: a project at x 650 against board rows at x 700, 710 and 720.
+
 ### AC8 record (writer, 2026-12-03)
 
 Inputs: this branch at 9a93305 (the code head after these fixes; only this ticket changes after it), PRV-14's branch at d9a7d2b (its current head), and main at 9804df4. The scratch merge merges d9a7d2b into 9a93305, taking PRV-14's side of the five files that conflict with main's PRV-5 (`RangeHome.tsx`, `Plate.tsx`, `merged.json`, `urls.json`, `range.spec.ts`). It then adds three scratch-only commits:
@@ -162,5 +170,9 @@ Results, run with one worker and no retries:
 - Fixed-count selections (`home/writing`, the older/newer links in `post-*/more`) can change their copy when a post is added. This rule doesn't cover them; if one fails, that's a separate owner question.
 
 - A post removed from content still fails its board row by design (AC2). Removing a drawn post needs a new owner-signed row.
+
+- A right-aligned role's rendered text edge comes from a text range over the element, so a descendant element's box can hold the range's right edge fixed while its text moves (Sol, recheck r1, upheld sol#4). It needs deliberately constructed markup on our own site; PRV-14's project label is a plain link, whose padding case fails as it should.
+
+- An inline element wrapping the count text (`<p><span>4 posts</span></p>`) makes the span the count line, which is no key, so a correct count fails with `a count line that is a key, got none` (Sol, recheck r1, warning 2). That is a false failure, not hidden drift; PRV-14's real count markup passes AC8.
 
 - A `FIDELITY_ONLY` run narrowed to a filtered state alone doesn't capture the list's default state, so a correct count line is reported as `not measured` (Sol, diff audit round 1, warning 7). That is a false failure in a local mode, not hidden drift; CI always captures the default state.
