@@ -972,6 +972,26 @@
   ]);
 
   window.__fidelity = {
+    /**
+     * Resolves once the page has drawn on for at least `ms` and at least
+     * `frames` animation frames, if a finished animation still applies its
+     * end value on the page (one that fills); with none, at once. Resolves
+     * whether it waited.
+     */
+    drawOn(ms, frames) {
+      if (!document.getAnimations().some((a) => a.playState === "finished"))
+        return Promise.resolve(false);
+      return new Promise((done) => {
+        const until = performance.now() + ms;
+        let drawn = 0;
+        const frame = () =>
+          ++drawn >= frames && performance.now() >= until
+            ? done(true)
+            : requestAnimationFrame(frame);
+        requestAnimationFrame(frame);
+      });
+    },
+
     /** Starts a fresh motion record. */
     motionStart() {
       records.length = 0;
