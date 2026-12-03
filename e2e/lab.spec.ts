@@ -513,8 +513,12 @@ test("turntable", async ({ page, browser }, testInfo) => {
   await page.waitForTimeout(400);
   expect((await turn())?.time).toBeGreaterThan(resumed?.time ?? Infinity);
 
-  // Deselected, it stops; a paused cube stays paused when its plate returns.
+  // Deselected, it stops; a paused cube stays paused when its plate returns,
+  // at the angle it was held.
+  await page.waitForTimeout(700);
   await button.click();
+  await expect(button).toHaveText("Play");
+  const closedAt = await matrix();
   await pick(page, 0);
   await expect(root).toBeHidden();
   expect(await turn()).toBeNull();
@@ -522,6 +526,9 @@ test("turntable", async ({ page, browser }, testInfo) => {
   await expect(button).toHaveText("Play");
   await expect(button).toHaveAttribute("aria-pressed", "true");
   expect((await turn())?.state).toBe("paused");
+  expect(await matrix()).toBe(closedAt);
+  await page.waitForTimeout(300);
+  expect(await matrix()).toBe(closedAt);
   await button.click();
   await expect(button).toHaveText("Pause");
   expect((await turn())?.state).toBe("running");
