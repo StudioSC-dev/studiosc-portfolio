@@ -276,6 +276,64 @@ const decode = (html: string) =>
     .replace(/&quot;/g, '"')
     .replace(/&amp;/g, "&");
 
+/** The demo ids, in LABS order. */
+const DEMO_IDS = ["habit-tracker", "form-helper", "turntable"] as const;
+
+/**
+ * The production build's first-load chunks, by route, from its bundle stats
+ * (`.next/diagnostics/route-bundle-stats.json`), as served paths. A chunk in
+ * no route's first load is fetched on demand, as each demo's is.
+ */
+function firstLoadChunks(): Map<string, Set<string>> {
+  const stats = JSON.parse(
+    read(".next/diagnostics/route-bundle-stats.json")
+  ) as { route: string; firstLoadChunkPaths: string[] }[];
+  return new Map(
+    stats.map((r) => [
+      r.route,
+      new Set(
+        r.firstLoadChunkPaths.map((f) => f.replace(/^\.next\//, "/_next/"))
+      ),
+    ])
+  );
+}
+
+/** The same-origin pathnames a page links to. */
+const linkedPaths = (page: Page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll("a[href]")]
+      .map((a) => new URL((a as HTMLAnchorElement).href))
+      .filter((u) => u.origin === location.origin)
+      .map((u) => u.pathname)
+  );
+
+/**
+ * The framework traffic the home page may make at any moment: Next's prefetch
+ * of a route the page links to (marked Next-Router-Prefetch), and a first-load
+ * chunk of the page's own route or of a linked one. Anything else, a demo
+ * chunk among it, is not.
+ */
+function frameworkTraffic(linked: readonly string[]) {
+  const chunks = firstLoadChunks();
+  const routes = [...chunks.keys()].filter(
+    (route) =>
+      route === HOME_ROUTE ||
+      linked.some((p) =>
+        new RegExp(`^${route.replace(/\[[^\]]+\]/g, "[^/]+")}$`).test(p)
+      )
+  );
+  expect(routes).toContain(HOME_ROUTE);
+  const allowed = new Set(routes.flatMap((r) => [...chunks.get(r)!]));
+  const chunk = (pathname: string) => allowed.has(pathname);
+  const request = (r: Request) => {
+    const { pathname } = new URL(r.url());
+    return r.headers()["next-router-prefetch"]
+      ? linked.includes(pathname)
+      : chunk(pathname);
+  };
+  return { chunk, request };
+}
+
 // ===========================================================================
 
 test("all seven categories", async ({ page }, testInfo) => {
@@ -340,9 +398,17 @@ test("habit tracker", async ({ page }, testInfo) => {
 test("form helper", async ({ page, browser }, testInfo) => {
   chromiumOnly(testInfo);
   await open(page, 1440);
+  const loads: Request[] = [];
+  page.on("request", (request) => loads.push(request));
   await pick(page, 3);
   const root = demo(page, "form-helper");
   await expect(root).toBeVisible();
+  const framework = frameworkTraffic(await linkedPaths(page));
+  // The chunk this pick fetched for the demo: in no first load.
+  const demoChunk = loads
+    .map((r) => new URL(r.url()).pathname)
+    .find((p) => p.startsWith("/_next/static/") && !framework.chunk(p));
+  expect(demoChunk).toBeDefined();
   const draft = root.getByRole("button", { name: /^Draft/ });
   const stream = root.locator("[data-draft]");
   const announce = root.locator("[data-announce]");
@@ -404,26 +470,29 @@ test("form helper", async ({ page, browser }, testInfo) => {
   await expect(draft).toHaveText("Draft again");
   expect(await said()).toEqual([SCRIPT_A, SCRIPT_B, SCRIPT_A]);
 
-  // Nothing went over the network while drafting. Next's own prefetch of the
-  // footer's links (marked Next-Router-Prefetch, plus the route's static
-  // chunks) can land at any moment; it is the page's, not the demo's.
+  // Nothing went over the network while drafting, besides the framework
+  // traffic above, which can land at any moment and is the page's.
   const own = (all: Request[]) =>
     all
-      .filter(
-        (r) =>
-          !r.headers()["next-router-prefetch"] &&
-          !new URL(r.url()).pathname.startsWith("/_next/static/")
-      )
+      .filter((r) => !framework.request(r))
       .map((r) => new URL(r.url()).pathname);
   expect(own(requests)).toEqual([]);
-  // Control: a request the demo could make, planted from the page, is caught.
+  // Controls, each caught: a request the demo could make; a prefetch-marked
+  // request to a route the page does not link to; and the demo's own chunk.
+  expect(await linkedPaths(page)).not.toContain("/planted-route");
   const sent = requests.length;
-  await page.evaluate(() =>
-    fetch("/planted-draft", { method: "POST", body: "hi" }).catch(() => null)
+  await page.evaluate(
+    (chunk) =>
+      Promise.all([
+        fetch("/planted-draft", { method: "POST", body: "hi" }),
+        fetch("/planted-route", { headers: { "Next-Router-Prefetch": "1" } }),
+        fetch(`${chunk}?planted`),
+      ]).catch(() => null),
+    demoChunk!
   );
   await expect
-    .poll(() => own(requests.slice(sent)))
-    .toEqual(["/planted-draft"]);
+    .poll(() => own(requests.slice(sent)).sort())
+    .toEqual([demoChunk!, "/planted-draft", "/planted-route"].sort());
 
   // Under reduced motion the whole reply shows at once.
   const context = await browser.newContext({
@@ -439,12 +508,22 @@ test("form helper", async ({ page, browser }, testInfo) => {
     name: /^Draft/,
   });
   await expect(stillDraft).toHaveText("Draft a reply");
+  const stillRequests: Request[] = [];
+  still.on("request", (request) => stillRequests.push(request));
   await stillDraft.click();
   await expect(demo(still, "form-helper").locator("[data-draft]")).toHaveText(
     SCRIPT_A,
     { timeout: 100 }
   );
   await expect(stillDraft).toHaveText("Draft again");
+  await still.waitForTimeout(300);
+  // The same check under reduced motion, with the still page's own links.
+  const stillFramework = frameworkTraffic(await linkedPaths(still));
+  expect(
+    stillRequests
+      .filter((r) => !stillFramework.request(r))
+      .map((r) => new URL(r.url()).pathname)
+  ).toEqual([]);
   await context.close();
 });
 
@@ -636,6 +715,12 @@ test("demos load on pick", async ({ page, request, browser }, testInfo) => {
   await page.setViewportSize(SIZES[1440]);
   await stubVercelInsights(page);
   const scripts = trackScripts(page);
+  // Every request's start, against the picks made so far (0: none yet).
+  let picks = 0;
+  const starts: { path: string; picks: number }[] = [];
+  page.on("request", (r) =>
+    starts.push({ path: new URL(r.url()).pathname, picks })
+  );
   await page.goto(HOME_ROUTE, { waitUntil: "networkidle" });
   await expect(page.locator("[data-lab-demo]")).toHaveCount(0);
   const stages: Record<string, number> = {};
@@ -650,8 +735,9 @@ test("demos load on pick", async ({ page, request, browser }, testInfo) => {
   // Each pick requests the chunk that holds its demo, and then mounts it.
   for (const [n, lab] of LABS.entries()) {
     const before = scripts.urls.length;
+    picks = n + 1;
     await pick(page, lab.index);
-    const id = ["habit-tracker", "form-helper", "turntable"][n];
+    const id = DEMO_IDS[n];
     await expect(demo(page, id)).toBeVisible();
     stage(n + 1);
     const fresh = scripts.urls.slice(before);
@@ -663,6 +749,19 @@ test("demos load on pick", async ({ page, request, browser }, testInfo) => {
     // No other demo is mounted yet.
     await expect(page.locator("[data-lab-demo]")).toHaveCount(n + 1);
   }
+  // No chunk outside the first loads (the build's bundle stats) starts before
+  // the first pick, and each pick starts at least one: its demo's, and any
+  // chunk it shares.
+  const framework = frameworkTraffic(await linkedPaths(page));
+  const onDemand = (picked: number) =>
+    starts.filter(
+      (s) =>
+        s.picks === picked &&
+        s.path.startsWith("/_next/static/") &&
+        !framework.chunk(s.path)
+    );
+  expect(onDemand(0)).toEqual([]);
+  for (const n of [1, 2, 3]) expect(onDemand(n).length).toBeGreaterThan(0);
   // A chunk holding demo code is first requested on a pick of a plate that uses it.
   for (const [url, at] of Object.entries(stages)) {
     const body = await bodyOf(url);
