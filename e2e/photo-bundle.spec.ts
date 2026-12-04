@@ -18,7 +18,13 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
-import { expect, test, type Browser, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Browser,
+  type Request,
+  type TestInfo,
+} from "@playwright/test";
 import {
   cleanEnv,
   existsAt,
@@ -159,8 +165,10 @@ function findings(script: string): string[] {
 /**
  * Every script response the browser receives on `route` at both board widths,
  * keyed `<route> @<width> #<n> <full URL>`, so no response is overwritten by
- * another of the same path. A body that cannot be read fails the scan, except
- * a redirect's, which has none. Inline flight data, which carries the rendered
+ * another of the same path. A body that cannot be read in full fails the scan:
+ * one whose read throws (a redirect's, which has none, is skipped) or one whose
+ * request fails, which Chromium still hands over cut short. Inline flight
+ * data, which carries the rendered
  * `<img>` attributes like the HTML does, is not client code and is not counted.
  */
 async function routeScripts(
@@ -178,14 +186,22 @@ async function routeScripts(
     const page = await context.newPage();
     await stubVercelInsights(page);
     const pending: Promise<void>[] = [];
+    const isScript = (request: Request) => {
+      const url = new URL(request.url());
+      return (
+        (request.resourceType() === "script" || url.pathname.endsWith(".js")) &&
+        !/\/_vercel\//.test(url.pathname)
+      );
+    };
+    page.on("requestfailed", (request) => {
+      if (isScript(request))
+        unreadable.push(
+          `${route} @${width} ${request.url()}: ${request.failure()?.errorText}`
+        );
+    });
     page.on("response", (response) => {
       const url = new URL(response.url());
-      if (
-        response.request().resourceType() !== "script" &&
-        !url.pathname.endsWith(".js")
-      )
-        return;
-      if (/\/_vercel\//.test(url.pathname)) return;
+      if (!isScript(response.request())) return;
       if (response.status() >= 300 && response.status() < 400) return;
       const key = `${route} @${width} #${pending.length} ${url.href}`;
       pending.push(
@@ -618,6 +634,7 @@ test.describe("no photo manifest in client js", () => {
       );
       expect(served).toBe(2);
       expect(found).toEqual([
+        `/same-path @1440 #0 ${site.url}/app.js: manifest /img/seth`,
         `/same-path @1440 #0 ${site.url}/app.js: manifest /img/seth-400.webp`,
       ]);
     } finally {
@@ -644,7 +661,9 @@ test.describe("no photo manifest in client js", () => {
     try {
       await expect(
         routeScripts(browser, site.url, "/unreadable")
-      ).rejects.toThrow(/unreadable script bodies:\n\/unreadable @1440 #0 /);
+      ).rejects.toThrow(
+        /unreadable script bodies:\n\/unreadable @1440 .*broken\.js: net::ERR_CONTENT_LENGTH_MISMATCH/
+      );
     } finally {
       await site.close();
     }
