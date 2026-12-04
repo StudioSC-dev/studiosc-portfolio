@@ -75,8 +75,11 @@ function chromiumOnly(testInfo: TestInfo) {
 async function open(page: Page, route: string, width: Width) {
   await page.setViewportSize(SIZES[width]);
   await stubVercelInsights(page);
-  const response = await page.goto(route);
-  await page.waitForLoadState("networkidle");
+  const response = await page.goto(route, { waitUntil: "load" });
+  // Ready means the page's main landmark is showing and the fonts are in. Not
+  // network silence: Next's link prefetches can stay pending on any page.
+  await page.locator("main").first().waitFor({ state: "visible" });
+  await page.evaluate(() => document.fonts.ready);
   return response;
 }
 
@@ -1087,8 +1090,10 @@ async function chromeLinks(
   try {
     const page = await context.newPage();
     await stubVercelInsights(page);
-    await page.goto("/work");
-    await page.waitForLoadState("networkidle");
+    await page.goto("/work", { waitUntil: "load" });
+    await page.locator("header a[href]").first().waitFor({ state: "visible" });
+    await page.locator("footer a[href]").first().waitFor({ state: "attached" });
+    await page.evaluate(() => document.fonts.ready);
     return await page.evaluate(() => {
       const list = (root: string) =>
         [
