@@ -10,6 +10,10 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import {
+  createServer as createHttpServer,
+  type ServerResponse,
+} from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -153,9 +157,11 @@ function findings(script: string): string[] {
 }
 
 /**
- * The script responses the browser receives on `route` at both board widths:
- * pathname to body. Inline flight data, which carries the rendered `<img>`
- * attributes like the HTML does, is not client code and is not counted.
+ * Every script response the browser receives on `route` at both board widths,
+ * keyed `<route> @<width> #<n> <full URL>`, so no response is overwritten by
+ * another of the same path. A body that cannot be read fails the scan, except
+ * a redirect's, which has none. Inline flight data, which carries the rendered
+ * `<img>` attributes like the HTML does, is not client code and is not counted.
  */
 async function routeScripts(
   browser: Browser,
@@ -163,6 +169,7 @@ async function routeScripts(
   route: string
 ): Promise<Map<string, string>> {
   const scripts = new Map<string, string>();
+  const unreadable: string[] = [];
   for (const width of WIDTHS) {
     const context = await browser.newContext({
       viewport: SIZES[width],
@@ -179,11 +186,13 @@ async function routeScripts(
       )
         return;
       if (/\/_vercel\//.test(url.pathname)) return;
+      if (response.status() >= 300 && response.status() < 400) return;
+      const key = `${route} @${width} #${pending.length} ${url.href}`;
       pending.push(
-        response
-          .body()
-          .then((body) => void scripts.set(url.pathname, body.toString()))
-          .catch(() => undefined)
+        response.body().then(
+          (body) => void scripts.set(key, body.toString()),
+          (error: Error) => void unreadable.push(`${key}: ${error.message}`)
+        )
       );
     });
     const response = await page.goto(route);
@@ -192,8 +201,13 @@ async function routeScripts(
     await Promise.all(pending);
     await context.close();
   }
+  if (unreadable.length)
+    throw new Error(`unreadable script bodies:\n${unreadable.join("\n")}`);
   return scripts;
 }
+
+/** The full URL a routeScripts() key names. */
+const urlOf = (key: string) => key.slice(key.lastIndexOf(" ") + 1);
 
 /** Every client JavaScript file a production build emits, lazy ones too. */
 function emittedChunks(dir: string): Map<string, string> {
@@ -302,6 +316,39 @@ async function freePort(preferred: number): Promise<number> {
     return listen(0);
   }
 }
+
+/**
+ * A throwaway HTTP server for the scanner's own controls: `pages` maps a path
+ * to a handler. Every response is uncached.
+ */
+async function fixtureServer(
+  pages: Record<string, (res: ServerResponse) => void>
+): Promise<{ url: string; close: () => Promise<void> }> {
+  const server = createHttpServer((req, res) => {
+    const handler = pages[new URL(req.url ?? "/", "http://x").pathname];
+    if (!handler) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.setHeader("Cache-Control", "no-store");
+    handler(res);
+  });
+  const port = await freePort(Number(process.env.E2E_PORT || 3000) + 3);
+  await new Promise<void>((resolve) => server.listen(port, resolve));
+  return {
+    url: `http://localhost:${port}`,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+const htmlWith = (script: string) => (res: ServerResponse) =>
+  res
+    .writeHead(200, { "Content-Type": "text/html" })
+    .end(`<!doctype html><title>x</title><script src="${script}"></script>`);
 
 interface Site {
   dir: string;
@@ -535,8 +582,8 @@ test.describe("no photo manifest in client js", () => {
     // The build scan catches it, in a chunk no page load requests.
     const requested = new Set<string>();
     for (const route of [...PLANT_ROUTES, HOME_ROUTE])
-      for (const name of (await routeScripts(browser, site.url, route)).keys())
-        requested.add(name);
+      for (const key of (await routeScripts(browser, site.url, route)).keys())
+        requested.add(new URL(urlOf(key)).pathname);
     const unrequested = new Map(
       [...emittedChunks(site.dir)].filter(([name]) => !requested.has(name))
     );
@@ -545,6 +592,62 @@ test.describe("no photo manifest in client js", () => {
         f.endsWith("manifest /img/seth-400.webp")
       )
     ).toBe(true);
+  });
+
+  test("planted: a dirty script behind a clean one of the same path", async ({
+    browser,
+  }, testInfo) => {
+    chromiumOnly(testInfo);
+    // The same path answers the 1440 load with a manifest path and the 390
+    // load clean: the 1440 response is still scanned.
+    let served = 0;
+    const site = await fixtureServer({
+      "/same-path": htmlWith("/app.js"),
+      "/app.js": (res) =>
+        res
+          .writeHead(200, { "Content-Type": "text/javascript" })
+          .end(
+            served++ === 0
+              ? 'console.log("/img/seth-400.webp");'
+              : 'console.log("clean");'
+          ),
+    });
+    try {
+      const found = scanned(
+        await routeScripts(browser, site.url, "/same-path")
+      );
+      expect(served).toBe(2);
+      expect(found).toEqual([
+        `/same-path @1440 #0 ${site.url}/app.js: manifest /img/seth-400.webp`,
+      ]);
+    } finally {
+      await site.close();
+    }
+  });
+
+  test("planted: an unreadable script body fails the scan", async ({
+    browser,
+  }, testInfo) => {
+    chromiumOnly(testInfo);
+    // Headers, part of the body, then the connection drops.
+    const site = await fixtureServer({
+      "/unreadable": htmlWith("/broken.js"),
+      "/broken.js": (res) => {
+        res.writeHead(200, {
+          "Content-Type": "text/javascript",
+          "Content-Length": "4096",
+        });
+        res.write("console.log(");
+        setTimeout(() => res.destroy(), 50);
+      },
+    });
+    try {
+      await expect(
+        routeScripts(browser, site.url, "/unreadable")
+      ).rejects.toThrow(/unreadable script bodies:\n\/unreadable @1440 #0 /);
+    } finally {
+      await site.close();
+    }
   });
 });
 
