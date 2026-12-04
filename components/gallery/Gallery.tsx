@@ -1,17 +1,21 @@
 "use client";
 
-import Image from "next/image";
+import type { ImgProps } from "next/dist/shared/lib/get-img-props";
 import { useState } from "react";
 
 /**
- * One photo of a gallery. `src` is a key of scripts/photos/manifest.json, so
- * every request is a committed variant (lib/image-loader.ts); `width` and
- * `height` are the photo's intrinsic size, from its widest variant.
+ * One photo of a gallery. `image` and `thumb` are the `<img>` attributes
+ * next/image renders for it, resolved by the server parent with photoProps()
+ * (lib/image-loader.ts), so every request is a committed variant and neither
+ * the photo manifest, the variant lookup nor next/image's client component
+ * ships with this one (PRV-37). Each is drawn with its attributes in
+ * next/image's order.
  */
 export interface GalleryPhoto {
-  src: string;
-  width: number;
-  height: number;
+  /** The large photo, at `(min-width: 768px) 40rem, 100vw`. */
+  image: ImgProps;
+  /** Its thumbnail, at `(min-width: 768px) 4.5rem, 3rem`. */
+  thumb: ImgProps;
   alt: string;
   caption: string;
 }
@@ -47,20 +51,26 @@ export default function Gallery({
       className="m-0 mt-5 md:max-w-[40rem]"
     >
       <div className="relative box-border aspect-[4/3] overflow-hidden rounded-photo border border-rule bg-peek">
-        {photos.map((photo, index) => (
-          <Image
-            key={photo.src}
-            src={photo.src}
-            alt={index === active ? photo.alt : ""}
-            width={photo.width}
-            height={photo.height}
-            sizes="(min-width: 768px) 40rem, 100vw"
+        {photos.map(({ image }, index) => (
+          // eslint-disable-next-line @next/next/no-img-element -- photoProps() is next/image's own output
+          <img
+            key={image.src}
+            alt={index === active ? photos[index].alt : ""}
             data-fade=""
             data-gallery-photo=""
-            style={{ color: "inherit" }}
+            fetchPriority={image.fetchPriority}
+            loading={image.loading}
+            width={image.width}
+            height={image.height}
+            decoding={image.decoding}
+            data-nimg="1"
             className={`absolute inset-0 block size-full object-contain transition-opacity duration-200 ease-[ease] ${
               index === active ? "opacity-100" : "opacity-0"
             }`}
+            style={image.style}
+            sizes={image.sizes}
+            srcSet={image.srcSet}
+            src={image.src}
           />
         ))}
       </div>
@@ -124,9 +134,9 @@ export default function Gallery({
           </button>
         </div>
         <div className="mt-3 flex basis-full gap-1.5 md:mt-0 md:basis-auto md:gap-2">
-          {photos.map((photo, index) => (
+          {photos.map(({ thumb }, index) => (
             <button
-              key={photo.src}
+              key={thumb.src}
               type="button"
               aria-label={`Photo ${index + 1} of ${count}`}
               aria-pressed={index === active}
@@ -135,14 +145,20 @@ export default function Gallery({
                 index === active ? "border-ink" : "border-rule"
               }`}
             >
-              <Image
-                src={photo.src}
+              {/* eslint-disable-next-line @next/next/no-img-element -- photoProps() is next/image's own output */}
+              <img
                 alt=""
-                width={photo.width}
-                height={photo.height}
-                sizes="(min-width: 768px) 4.5rem, 3rem"
-                style={{ color: "inherit" }}
+                fetchPriority={thumb.fetchPriority}
+                loading={thumb.loading}
+                width={thumb.width}
+                height={thumb.height}
+                decoding={thumb.decoding}
+                data-nimg="1"
                 className="block size-full object-cover"
+                style={thumb.style}
+                sizes={thumb.sizes}
+                srcSet={thumb.srcSet}
+                src={thumb.src}
               />
             </button>
           ))}

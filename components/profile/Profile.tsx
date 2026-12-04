@@ -1,9 +1,10 @@
 import { Fragment } from "react";
-import Image from "next/image";
+import { preload } from "react-dom";
+import type { ImgProps } from "next/dist/shared/lib/get-img-props";
 import Gallery, { type GalleryPhoto } from "@/components/gallery/Gallery";
 import { OPENER_DOTS, PHONE_DOTS } from "@/components/range/dots";
 import { PEOPLE, type Person, type ProfileProject } from "@/content/people";
-import { variantsOf } from "@/lib/image-loader";
+import { photoProps, variantsOf } from "@/lib/image-loader";
 import { STATUSES } from "@/lib/statuses";
 
 /**
@@ -34,6 +35,61 @@ const ROW = "border-t border-rule";
 function intrinsic(src: string) {
   const widest = variantsOf(src).at(-1)!;
   return { width: widest.width, height: widest.height };
+}
+
+/**
+ * A photo as the `<img>` next/image renders, from props photoProps() resolved
+ * here on the server, attributes in next/image's order: the photo manifest,
+ * the variant lookup and next/image's client component stay off the client
+ * (PRV-37).
+ */
+function Photo({ props }: { props: ImgProps }) {
+  const {
+    fetchPriority,
+    loading,
+    width,
+    height,
+    decoding,
+    className,
+    style,
+    sizes,
+    srcSet,
+    src,
+    ...rest
+  } = props;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text -- photoProps() is next/image's own output, alt included
+    <img
+      {...rest}
+      fetchPriority={fetchPriority}
+      loading={loading}
+      width={width}
+      height={height}
+      decoding={decoding}
+      data-nimg="1"
+      className={className}
+      style={style}
+      sizes={sizes}
+      srcSet={srcSet}
+      src={src}
+    />
+  );
+}
+
+/** The large gallery photo's and the thumbnail's `<img>` props for `src`. */
+function galleryImages(src: string) {
+  const resolve = (sizes: string) =>
+    photoProps({
+      src,
+      alt: "",
+      ...intrinsic(src),
+      sizes,
+      style: { color: "inherit" },
+    });
+  return {
+    image: resolve("(min-width: 768px) 40rem, 100vw"),
+    thumb: resolve("(min-width: 768px) 4.5rem, 3rem"),
+  };
 }
 
 function DownloadIcon() {
@@ -89,6 +145,26 @@ function Dots({
 }
 
 function Title({ person }: { person: Person }) {
+  const portrait = photoProps({
+    src: person.photo.src,
+    alt: person.photo.alt,
+    width: 600,
+    height: 600,
+    priority: true,
+    sizes: "(min-width: 768px) 15rem, 9rem",
+    // next/image hides alt text with a transparent colour; the board's
+    // photo frame takes the text colour.
+    style: { color: "inherit" },
+    className:
+      "-order-1 box-border block size-36 rounded-tag border border-rule bg-peek object-cover object-[50%_35%] md:order-none md:size-60",
+  });
+  // The preload next/image adds for a `priority` photo.
+  preload(portrait.src!, {
+    as: "image",
+    imageSrcSet: portrait.srcSet,
+    imageSizes: portrait.sizes,
+    fetchPriority: portrait.fetchPriority,
+  });
   return (
     <section
       aria-labelledby="person-name"
@@ -152,18 +228,7 @@ function Title({ person }: { person: Person }) {
             </a>
           </div>
         </div>
-        <Image
-          src={person.photo.src}
-          alt={person.photo.alt}
-          width={600}
-          height={600}
-          priority
-          sizes="(min-width: 768px) 15rem, 9rem"
-          // next/image hides alt text with a transparent colour; the board's
-          // photo frame takes the text colour.
-          style={{ color: "inherit" }}
-          className="-order-1 box-border block size-36 rounded-tag border border-rule bg-peek object-cover object-[50%_35%] md:order-none md:size-60"
-        />
+        <Photo props={portrait} />
       </div>
     </section>
   );
@@ -315,8 +380,9 @@ function Highlights({ person }: { person: Person }) {
 
 function Photos({ person }: { person: Person }) {
   const photos: GalleryPhoto[] = person.profile.gallery.map((photo) => ({
-    ...photo,
-    ...intrinsic(photo.src),
+    ...galleryImages(photo.src),
+    alt: photo.alt,
+    caption: photo.caption,
   }));
   return (
     <section
@@ -367,13 +433,16 @@ function Other({ person }: { person: Person }) {
       className={`${SECTION} md:pb-24`}
     >
       <figure className="mx-auto mb-8 w-56 md:mx-0 md:mb-12 md:w-64">
-        <Image
-          src={holly.src}
-          alt={holly.alt}
-          {...intrinsic(holly.src)}
-          sizes="(min-width: 768px) 16rem, 14rem"
-          style={{ color: "inherit" }}
-          className="box-border block h-[17.5rem] w-56 rounded-tag border border-rule bg-peek object-cover object-[50%_40%] md:h-80 md:w-64"
+        <Photo
+          props={photoProps({
+            src: holly.src,
+            alt: holly.alt,
+            ...intrinsic(holly.src),
+            sizes: "(min-width: 768px) 16rem, 14rem",
+            style: { color: "inherit" },
+            className:
+              "box-border block h-[17.5rem] w-56 rounded-tag border border-rule bg-peek object-cover object-[50%_40%] md:h-80 md:w-64",
+          })}
         />
         <figcaption className="mt-2 text-[0.875rem] leading-5 text-muted">
           {holly.caption}
