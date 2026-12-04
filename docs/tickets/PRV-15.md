@@ -52,3 +52,12 @@ PRV-15
      `measured_sha`, and preserve `original` from the PR base. Pass PRV-1's inherited SHA binding and byte
      ceilings. T: `guards.spec.ts › JS within baseline`.
   10. A direct request with a missing required field or malformed email returns HTTP 400. An otherwise valid request with a filled honeypot returns HTTP 200. A rate-limited request returns HTTP 429. Each case makes zero delivery calls. T: `contact-form.spec.ts › contact API safeguards stay in place`.
+
+## Amendment (orchestrator, 2026-12-05)
+
+- **Scope test (AC7):** `contact-form.spec.ts › changes stay within PRV-15 scope` allows `docs/tickets/PRV-15.md` as well as the Files list.
+- **Baseline path:** `perf-baseline.json` in the Files bullet and AC9 means `e2e/fixtures/perf-baseline.json`, and the scope test allows that path.
+- **Board copy wins:** the company, budget and referral fields are dropped from the form (the schemas still accept them omitted). The recruiter note links "Seth's page" and "Christine's page" as drawn, with no email, and the old recruiter-note test goes. The error summary's count follows the actual number of errors.
+- **Failed send:** the board draws no failed-send state, so the form shows one short sentence in the board's error voice, styled like its error summary. It is listed under Known gaps as undrawn copy.
+- **AC4 and AC10:** `contact-form.spec.ts` imports the real `app/api/contact/route.ts` handler in-process, stubs `globalThis.fetch` to count calls to the Resend API and read the email body, and uses the in-memory limiter for the 429 case. `fetch` is restored after each test.
+- **JS baseline:** the app change is committed first, measured at that SHA, then the baseline commit follows.
