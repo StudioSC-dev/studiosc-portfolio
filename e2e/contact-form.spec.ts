@@ -10,11 +10,11 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
-import { POST } from "../app/api/contact/route";
 import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
 import { stateName, type Sections } from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
+import { TSX } from "./support/config";
 import { git, prRange, ROOT, type PrRange } from "./support/git";
 import { stubVercelInsights } from "./support/page";
 
@@ -137,7 +137,7 @@ test("validation guides", async ({ page }) => {
   const send = page.getByRole("button", { name: "Send message" });
 
   await send.click();
-  await expect(page.getByRole("alert")).toContainText(
+  await expect(page.locator('form [role="alert"]')).toContainText(
     "Three things need fixing before we can send this."
   );
   await expect(page.locator("#f-name-err")).toHaveText("Enter your name");
@@ -153,7 +153,7 @@ test("validation guides", async ({ page }) => {
   // Fixing the name moves focus on to the next invalid field.
   await page.getByLabel("Your name", { exact: true }).fill(VALID.name);
   await send.click();
-  await expect(page.getByRole("alert")).toContainText(
+  await expect(page.locator('form [role="alert"]')).toContainText(
     "Two things need fixing before we can send this."
   );
   await expect(page.locator("#f-email")).toBeFocused();
@@ -162,7 +162,7 @@ test("validation guides", async ({ page }) => {
   await page.getByLabel("Email", { exact: true }).fill("not-an-email");
   await page.getByLabel("The project or idea").fill(VALID.projectGoals);
   await send.click();
-  await expect(page.getByRole("alert")).toContainText(
+  await expect(page.locator('form [role="alert"]')).toContainText(
     "One thing needs fixing before we can send this."
   );
   await expect(page.locator("#f-email-err")).toHaveText(
@@ -240,7 +240,7 @@ test("failed send can be retried", async ({ page }) => {
   await fillValid(page);
   await page.getByLabel("Both", { exact: true }).check();
   await page.getByRole("button", { name: "Send message" }).click();
-  await expect(page.getByRole("alert")).toContainText(
+  await expect(page.locator('form [role="alert"]')).toContainText(
     "That didn't send. Check your connection and press Send message again."
   );
   await expect(page.getByLabel("Your name", { exact: true })).toHaveValue(
@@ -301,51 +301,85 @@ const SERVICE_LABELS = {
   "full-cycle": "Both",
 } as const;
 
+/**
+ * The real route handler (app/api/contact/route.ts) in a child process under
+ * tsx, because Playwright's own JSX transform cannot render the email. Each
+ * request gets a stubbed global `fetch` that counts and records every call
+ * the Resend client makes, and restores it afterwards. Rate limiting is the
+ * route's in-memory limiter, keyed by the x-forwarded-for header.
+ */
+const ROUTE_RUNNER = `
+const { POST } = require(${JSON.stringify(path.join(ROOT, "app/api/contact/route.ts"))});
+(async () => {
+  process.env.RESEND_API_KEY = "stub-key";
+  const out = [];
+  for (const { body, ip } of JSON.parse(process.argv[1])) {
+    const calls = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      calls.push({ url: String(input), body: String((init && init.body) || "") });
+      return new Response(JSON.stringify({ id: "stub-id" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+    try {
+      const response = await POST(
+        new Request("http://localhost/api/contact", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-forwarded-for": ip },
+          body: JSON.stringify(body),
+        })
+      );
+      out.push({ status: response.status, text: await response.text(), calls });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
+  process.stdout.write("RESULT" + JSON.stringify(out));
+})();
+`;
+
+interface RouteAnswer {
+  status: number;
+  text: string;
+  calls: { url: string; body: string }[];
+}
+
 let ipCounter = 0;
 const nextIp = () => `198.51.100.${++ipCounter}`;
 
-/** POSTs `body` to the real route with fetch stubbed; returns the answer and every Resend call. */
-async function post(body: unknown, ip: string = nextIp()) {
-  const calls: { url: string; body: string }[] = [];
-  const realFetch = globalThis.fetch;
-  const realKey = process.env.RESEND_API_KEY;
-  process.env.RESEND_API_KEY = "stub-key";
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    calls.push({ url: String(input), body: String(init?.body ?? "") });
-    return new Response(JSON.stringify({ id: "stub-id" }), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    });
-  }) as typeof fetch;
-  try {
-    const response = await POST(
-      new Request("http://localhost/api/contact", {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-forwarded-for": ip },
-        body: JSON.stringify(body),
-      })
-    );
-    const text = await response.text();
-    return {
-      status: response.status,
-      text,
-      calls: calls.filter((c) => c.url.includes("resend")),
-    };
-  } finally {
-    globalThis.fetch = realFetch;
-    if (realKey === undefined) delete process.env.RESEND_API_KEY;
-    else process.env.RESEND_API_KEY = realKey;
-  }
+/** POSTs each body to the real route, in order, from the given IP (a new one by default). */
+function post(bodies: { body: unknown; ip?: string }[]): RouteAnswer[] {
+  const requests = bodies.map(({ body, ip }) => ({
+    body,
+    ip: ip ?? nextIp(),
+  }));
+  const ran = spawnSync(TSX, ["-e", ROUTE_RUNNER, JSON.stringify(requests)], {
+    cwd: ROOT,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      UPSTASH_REDIS_REST_URL: "",
+      UPSTASH_REDIS_REST_TOKEN: "",
+    },
+  });
+  const out = /RESULT([\s\S]*)$/.exec(ran.stdout);
+  if (!out)
+    throw new Error(`the route runner failed:\n${ran.stdout}${ran.stderr}`);
+  return JSON.parse(out[1]) as RouteAnswer[];
 }
 
-test("client enquiry API and email", async () => {
-  for (const service of [
-    "full-stack",
-    "qa",
-    "full-cycle",
-    undefined,
-  ] as const) {
-    const sent = await post({ ...VALID, ...(service ? { service } : {}) });
+test("client enquiry API and email", () => {
+  const services = ["full-stack", "qa", "full-cycle", undefined] as const;
+  const answers = post([
+    ...services.map((service) => ({
+      body: { ...VALID, ...(service ? { service } : {}) },
+    })),
+    { body: { ...VALID, service: "employment" } },
+  ]);
+  services.forEach((service, i) => {
+    const sent = answers[i];
     expect(sent.status, String(service)).toBe(200);
     expect(sent.calls, String(service)).toHaveLength(1);
     const email = (JSON.parse(sent.calls[0].body) as { html: string }).html;
@@ -357,38 +391,42 @@ test("client enquiry API and email", async () => {
     else
       for (const label of Object.values(SERVICE_LABELS))
         expect(email, "no service chosen").not.toContain(label);
-  }
+  });
 
-  const employment = await post({ ...VALID, service: "employment" });
+  const employment = answers[4];
   expect(employment.status).toBe(400);
   expect(employment.text).toContain("service");
   expect(employment.calls).toHaveLength(0);
 });
 
-test("contact API safeguards stay in place", async () => {
-  const missing = [
-    { ...VALID, name: undefined },
-    { ...VALID, email: undefined },
-    { ...VALID, projectGoals: undefined },
-    { ...VALID, email: "not-an-email" },
-  ];
-  for (const body of missing) {
-    const answer = await post(body);
-    expect(answer.status, JSON.stringify(body)).toBe(400);
-    expect(answer.calls, JSON.stringify(body)).toHaveLength(0);
+test("contact API safeguards stay in place", () => {
+  const ip = nextIp();
+  const answers = post([
+    { body: { ...VALID, name: undefined } },
+    { body: { ...VALID, email: undefined } },
+    { body: { ...VALID, projectGoals: undefined } },
+    { body: { ...VALID, email: "not-an-email" } },
+    { body: { ...VALID, website: "https://spam.example" } },
+    // Five requests an IP are served, the sixth is limited.
+    ...[1, 2, 3, 4, 5, 6].map(() => ({ body: VALID, ip })),
+  ]);
+  const [noName, noEmail, noGoals, badEmail, trapped, ...burst] = answers;
+  for (const [name, answer] of Object.entries({
+    noName,
+    noEmail,
+    noGoals,
+    badEmail,
+  })) {
+    expect(answer.status, name).toBe(400);
+    expect(answer.calls, name).toHaveLength(0);
   }
-
-  const trapped = await post({ ...VALID, website: "https://spam.example" });
   expect(trapped.status).toBe(200);
   expect(trapped.calls).toHaveLength(0);
-
-  // Five requests an IP are served, the sixth is limited.
-  const ip = nextIp();
-  for (let i = 0; i < 5; i++)
-    expect((await post(VALID, ip)).status, `request ${i + 1}`).toBe(200);
-  const limited = await post(VALID, ip);
-  expect(limited.status).toBe(429);
-  expect(limited.calls).toHaveLength(0);
+  expect(burst.slice(0, 5).map((a) => a.status)).toEqual([
+    200, 200, 200, 200, 200,
+  ]);
+  expect(burst[5].status).toBe(429);
+  expect(burst[5].calls).toHaveLength(0);
 });
 
 // ---------------------------------------------------------------------------
