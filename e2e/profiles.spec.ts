@@ -1315,6 +1315,7 @@ test("changes stay within PRV-10 scope", async ({
     "a test whose title is a concatenation"
   ).toEqual([
     'unreadable test title:   test("card detector controls" + " extra", async () => {});',
+    "the tests are not the same, in the same order",
   ]);
   expect(
     guardsProblems(
