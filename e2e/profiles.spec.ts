@@ -1000,12 +1000,21 @@ function outsideScope(
   return problems;
 }
 
-/** next.config.ts without the two resume redirects. */
+/**
+ * next.config.ts without the two resume redirects, with main's one-entry
+ * list put back on the single line main writes it on.
+ */
 const withoutRedirects = (source: string) =>
-  source.replace(
-    /\n {6}\/\/ The two resume[^\n]*(\n {6}\{\n {8}source: "\/resumes\/[a-z-]+\.pdf",[^}]*\},)+/,
-    ""
-  );
+  source
+    .replace(
+      /\n {6}\/\/ The two resume[^\n]*(\n {6}\{\n {8}source: "\/resumes\/[a-z-]+\.pdf",[^}]*\},)+/,
+      ""
+    )
+    .replace(
+      /(\n {4})return \[\n( {6}\/\/ [^\n]*)\n {6}(\{ source: "\/blog"[^\n]*\}),\n {4}\];/,
+      (_m, nl: string, comment: string, entry: string) =>
+        `${nl.slice(0, 1)}    ${comment.trim()}${nl}return [${entry}];`
+    );
 
 /** Exports `sha` to a temp dir, builds it and serves it on a free port. */
 async function serveCommit(
