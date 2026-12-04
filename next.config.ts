@@ -62,8 +62,21 @@ const nextConfig: NextConfig = {
     ],
   },
   async redirects() {
-    // The combined list is retired: Writing is two views, and /blog opens the first.
-    return [{ source: "/blog", destination: "/blog/work", permanent: true }];
+    return [
+      // The combined list is retired: Writing is two views, and /blog opens the first.
+      { source: "/blog", destination: "/blog/work", permanent: true },
+      // The two resume PDFs are gone: their old URLs lead to the person pages.
+      {
+        source: "/resumes/seth-cv.pdf",
+        destination: "/seth",
+        permanent: true,
+      },
+      {
+        source: "/resumes/christine-cv.pdf",
+        destination: "/christine",
+        permanent: true,
+      },
+    ];
   },
   async headers() {
     return [

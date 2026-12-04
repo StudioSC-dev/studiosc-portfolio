@@ -36,7 +36,9 @@
     "/blog/trailhead-workstation-dispatcher",
     "/blog/triple-audit",
     "/blog/welcome",
-    "/preview/home"
+    "/preview/home",
+    "/seth",
+    "/christine"
   ],
   "responses": {
     "note": "Initial responses, without following redirects, for the routes whose answer is not a plain 200 or is new. Every other url answers 200 or its inherited redirect.",

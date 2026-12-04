@@ -1020,6 +1020,9 @@ test.describe("guards", () => {
       testInfo.project.name === "chromium" && addsFile("e2e/guards.spec.ts");
 
     for (const [width, expected] of Object.entries(marathonCard.widths)) {
+      // Leave the last page before resizing: a resize on a live page queues
+      // prefetches that WebKit refuses when the next navigation unloads it.
+      await page.goto("about:blank");
       await page.setViewportSize(expected.viewport);
       await page.goto(marathonCard.url);
       const loadedAt = Date.now();

@@ -290,6 +290,29 @@ export interface StateRequest {
 export async function load(page: Page, url: string, clock: string) {
   await page.clock.setFixedTime(new Date(clock));
   await page.goto(url, { waitUntil: "load" });
+  // A picture the browser holds back until it nears the viewport (lazy, far
+  // down a long page) never loads on its own here: bring each one in range,
+  // then return to the top. Pages with no such picture, and every board
+  // (its pictures carry no loading attribute), skip this and are untouched.
+  const held = await page.evaluate(
+    () =>
+      [...document.images].filter((i) => i.loading === "lazy" && !i.complete)
+        .length
+  );
+  if (held > 0) {
+    await page.evaluate(async () => {
+      const frame = () =>
+        new Promise<void>((done) => requestAnimationFrame(() => done()));
+      for (const img of document.querySelectorAll<HTMLImageElement>(
+        "img[loading=lazy]"
+      )) {
+        if (img.complete) continue;
+        img.scrollIntoView({ block: "center", behavior: "instant" });
+        await frame();
+        await frame();
+      }
+    });
+  }
   // Rendered: a main landmark, every font and every picture in.
   await page.waitForFunction(
     () =>
@@ -300,6 +323,14 @@ export async function load(page: Page, url: string, clock: string) {
     { timeout: 15_000 }
   );
   await page.evaluate(() => document.fonts.ready);
+  if (held > 0) {
+    await page.evaluate(() =>
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" })
+    );
+    await page.waitForFunction(() => window.scrollY === 0, undefined, {
+      timeout: 15_000,
+    });
+  }
   await frames(page, 3);
 }
 
