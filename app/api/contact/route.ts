@@ -8,8 +8,8 @@ import { isRateLimited } from "@/lib/rate-limit";
 const contactFormSchema = z.object({
   name: z.string().min(2),
   email: z.email({ message: "Invalid email address" }),
-  company: z.string().min(2),
-  service: z.enum(["full-stack", "qa", "full-cycle", "employment"]),
+  company: z.string().optional(),
+  service: z.enum(["full-stack", "qa", "full-cycle"]).optional(),
   projectGoals: z.string().min(10),
   estimatedBudget: z.string().optional(),
   referralSource: z.string().optional(),
@@ -47,18 +47,19 @@ export async function POST(request: Request) {
     const resend = new Resend(process.env.RESEND_API_KEY);
 
     const serviceLabels: Record<string, string> = {
-      "full-stack": "Full-Stack Development (The Build)",
-      qa: "QA Strategy & Automation (The Quality)",
-      "full-cycle": 'The "Full Cycle" (Dev + QA)',
-      employment: "Full-time / Employment Inquiry",
+      "full-stack": "Build something new",
+      qa: "Test something you already have",
+      "full-cycle": "Both",
     };
 
     const emailHtml = await render(
       ContactEmail({
         name: validatedData.name,
         email: validatedData.email,
-        company: validatedData.company,
-        service: serviceLabels[validatedData.service],
+        company: validatedData.company || "Not provided",
+        service: validatedData.service
+          ? serviceLabels[validatedData.service]
+          : "Not specified",
         projectGoals: validatedData.projectGoals,
         estimatedBudget: validatedData.estimatedBudget || "Not provided",
         referralSource: validatedData.referralSource || "Not provided",
