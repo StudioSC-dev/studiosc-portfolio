@@ -1,4 +1,6 @@
 import Image from "next/image";
+import { preload } from "react-dom";
+import { photoProps } from "@/lib/image-loader";
 import type { ProjectImage, ProjectShot } from "@/types";
 
 const FRAME =
@@ -10,6 +12,10 @@ const FRAME =
  */
 const OWN = /^\/work\/[a-z0-9-]+\/[a-z0-9._-]+\.webp$/;
 
+/** A local photo, a key of the photo manifest (`/img/<name>`). */
+const isLocalPhoto = (src: string) =>
+  src[0] === "/" && src[1] !== "/" && !OWN.test(src);
+
 function Shot({
   image,
   sizes,
@@ -19,6 +25,59 @@ function Shot({
   sizes: string;
   priority?: boolean;
 }) {
+  // A local photo is resolved here on the server through lib/image-loader
+  // and drawn as the `<img>` next/image renders, attributes in its order,
+  // with the image preload next/image adds for a priority photo. Neither the
+  // photo manifest, the variant lookup nor another client component ships
+  // with the page (PRV-37).
+  if (isLocalPhoto(image.src)) {
+    const {
+      fetchPriority,
+      loading,
+      width,
+      height,
+      decoding,
+      className,
+      style,
+      sizes: imageSizes,
+      srcSet,
+      src,
+      ...rest
+    } = photoProps({
+      src: image.src,
+      alt: image.alt,
+      width: image.width,
+      height: image.height,
+      sizes,
+      priority,
+      style: { color: "inherit" },
+      className: "block size-full object-cover object-top",
+    });
+    if (priority && src)
+      preload(src, {
+        as: "image",
+        imageSrcSet: srcSet,
+        imageSizes,
+        fetchPriority,
+      });
+    return (
+      // eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text -- photoProps() is next/image's own output, alt included
+      <img
+        {...rest}
+        fetchPriority={fetchPriority}
+        loading={loading}
+        width={width}
+        height={height}
+        decoding={decoding}
+        data-nimg="1"
+        className={className}
+        style={style}
+        sizes={imageSizes}
+        srcSet={srcSet}
+        src={src}
+      />
+    );
+  }
   return (
     <Image
       src={image.src}
