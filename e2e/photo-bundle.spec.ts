@@ -335,7 +335,8 @@ async function freePort(preferred: number): Promise<number> {
 
 /**
  * A throwaway HTTP server for the scanner's own controls: `pages` maps a path
- * to a handler. Every response is uncached.
+ * to a handler. Every response is uncached. It binds a port the system picks,
+ * so parallel workers never race for one.
  */
 async function fixtureServer(
   pages: Record<string, (res: ServerResponse) => void>
@@ -349,8 +350,12 @@ async function fixtureServer(
     res.setHeader("Cache-Control", "no-store");
     handler(res);
   });
-  const port = await freePort(Number(process.env.E2E_PORT || 3000) + 3);
-  await new Promise<void>((resolve) => server.listen(port, resolve));
+  const port = await new Promise<number>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, () =>
+      resolve((server.address() as { port: number }).port)
+    );
+  });
   return {
     url: `http://localhost:${port}`,
     close: () =>
