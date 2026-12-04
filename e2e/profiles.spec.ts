@@ -890,6 +890,64 @@ const AMENDED_GUARDS = [
   '      await page.goto("about:blank");',
 ];
 
+const MARATHON = "marathon post embeds as links";
+const URL_TEST = "every URL resolves";
+const VIEWPORT_LINE = "      await page.setViewportSize(expected.viewport);";
+
+/** A spec file cut at each `  test(` line: the text before the first, then one block per test. */
+function testBlocks(source: string): Map<string, string> {
+  const blocks = new Map<string, string>();
+  source.split(/\n(?=  test\()/).forEach((text, i) => {
+    const title = /^ {2}test\(\s*(["'`])(.*?)\1/.exec(text)?.[2];
+    blocks.set(
+      i === 0 && !title ? "(before the first test)" : `${title}`,
+      text
+    );
+  });
+  return blocks;
+}
+
+/**
+ * What differs between two versions of guards.spec.ts, beyond what the ticket
+ * allows: the amendment's three lines in the marathon test, and URL-inventory
+ * edits inside the "every URL resolves" test. Every other block must match.
+ */
+function guardsProblems(before: string, after: string): string[] {
+  const was = testBlocks(before);
+  const now = testBlocks(after);
+  const problems: string[] = [];
+  const titles = new Set([...was.keys(), ...now.keys()]);
+  for (const title of titles) {
+    const a = was.get(title);
+    const b = now.get(title);
+    if (a === undefined || b === undefined) {
+      problems.push(`${a === undefined ? "added" : "removed"}: ${title}`);
+    } else if (title === MARATHON) {
+      if (a.split(VIEWPORT_LINE).length !== 2)
+        problems.push(`${title}: base has no single viewport line`);
+      else if (
+        b !==
+        a.replace(
+          VIEWPORT_LINE,
+          `${AMENDED_GUARDS.join("\n")}\n${VIEWPORT_LINE}`
+        )
+      )
+        problems.push(`${title}: more than the amendment changed`);
+    } else if (title === URL_TEST) {
+      const left = a.split("\n");
+      const right = b.split("\n");
+      const gone = left.filter((l) => !right.includes(l));
+      const came = right.filter((l) => !left.includes(l));
+      for (const l of [...gone, ...came])
+        if (!/\/(seth|christine)\b|urls?\b|inventory/i.test(l))
+          problems.push(`${title}: ${l}`);
+    } else if (a !== b) {
+      problems.push(`${title}: changed`);
+    }
+  }
+  return problems;
+}
+
 const SECTIONS = "docs/boards/sections.json";
 const MERGED = "docs/boards/merged.json";
 const URLS_FILE = "e2e/fixtures/urls.json";
@@ -1178,31 +1236,31 @@ test("changes stay within PRV-10 scope", async ({
         /^\s*\["(Seth|Christine)", "\/(seth|christine)"\],$/.test(text),
       `${sign}${text}`
     ).toBe(true);
-  // guards.spec.ts: only the URL-inventory expectation, and the one
-  // amendment (orchestrator, 2026-12-03): "marathon post embeds as links"
-  // leaves the page with about:blank before it resizes for the next width.
-  const guards = changedLines(base, head, "e2e/guards.spec.ts");
-  const amended = guards.filter(([, text]) => AMENDED_GUARDS.includes(text));
-  for (const [sign, text] of guards.filter((l) => !amended.includes(l)))
-    expect(
-      /\/(seth|christine)\b|urls?\b|inventory/i.test(text),
-      `${sign}${text}`
-    ).toBe(true);
-  // Exactly the amendment's three added lines, nothing removed, and in place.
-  expect(
-    amended.map(([sign, text]) => `${sign}${text}`),
-    "the guards.spec.ts amendment"
-  ).toEqual(AMENDED_GUARDS.map((text) => `+${text}`));
+  // guards.spec.ts: the amendment (orchestrator, 2026-12-03) in the marathon
+  // test, URL-inventory edits inside their own test, nothing else.
+  const guardsBefore = git(["show", `${base}:e2e/guards.spec.ts`]);
   const guardsAfter = git(["show", `${head}:e2e/guards.spec.ts`]);
-  const marathon = guardsAfter.slice(
-    guardsAfter.indexOf('test("marathon post embeds as links"')
-  );
-  expect(marathon.indexOf('await page.goto("about:blank");')).toBeGreaterThan(
-    0
-  );
-  expect(marathon.indexOf('await page.goto("about:blank");')).toBeLessThan(
-    marathon.indexOf("await page.setViewportSize(expected.viewport);")
-  );
+  expect(guardsProblems(guardsBefore, guardsAfter)).toEqual([]);
+  expect(guardsAfter).not.toBe(guardsBefore);
+  // The check itself: it refuses a marathon test with its page load deleted,
+  // and an edit to any other test.
+  expect(
+    guardsProblems(
+      guardsBefore,
+      guardsAfter.replace("      await page.goto(marathonCard.url);\n", "")
+    ),
+    "a deleted marathon page load"
+  ).toEqual([`${MARATHON}: more than the amendment changed`]);
+  expect(
+    guardsProblems(
+      guardsBefore,
+      guardsAfter.replace(
+        'test("card detector controls"',
+        'test("card detector controls", /* x */'
+      )
+    ),
+    "an edit to another test"
+  ).toEqual(["card detector controls: changed"]);
 
   // sections.json changes only the PRV-10 rows' built flags, and merged.json
   // gains only PRV-10.
