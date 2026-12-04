@@ -1,7 +1,6 @@
 import { Fragment } from "react";
-import { preload } from "react-dom";
-import type { ImgProps } from "next/dist/shared/lib/get-img-props";
 import Gallery, { type GalleryPhoto } from "@/components/gallery/Gallery";
+import Photo from "@/components/profile/Photo";
 import { OPENER_DOTS, PHONE_DOTS } from "@/components/range/dots";
 import { PEOPLE, type Person, type ProfileProject } from "@/content/people";
 import { photoProps, variantsOf } from "@/lib/image-loader";
@@ -35,45 +34,6 @@ const ROW = "border-t border-rule";
 function intrinsic(src: string) {
   const widest = variantsOf(src).at(-1)!;
   return { width: widest.width, height: widest.height };
-}
-
-/**
- * A photo as the `<img>` next/image renders, from props photoProps() resolved
- * here on the server, attributes in next/image's order: the photo manifest,
- * the variant lookup and next/image's client component stay off the client
- * (PRV-37).
- */
-function Photo({ props }: { props: ImgProps }) {
-  const {
-    fetchPriority,
-    loading,
-    width,
-    height,
-    decoding,
-    className,
-    style,
-    sizes,
-    srcSet,
-    src,
-    ...rest
-  } = props;
-  return (
-    // eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text -- photoProps() is next/image's own output, alt included
-    <img
-      {...rest}
-      fetchPriority={fetchPriority}
-      loading={loading}
-      width={width}
-      height={height}
-      decoding={decoding}
-      data-nimg="1"
-      className={className}
-      style={style}
-      sizes={sizes}
-      srcSet={srcSet}
-      src={src}
-    />
-  );
 }
 
 /** The large gallery photo's and the thumbnail's `<img>` props for `src`. */
@@ -158,13 +118,6 @@ function Title({ person }: { person: Person }) {
     className:
       "-order-1 box-border block size-36 rounded-tag border border-rule bg-peek object-cover object-[50%_35%] md:order-none md:size-60",
   });
-  // The preload next/image adds for a `priority` photo.
-  preload(portrait.src!, {
-    as: "image",
-    imageSrcSet: portrait.srcSet,
-    imageSizes: portrait.sizes,
-    fetchPriority: portrait.fetchPriority,
-  });
   return (
     <section
       aria-labelledby="person-name"
@@ -228,7 +181,7 @@ function Title({ person }: { person: Person }) {
             </a>
           </div>
         </div>
-        <Photo props={portrait} />
+        <Photo props={portrait} priority />
       </div>
     </section>
   );
