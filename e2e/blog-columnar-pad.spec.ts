@@ -17,7 +17,7 @@ test.describe("Tally & Trace columnar pad post", () => {
       /^\d{4}-\d{2}-\d{2}$/
     );
     expect(data.author).toBe("Seth");
-    expect(data.category).toBe("technical");
+    expect(data.category).toBe("work");
     expect(data.projectSlug).toBe("tallyandtrace");
   });
 
@@ -30,7 +30,7 @@ test.describe("Tally & Trace columnar pad post", () => {
       page.getByRole("heading", { level: 1, name: String(data.title) })
     ).toBeVisible();
 
-    await page.goto("/blog");
+    await page.goto("/blog/work");
     await expect(page.locator(`a[href="/blog/${SLUG}"]`).first()).toBeVisible();
   });
 

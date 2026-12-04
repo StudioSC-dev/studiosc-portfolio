@@ -746,7 +746,8 @@
           },
           "dark": {
             "board": "range-dark-desktop.dc.html",
-            "theme": "drawn"
+            "theme": "drawn",
+            "loadMotion": "range-light-desktop.dc.html"
           }
         },
         "390": {
@@ -790,7 +791,8 @@
           },
           "dark": {
             "board": "range-dark-desktop.dc.html",
-            "theme": "drawn"
+            "theme": "drawn",
+            "loadMotion": "range-light-desktop.dc.html"
           }
         },
         "390": {
@@ -881,7 +883,26 @@
       "states": [
         "default"
       ],
-      "parent": "home/range"
+      "parent": "home/range",
+      "later": [
+        {
+          "ticket": "PRV-8",
+          "hide": [
+            {
+              "selector": "a[href=\"#seth\"], a[href=\"#christine\"]",
+              "mode": "unwrap"
+            }
+          ]
+        }
+      ],
+      "omit": [
+        {
+          "text": "Illustrative wording"
+        },
+        {
+          "text": "Checked by Christine. The day feed stays in time order, and each entry keeps its source's colour."
+        }
+      ]
     },
     {
       "id": "home/plate-finance",
@@ -935,7 +956,7 @@
       "section": "plate-finance-interior",
       "route": "/preview/home",
       "ticket": "PRV-6",
-      "built": false,
+      "built": true,
       "board": ":is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Finance,\"]) > :not(h2):not(:has(h2)), :is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Finance,\"]) > div:has(> h2) > :not(h2)",
       "site": "[data-board-section=\"home/plate-finance-interior\"]",
       "sources": {
@@ -964,7 +985,23 @@
         "tab-finance",
         "plate-next"
       ],
-      "parent": "home/plate-finance"
+      "parent": "home/plate-finance",
+      "later": [
+        {
+          "ticket": "PRV-8",
+          "hide": [
+            {
+              "selector": "a[href=\"#seth\"], a[href=\"#christine\"]",
+              "mode": "unwrap"
+            }
+          ]
+        }
+      ],
+      "omit": [
+        {
+          "text": "Checked by Christine. Amounts keep one right edge on desktop and phone."
+        }
+      ]
     },
     {
       "id": "home/plate-mobile",
@@ -1017,7 +1054,7 @@
       "section": "plate-mobile-interior",
       "route": "/preview/home",
       "ticket": "PRV-7",
-      "built": false,
+      "built": true,
       "board": ":is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Mobile,\"]) > :not(h2):not(:has(h2)), :is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Mobile,\"]) > div:has(> h2) > :not(h2)",
       "site": "[data-board-section=\"home/plate-mobile-interior\"]",
       "sources": {
@@ -1098,7 +1135,7 @@
       "section": "plate-ai-interior",
       "route": "/preview/home",
       "ticket": "PRV-7",
-      "built": false,
+      "built": true,
       "board": ":is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": AI features,\"]) > :not(h2):not(:has(h2)), :is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": AI features,\"]) > div:has(> h2) > :not(h2)",
       "site": "[data-board-section=\"home/plate-ai-interior\"]",
       "sources": {
@@ -1179,7 +1216,7 @@
       "section": "plate-3d-interior",
       "route": "/preview/home",
       "ticket": "PRV-7",
-      "built": false,
+      "built": true,
       "board": ":is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": 3D & motion,\"]) > :not(h2):not(:has(h2)), :is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": 3D & motion,\"]) > div:has(> h2) > :not(h2)",
       "site": "[data-board-section=\"home/plate-3d-interior\"]",
       "sources": {
@@ -1260,7 +1297,7 @@
       "section": "plate-sites-interior",
       "route": "/preview/home",
       "ticket": "PRV-6",
-      "built": false,
+      "built": true,
       "board": ":is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Sites,\"]) > :not(h2):not(:has(h2)), :is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Sites,\"]) > div:has(> h2) > :not(h2)",
       "site": "[data-board-section=\"home/plate-sites-interior\"]",
       "sources": {
@@ -1288,7 +1325,18 @@
       "states": [
         "tab-sites"
       ],
-      "parent": "home/plate-sites"
+      "parent": "home/plate-sites",
+      "later": [
+        {
+          "ticket": "PRV-8",
+          "hide": [
+            {
+              "selector": "a[href=\"#seth\"], a[href=\"#christine\"]",
+              "mode": "unwrap"
+            }
+          ]
+        }
+      ]
     },
     {
       "id": "home/plate-testing",
@@ -1342,7 +1390,7 @@
       "section": "plate-testing-interior",
       "route": "/preview/home",
       "ticket": "PRV-6",
-      "built": false,
+      "built": true,
       "board": ":is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Testing,\"]) > :not(h2):not(:has(h2)), :is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Testing,\"]) > div:has(> h2) > :not(h2)",
       "site": "[data-board-section=\"home/plate-testing-interior\"]",
       "sources": {
@@ -1371,7 +1419,26 @@
         "tab-testing",
         "plate-prev"
       ],
-      "parent": "home/plate-testing"
+      "parent": "home/plate-testing",
+      "later": [
+        {
+          "ticket": "PRV-8",
+          "hide": [
+            {
+              "selector": "a[href=\"#seth\"], a[href=\"#christine\"]",
+              "mode": "unwrap"
+            }
+          ]
+        }
+      ],
+      "omit": [
+        {
+          "text": "Illustrative wording"
+        },
+        {
+          "text": "Checked by Christine. Every route renders without a console error at both widths it is tested at."
+        }
+      ]
     },
     {
       "id": "home/people",
@@ -1569,6 +1636,11 @@
       },
       "states": [
         "default"
+      ],
+      "omit": [
+        {
+          "text": "Sample"
+        }
       ]
     },
     {
@@ -1604,7 +1676,7 @@
       "section": "title",
       "route": "/seth",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"person-name\"]",
       "site": "[data-board-section=\"seth/title\"]",
       "sources": {
@@ -1649,7 +1721,7 @@
       "section": "work",
       "route": "/seth",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"work-title\"]",
       "site": "[data-board-section=\"seth/work\"]",
       "sources": {
@@ -1683,7 +1755,7 @@
       "section": "clients",
       "route": "/seth",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"clients-title\"]",
       "site": "[data-board-section=\"seth/clients\"]",
       "sources": {
@@ -1717,7 +1789,7 @@
       "section": "highlights",
       "route": "/seth",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"hl-title\"]",
       "site": "[data-board-section=\"seth/highlights\"]",
       "sources": {
@@ -1751,7 +1823,7 @@
       "section": "photos",
       "route": "/seth",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"photos-title\"]",
       "site": "[data-board-section=\"seth/photos\"]",
       "sources": {
@@ -1792,7 +1864,7 @@
       "section": "skills",
       "route": "/seth",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"skills-title\"]",
       "site": "[data-board-section=\"seth/skills\"]",
       "sources": {
@@ -1826,7 +1898,7 @@
       "section": "other",
       "route": "/seth",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "section[aria-label=\"Christine\"]",
       "site": "[data-board-section=\"seth/other\"]",
       "sources": {
@@ -1860,7 +1932,7 @@
       "section": "title",
       "route": "/christine",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"person-name\"]",
       "site": "[data-board-section=\"christine/title\"]",
       "sources": {
@@ -1905,7 +1977,7 @@
       "section": "work",
       "route": "/christine",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"work-title\"]",
       "site": "[data-board-section=\"christine/work\"]",
       "sources": {
@@ -1939,7 +2011,7 @@
       "section": "highlights",
       "route": "/christine",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"hl-title\"]",
       "site": "[data-board-section=\"christine/highlights\"]",
       "sources": {
@@ -1973,7 +2045,7 @@
       "section": "photos",
       "route": "/christine",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"photos-title\"]",
       "site": "[data-board-section=\"christine/photos\"]",
       "sources": {
@@ -2014,7 +2086,7 @@
       "section": "skills",
       "route": "/christine",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"skills-title\"]",
       "site": "[data-board-section=\"christine/skills\"]",
       "sources": {
@@ -2048,7 +2120,7 @@
       "section": "other",
       "route": "/christine",
       "ticket": "PRV-10",
-      "built": false,
+      "built": true,
       "board": "section[aria-label=\"Seth\"]",
       "site": "[data-board-section=\"christine/other\"]",
       "sources": {
@@ -2446,6 +2518,11 @@
         "filter-live",
         "filter-qa",
         "filter-dev"
+      ],
+      "omit": [
+        {
+          "text": "Sample"
+        }
       ]
     },
     {
@@ -2481,7 +2558,7 @@
       "section": "list",
       "route": "/blog/work",
       "ticket": "PRV-14",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"blog-title\"]",
       "site": "[data-board-section=\"blog-work/list\"]",
       "sources": {
@@ -2519,7 +2596,7 @@
       "section": "list",
       "route": "/blog/life",
       "ticket": "PRV-14",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"blog-title\"]",
       "site": "[data-board-section=\"blog-life/list\"]",
       "sources": {
@@ -2553,7 +2630,7 @@
       "section": "header",
       "route": "/blog/tallyandtrace-per-account-solvency",
       "ticket": "PRV-14",
-      "built": false,
+      "built": true,
       "board": "main > header",
       "site": "[data-board-section=\"post-work/header\"]",
       "sources": {
@@ -2587,7 +2664,7 @@
       "section": "article",
       "route": "/blog/tallyandtrace-per-account-solvency",
       "ticket": "PRV-14",
-      "built": false,
+      "built": true,
       "board": "article",
       "site": "[data-board-section=\"post-work/article\"]",
       "sources": {
@@ -2621,7 +2698,7 @@
       "section": "toc",
       "route": "/blog/tallyandtrace-per-account-solvency",
       "ticket": "PRV-14",
-      "built": false,
+      "built": true,
       "board": "aside[aria-label=\"On this page\"]",
       "site": "[data-board-section=\"post-work/toc\"]",
       "sources": {
@@ -2649,7 +2726,7 @@
       "section": "more",
       "route": "/blog/tallyandtrace-per-account-solvency",
       "ticket": "PRV-14",
-      "built": false,
+      "built": true,
       "board": "nav[aria-label=\"More posts\"]",
       "site": "[data-board-section=\"post-work/more\"]",
       "sources": {

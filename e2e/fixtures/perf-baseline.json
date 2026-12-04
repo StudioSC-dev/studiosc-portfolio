@@ -1,5 +1,5 @@
 {
-  "measured_sha": "0351e8061e6fbbb6be417557db258e347f111e7b",
+  "measured_sha": "b1540fe9964379f43f45d088fcca90df115afc14",
   "metric": "First-load JS: total transferred (encoded) response-body bytes of script requests, from navigation to the first network idle, in a fresh Chromium context, against a production build.",
   "unit": "bytes",
   "rules": "`original` is never edited. `current` may only go down, and only with a fresh measurement at `measured_sha`.",
@@ -12,11 +12,11 @@
     "/about": 276828
   },
   "current": {
-    "/": 273016,
-    "/work": 280502,
-    "/work/tallyandtrace": 280502,
-    "/blog": 280502,
-    "/blog/tallyandtrace-performance": 280502,
-    "/about": 273016
+    "/": 272688,
+    "/work": 280177,
+    "/work/tallyandtrace": 280177,
+    "/blog": 280177,
+    "/blog/tallyandtrace-performance": 280177,
+    "/about": 272688
   }
 }

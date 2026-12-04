@@ -1,3 +1,4 @@
+import type { PostCategory, PostCover } from "@/lib/posts-schema";
 import type { ProjectStatus } from "@/lib/statuses";
 
 export interface ContactFormData {
@@ -15,9 +16,13 @@ export interface BlogPost {
   description: string;
   date: string;
   author: string;
-  category: "technical" | "non-technical";
+  /** The view the post belongs to: "How we build" or "Off the clock". */
+  category: PostCategory;
   readingTime?: number;
   projectSlug?: string;
+  madeUpFigures?: boolean;
+  /** A life post's cover photo (required for category "life"). */
+  cover?: PostCover;
 }
 
 /** One labelled row of the tech stack, mirroring the CV's grouped layout. */

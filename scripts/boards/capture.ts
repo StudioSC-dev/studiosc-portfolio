@@ -5,7 +5,8 @@
  * accessible controls, records the motion that runs, settles every
  * animation, measures the rows and, for references, shoots each row.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { availableParallelism, loadavg } from "node:os";
 import path from "node:path";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 import {
@@ -22,6 +23,7 @@ import {
   type Theme,
   type Width,
 } from "./model";
+import { loadSource, recordsLoad, type Hide } from "./plan";
 
 export const INPAGE = path.join(__dirname, "inpage.js");
 export const BOARD_ORIGIN = "http://boards.local";
@@ -32,6 +34,16 @@ export interface RowQuery {
   selector: string;
   exclude: string[];
   named: [string, string][];
+  /**
+   * The frame rows to resolve in this row (PRV-34): each deviation's id and
+   * its selector on this side. The check alone asks for them.
+   */
+  frames?: { id: string; selector: string }[];
+  /**
+   * The `rows` deviations to measure in this row (PRV-35): each deviation's
+   * id and its row selector on this side. The check alone asks for them.
+   */
+  lists?: { id: string; selector: string }[];
 }
 
 export function rowQueries(
@@ -108,6 +120,7 @@ export async function boardContext(
   refused: string[] = []
 ): Promise<BrowserContext> {
   const ctx = await newContext(browser, sections, opts);
+  if (sha256(runtime) === realRuntimePin()) realBoards.add(ctx);
   const fonts = path.join(dir, "fonts");
   await ctx.route("**/*", async (route) => {
     const url = new URL(route.request().url());
@@ -277,6 +290,29 @@ export interface StateRequest {
 export async function load(page: Page, url: string, clock: string) {
   await page.clock.setFixedTime(new Date(clock));
   await page.goto(url, { waitUntil: "load" });
+  // A picture the browser holds back until it nears the viewport (lazy, far
+  // down a long page) never loads on its own here: bring each one in range,
+  // then return to the top. Pages with no such picture, and every board
+  // (its pictures carry no loading attribute), skip this and are untouched.
+  const held = await page.evaluate(
+    () =>
+      [...document.images].filter((i) => i.loading === "lazy" && !i.complete)
+        .length
+  );
+  if (held > 0) {
+    await page.evaluate(async () => {
+      const frame = () =>
+        new Promise<void>((done) => requestAnimationFrame(() => done()));
+      for (const img of document.querySelectorAll<HTMLImageElement>(
+        "img[loading=lazy]"
+      )) {
+        if (img.complete) continue;
+        img.scrollIntoView({ block: "center", behavior: "instant" });
+        await frame();
+        await frame();
+      }
+    });
+  }
   // Rendered: a main landmark, every font and every picture in.
   await page.waitForFunction(
     () =>
@@ -287,6 +323,14 @@ export async function load(page: Page, url: string, clock: string) {
     { timeout: 15_000 }
   );
   await page.evaluate(() => document.fonts.ready);
+  if (held > 0) {
+    await page.evaluate(() =>
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" })
+    );
+    await page.waitForFunction(() => window.scrollY === 0, undefined, {
+      timeout: 15_000,
+    });
+  }
   await frames(page, 3);
 }
 
@@ -316,11 +360,14 @@ async function takeMotion(page: Page, rows: RowQuery[], sections: Sections) {
 
 type Fid = {
   __fidelity: {
+    drawOn(ms: number, frames: number): Promise<boolean>;
     motionStart(): void;
     holdArm(at: number): void;
     settle(): Promise<void>;
+    motionSweep(): void;
     hold(at: number): Promise<[number, number, number, number] | null>;
     hide(e: { selector: string; mode?: string }[]): void;
+    reduce(spec: unknown): unknown;
     measure(spec: unknown): Capture;
   };
 };
@@ -336,7 +383,177 @@ const fid = (page: Page) => ({
     page.evaluate((x) => (window as unknown as Fid).__fidelity.holdArm(x), at),
   hide: (e: { selector: string; mode?: string }[]) =>
     page.evaluate((x) => (window as unknown as Fid).__fidelity.hide(x), e),
+  drawOn: (ms: number, frames: number) =>
+    page.evaluate(
+      ([m, f]) => (window as unknown as Fid).__fidelity.drawOn(m, f),
+      [ms, frames] as const
+    ),
 });
+
+/**
+ * How long, and for how many frames at least, the page draws on between
+ * the read of the viewport and the first full-page shot, when a finished
+ * animation still fills. On a quiet host the page had moved to its settled
+ * rendering in every shot taken 800 ms or more after the read; on a busy
+ * host no wait made sure of it (see PRV-33's root-cause record).
+ */
+const DRAW_ON_MS = 1500;
+const DRAW_ON_FRAMES = 30;
+
+/** Contexts that draw the real boards (the pinned canvas runtime). */
+const realBoards = new WeakSet<BrowserContext>();
+
+/** The real boards' runtime pin, or null outside the repo. */
+function realRuntimePin(): string | null {
+  const file = path.join(__dirname, "../../docs/boards/manifest.json");
+  if (!existsSync(file)) return null;
+  return (JSON.parse(readFileSync(file, "utf8")) as Manifest).runtime.sha256;
+}
+
+/** The host counts as busy above this share of its cores (1-minute load). */
+const BUSY_SHARE = 0.5;
+
+/**
+ * Why the host is too busy for a real board's settled shot of a finished
+ * animation that still fills, or null when it is quiet enough. On a busy
+ * host Chromium draws such an element either way whatever the wait, so a
+ * reference shot of it taken there could hold the other rendering.
+ */
+export function hostBusy(): string | null {
+  const [load] = loadavg();
+  const cores = availableParallelism();
+  if (load <= BUSY_SHARE * cores) return null;
+  return (
+    `the host is busy (1-minute load ${load.toFixed(2)} on ${cores} cores, ` +
+    `over ${BUSY_SHARE * cores}): a finished animation that still fills is ` +
+    "drawn either way on a busy host, so its shot would depend on the load; " +
+    "capture the real boards on a quiet host"
+  );
+}
+
+/**
+ * The guard's refusal (`hostBusy`): a real board's capture of a finished
+ * animation that still fills, stopped because the host is busy. Its name
+ * leads the trace a regeneration prints when it stops on it.
+ */
+export class HostBusyError extends Error {}
+Object.defineProperty(HostBusyError.prototype, "name", {
+  value: "HostBusyError",
+});
+
+/**
+ * The exit status of a regeneration the guard stopped (EX_TEMPFAIL), which
+ * nothing else in a regeneration exits with: boards:regen exits 1 on any
+ * error, and a process where the guard refused turns that 1 into this.
+ * Nothing on the way up catches a HostBusyError, so such a regeneration
+ * stops on the refusal.
+ */
+export const HOST_BUSY_EXIT = 75;
+
+let refused = false;
+function noteRefusal() {
+  if (refused) return;
+  refused = true;
+  process.once("exit", (code) => {
+    if (code === 1) process.exitCode = HOST_BUSY_EXIT;
+  });
+}
+
+/**
+ * A read of the viewport, then, if a finished animation still fills, the
+ * page draws on for a while, then the page's first full-page shot. On a
+ * quiet host the page has moved to its settled rendering by the time that
+ * shot lands, so it fixes the same rendering. A real board's capture of
+ * such an animation on a busy host fails instead (`hostBusy`).
+ */
+async function fixRendering(page: Page, side: "board" | "site") {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("Page.captureScreenshot", { format: "png" });
+    const fills = await fid(page).drawOn(DRAW_ON_MS, DRAW_ON_FRAMES);
+    const busy =
+      fills && side === "board" && realBoards.has(page.context())
+        ? hostBusy()
+        : null;
+    if (busy) {
+      noteRefusal();
+      throw new HostBusyError(busy);
+    }
+    await cdp.send("Page.captureScreenshot", {
+      format: "png",
+      captureBeyondViewport: true,
+      clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 },
+    });
+  } finally {
+    await cdp.detach();
+  }
+}
+
+/**
+ * Runs a state's steps, each one from rest: the motions a step starts are
+ * noted, then settled, before the next step. A step that lands while the
+ * last one's transition is still moving would start its own from wherever
+ * that transition had got to, which depends on how fast the host is (the
+ * holly deck's "Next photo" clicks recorded a different start direction
+ * run to run).
+ */
+export async function runStepsAtRest(page: Page, steps: Step[]) {
+  for (const [i, step] of steps.entries()) {
+    await runSteps(page, [step]);
+    if (i === steps.length - 1) break;
+    await frames(page, 3);
+    await page.waitForTimeout(60);
+    await page.evaluate(async () => {
+      const f = (
+        window as unknown as {
+          __fidelity: { transitionReady(): Promise<void>; motionSweep(): void };
+        }
+      ).__fidelity;
+      await f.transitionReady();
+      f.motionSweep();
+    });
+    await fid(page).settle();
+  }
+}
+
+/**
+ * The load motion a board's capture records. A board drawn as a still frame
+ * (a source's `loadMotion` in sections.json) records, for the rows that name
+ * it, the load motion of that board at the same width and motion setting:
+ * the board is loaded on a page of its own in the same context and its load
+ * motion taken as this page's was. The rows' motion keeps that board's
+ * order, after this page's own for every other row.
+ */
+async function boardLoadMotion(
+  page: Page,
+  sections: Sections,
+  rows: RowQuery[],
+  theme: Theme,
+  own: Motion[]
+): Promise<Motion[]> {
+  const url = new URL(page.url());
+  if (url.origin !== BOARD_ORIGIN) return own;
+  const board = decodeURIComponent(url.pathname.slice(1));
+  const vw = page.viewportSize()?.width;
+  const width = (Object.keys(sections.viewports) as Width[]).find(
+    (w) => sections.viewports[w].width === vw
+  );
+  const source = width ? loadSource(sections, board, width, theme) : null;
+  if (!source) return own;
+  const mine = (m: Motion) => m.row !== null && source.rows.includes(m.row);
+  const other = await page.context().newPage();
+  const errors: string[] = [];
+  other.on("pageerror", (e) => errors.push(e.message));
+  try {
+    await load(other, `${BOARD_ORIGIN}/${source.board}`, sections.clock);
+    const motion = await takeMotion(other, rows, sections);
+    if (errors.length) throw new Error(`${source.board}: ${errors.join("; ")}`);
+    return [...own.filter((m) => !mine(m)), ...motion.filter(mine)];
+  } finally {
+    await other.close();
+    await page.bringToFront();
+  }
+}
 
 /**
  * Reaches one state on a loaded page and measures it. The page is left in
@@ -349,7 +566,11 @@ export async function captureState(
   req: StateRequest,
   side: "board" | "site",
   opts: {
-    hide?: { selector: string; mode?: "hide" | "remove" }[];
+    /**
+     * Board elements to hide ("hide", "remove"), replace by their text
+     * ("unwrap") or leave out ("omit"); see Hide in plan.ts.
+     */
+    hide?: (Omit<Hide, "mode"> & { mode?: Hide["mode"] })[];
     /** The site reads the board's token names at its own scope. */
     tokenNames?: string[];
     /**
@@ -360,9 +581,13 @@ export async function captureState(
     allMotion?: boolean;
   } = {}
 ): Promise<Capture> {
-  const loadMotion = await takeMotion(page, rows, sections);
-  const everything = [...loadMotion];
+  const ownLoad = await takeMotion(page, rows, sections);
   await fid(page).settle();
+  const loadMotion =
+    side === "board" && recordsLoad(req.state, !!opts.allMotion)
+      ? await boardLoadMotion(page, sections, rows, req.theme, ownLoad)
+      : ownLoad;
+  const everything = [...loadMotion];
   const other: Theme = req.theme === "light" ? "dark" : "light";
   if (req.toggle) {
     await runSteps(page, sections.theme[other]);
@@ -372,8 +597,14 @@ export async function captureState(
     await page.waitForTimeout(40);
     everything.push(...(await takeMotion(page, rows, sections)));
   }
-  if (opts.hide?.length) {
-    await fid(page).hide(opts.hide);
+  // Unwrapped and omitted elements are changed once the state is reached,
+  // so its motion and steps are the board's own.
+  const late = (h: { mode?: Hide["mode"] }) =>
+    h.mode === "unwrap" || h.mode === "omit";
+  const hides = (opts.hide ?? []).filter((h) => !late(h));
+  const reduce = (opts.hide ?? []).filter(late);
+  if (hides.length) {
+    await fid(page).hide(hides);
     await frames(page);
   }
   let motion = loadMotion;
@@ -383,10 +614,12 @@ export async function captureState(
     // An in-flight state's transition is held the moment it is ready, so it
     // cannot finish before hold() below, however slow the host.
     if (def?.inFlight) await fid(page).holdArm(IN_FLIGHT_AT);
-    await runSteps(
-      page,
-      def?.toggleTheme ? sections.theme[req.theme] : stepsFor(def, side)
-    );
+    const steps = def?.toggleTheme
+      ? sections.theme[req.theme]
+      : stepsFor(def, side);
+    // An in-flight state holds the transition its steps start: they run as
+    // they always have.
+    await (def?.inFlight ? runSteps : runStepsAtRest)(page, steps);
     motion = await takeMotion(page, rows, sections);
     everything.push(...motion);
   }
@@ -394,6 +627,17 @@ export async function captureState(
   if (!def?.inFlight) {
     await fid(page).settle();
     await page.waitForTimeout(40);
+    await fid(page).settle();
+  }
+  if (reduce.length) {
+    if (def?.inFlight)
+      throw new Error(
+        `${req.state} is held in flight: nothing can be unwrapped or left out`
+      );
+    await page.evaluate(
+      (spec) => (window as unknown as Fid).__fidelity.reduce(spec),
+      { entries: reduce, keys: sections.keys }
+    );
     await fid(page).settle();
   }
   const tokens =
@@ -406,6 +650,14 @@ export async function captureState(
   )) as Capture;
   if (opts.allMotion)
     everything.push(...(await takeMotion(page, rows, sections)));
+  // The first full-page shot of a settled page fixes how every later shot
+  // draws an element whose finished animation still fills (the opener's
+  // word on the "Sites" tab). Straight after a read of the viewport it is
+  // drawn one way, the way reduced motion draws it, and once the page has
+  // drawn on after that read it is drawn the other way. Which one a shot
+  // got used to depend on how soon it landed, so the capture takes that
+  // first full-page shot itself, once the page has drawn on.
+  if (!def?.inFlight) await fixRendering(page, side);
   const capture: Capture = {
     tokens: measured.tokens,
     rows: measured.rows,

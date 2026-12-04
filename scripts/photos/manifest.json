@@ -60,6 +60,126 @@
           "height": 800
         }
       ]
+    },
+    "/img/seth-holly": {
+      "source": "stand-in",
+      "variants": [
+        {
+          "src": "/img/seth-holly-400.webp",
+          "width": 400,
+          "height": 600
+        },
+        {
+          "src": "/img/seth-holly-800.webp",
+          "width": 800,
+          "height": 1200
+        },
+        {
+          "src": "/img/seth-holly-1200.webp",
+          "width": 1200,
+          "height": 1800
+        }
+      ]
+    },
+    "/img/holly-collar": {
+      "source": "stand-in",
+      "variants": [
+        {
+          "src": "/img/holly-collar-400.webp",
+          "width": 400,
+          "height": 600
+        },
+        {
+          "src": "/img/holly-collar-800.webp",
+          "width": 800,
+          "height": 1200
+        },
+        {
+          "src": "/img/holly-collar-1200.webp",
+          "width": 1200,
+          "height": 1800
+        }
+      ]
+    },
+    "/img/holly-chair": {
+      "source": "stand-in",
+      "variants": [
+        {
+          "src": "/img/holly-chair-400.webp",
+          "width": 400,
+          "height": 267
+        },
+        {
+          "src": "/img/holly-chair-800.webp",
+          "width": 800,
+          "height": 533
+        },
+        {
+          "src": "/img/holly-chair-1200.webp",
+          "width": 1200,
+          "height": 800
+        }
+      ]
+    },
+    "/img/christine-holly": {
+      "source": "stand-in",
+      "variants": [
+        {
+          "src": "/img/christine-holly-400.webp",
+          "width": 400,
+          "height": 533
+        },
+        {
+          "src": "/img/christine-holly-800.webp",
+          "width": 800,
+          "height": 1067
+        },
+        {
+          "src": "/img/christine-holly-1200.webp",
+          "width": 1200,
+          "height": 1600
+        }
+      ]
+    },
+    "/img/christine-alt": {
+      "source": "stand-in",
+      "variants": [
+        {
+          "src": "/img/christine-alt-400.webp",
+          "width": 400,
+          "height": 600
+        },
+        {
+          "src": "/img/christine-alt-800.webp",
+          "width": 800,
+          "height": 1200
+        },
+        {
+          "src": "/img/christine-alt-1200.webp",
+          "width": 1200,
+          "height": 1800
+        }
+      ]
+    },
+    "/img/holly-garden": {
+      "source": "stand-in",
+      "variants": [
+        {
+          "src": "/img/holly-garden-400.webp",
+          "width": 400,
+          "height": 600
+        },
+        {
+          "src": "/img/holly-garden-800.webp",
+          "width": 800,
+          "height": 1200
+        },
+        {
+          "src": "/img/holly-garden-1200.webp",
+          "width": 1200,
+          "height": 1800
+        }
+      ]
     }
   }
 }

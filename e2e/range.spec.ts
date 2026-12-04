@@ -15,6 +15,7 @@ import {
   RANGE_CATEGORIES,
   validateRange,
   type RangeCategory,
+  type RealPlate,
 } from "../content/range";
 import { flags } from "../lib/flags";
 import { getProjects } from "../lib/mdx";
@@ -23,7 +24,7 @@ import {
   PHONE_FEED,
 } from "../components/range/fragments/central-command/fixture";
 import { checkSite } from "../scripts/boards/check";
-import type { Sections } from "../scripts/boards/model";
+import { unpackSpec, type Sections } from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
 import { perfRunProblems } from "./fixtures/design-tokens/checks";
 import {
@@ -90,9 +91,14 @@ const URLS = "e2e/fixtures/urls.json";
 const PERF = "docs/perf/prv-5.json";
 const SPEC_FILE = "e2e/range.spec.ts";
 const TICKET = "docs/tickets/PRV-5.md";
-/** SHA-256 of the audited ticket as committed, without its id line. */
+/**
+ * SHA-256 of the audited ticket as committed, without its id line, plus the
+ * owner's amendment of 2026-12-02.
+ */
 const TICKET_SHA256 =
-  "5f3dd261302880bc157fe7191ca87805613eec4cb38b02ebfc60426e56e831d5";
+  "d7feec57bc923865ddbf02bb83e5a6d2d9db52cd39c8e031e9fded62e2ee5f46";
+/** The ticket as audited ends here; only the owner's amendment follows. */
+const AMENDMENT_HEAD = "\n## Amendment (owner, 2026-12-02)\n";
 const PRV5_ROWS = [
   "home/opener",
   "home/range",
@@ -120,7 +126,24 @@ const SCOPE = [
   // The ticket itself, without its id line (orchestrator, wave 2), and
   // pinned below: the PR may make exactly that change and nothing else.
   TICKET,
+  // Owner, 2026-12-02 (PRV-5 amendment): D4 and D6 extend to the phone chip
+  // states, and range-phone's chip captures are regenerated. Each is checked
+  // below to change only that.
+  "docs/boards/deviations.md",
+  "docs/boards/spec.json",
+  "docs/boards/ref/range-phone/",
 ];
+
+/** The phone chip states D4 and D6 gained (owner, 2026-12-02). */
+const CHIP_STATES = [
+  "chips-forward",
+  "chips-forward-rm",
+  "chips-back",
+  "chips-back-rm",
+];
+const DEVIATIONS = "docs/boards/deviations.md";
+const SPEC = "docs/boards/spec.json";
+const PHONE_BOARD = "range-phone.dc.html";
 
 const read = (file: string) => readFileSync(path.join(ROOT, file), "utf8");
 const norm = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -305,6 +328,46 @@ function renderPlate(plate: RangeCategory["plate"]): string {
   );
 }
 
+/**
+ * Each built fragment's captions and peek drawing, as server markup, by
+ * category id: what a completed interior and its desktop peek must show.
+ */
+const INTERIORS = [
+  'import { createElement } from "react";',
+  'import { renderToStaticMarkup } from "react-dom/server";',
+  'import { FRAGMENTS } from "./components/range/fragments";',
+  'import { RANGE_CATEGORIES } from "./content/range";',
+  "const out = {};",
+  "for (const c of RANGE_CATEGORIES) { const f = FRAGMENTS[c.plate.fragmentId]; if (f) out[c.id] = { caption: f.caption, phoneCaption: f.phoneCaption, peek: renderToStaticMarkup(createElement(f.Peek)) }; }",
+  "console.log(JSON.stringify(out));",
+].join(" ");
+
+interface Interior {
+  caption: string;
+  phoneCaption: string;
+  peek: string;
+}
+
+function interiors(): Record<string, Interior> {
+  return JSON.parse(
+    execFileSync(path.join(ROOT, "node_modules/.bin/tsx"), ["-e", INTERIORS], {
+      cwd: ROOT,
+      encoding: "utf8",
+    })
+  ) as Record<string, Interior>;
+}
+
+/** Whether a peek's one displayed drawing is exactly the given markup. */
+const peekDraws = (page: Page, side: "left" | "right", markup: string) =>
+  peek(page, side)
+    .locator("svg:visible")
+    .evaluateAll((svgs, html) => {
+      const want = document.createElement("template");
+      want.innerHTML = html;
+      const drawn = want.content.firstElementChild;
+      return svgs.length === 1 && !!drawn && svgs[0].isEqualNode(drawn);
+    }, markup);
+
 // ---------------------------------------------------------------------------
 // The PR this suite was written for, as PRV-1's convention binds it.
 
@@ -349,18 +412,46 @@ test("the whole shell", async ({ page, browser }, testInfo) => {
     ...FRAGMENT_IDS,
   ]);
 
+  // The interiors PRV-6 and PRV-7 complete, once their rows are built.
+  const drawn = interiors();
+  const built = [1, 2, 3, 4, 5, 6].filter((i) => interiorBuilt(IDS[i]));
+  for (const i of built) expect(drawn[IDS[i]], IDS[i]).toBeDefined();
+  const prv6 = expect.arrayContaining(["finance", "sites", "testing"]);
+  expect(built.map((i) => IDS[i])).toEqual(prv6);
+
   for (const width of [1440, 390] as const) {
     await open(page, width);
     await expect(tabs(page)).toHaveText(TABS);
     await expect(slides(page)).toHaveCount(1);
     await expect(slides(page)).toHaveAttribute("aria-label", label(0));
     expect(await counterText(page)).toBe("1 of 7");
-    // Each plate whose interior is not built yet is its frame and title only.
     for (let i = 1; i < 7; i++) {
-      if (interiorBuilt(IDS[i])) continue;
       await tabs(page).nth(i).click();
       await expect(slides(page)).toHaveAttribute("aria-label", label(i));
-      const text = norm(await slides(page).innerText());
+      const slide = slides(page);
+      // A built lab interior is lab.spec's to check (PRV-7).
+      if (LAB[i] && built.includes(i)) continue;
+      if (built.includes(i)) {
+        // A completed interior: its title, description, drawn fragment,
+        // the board's caption for this width and the credit.
+        const plate = RANGE_CATEGORIES[i].plate as RealPlate;
+        const { caption, phoneCaption } = drawn[IDS[i]];
+        const fragment = `[data-fragment="${plate.fragmentId}"]:visible`;
+        const interior = `[data-board-section="home/plate-${IDS[i]}-interior"]:visible`;
+        const wide = width === 1440;
+        const about = wide ? plate.desktopDescription : plate.phoneDescription;
+        const shown = wide ? caption : phoneCaption;
+        const credit = "Built by Seth · Tested by Christine";
+        await expect(slide.locator("h2:visible")).toHaveText(NAMES[i]);
+        await expect(slide.locator(fragment)).toHaveCount(1);
+        await expect(slide.locator(interior).first()).toBeVisible();
+        await expect(slide.locator("figcaption:visible")).toHaveText(shown);
+        await expect(slide).toContainText(about);
+        await expect(slide).toContainText(credit);
+        continue;
+      }
+      // A plate whose interior is not built yet is its frame and title only.
+      const text = norm(await slide.innerText());
       expect(text).toBe(LAB[i] ? `${NAMES[i]} Lab demo` : NAMES[i]);
     }
   }
@@ -372,6 +463,20 @@ test("the whole shell", async ({ page, browser }, testInfo) => {
   await tabs(page).nth(6).click();
   expect(await peekText(page, "left")).toContain("Sites");
   expect(await peekText(page, "right")).toContain("Dashboards");
+  // Each completed interior's drawing shows in both its desktop peeks: the
+  // right one from the plate before it, the left one from the plate after.
+  for (const i of built) {
+    const { peek: markup } = drawn[IDS[i]];
+    const [before, after] = [(i + 6) % 7, (i + 1) % 7];
+    await tabs(page).nth(before).click();
+    const right = await peekDraws(page, "right", markup);
+    expect(await peekText(page, "right")).toContain(TABS[i]);
+    expect(right, `${IDS[i]} in the right peek`).toBe(true);
+    await tabs(page).nth(after).click();
+    const left = await peekDraws(page, "left", markup);
+    expect(await peekText(page, "left")).toContain(TABS[i]);
+    expect(left, `${IDS[i]} in the left peek`).toBe(true);
+  }
   // 390: no side peeks.
   await open(page, 390);
   await expect(peek(page, "left")).toBeHidden();
@@ -1132,22 +1237,133 @@ test("changes stay within scope", async ({}, testInfo) => {
       "components/range/x.tsx",
       "docs/tickets/PRV-4.md",
       TICKET,
+      "docs/boards/ref/range-phone/home.range-chips-back-390-dark.webp",
+      "docs/boards/ref/range-dark-desktop/home.range-default-1440-dark.webp",
     ])
-  ).toEqual(["e2e/homepage.spec.ts", "docs/tickets/PRV-4.md"]);
+  ).toEqual([
+    "e2e/homepage.spec.ts",
+    "docs/tickets/PRV-4.md",
+    "docs/boards/ref/range-dark-desktop/home.range-default-1440-dark.webp",
+  ]);
 
   // The ticket: the only docs/tickets change is dropping its "PRV-5" id
-  // line, and the result is the audited text.
+  // line and appending the owner's amendment of 2026-12-02; the rest is the
+  // audited text.
   const ticketDocs = files.filter((f) => f.startsWith("docs/tickets/"));
   expect(ticketDocs).toEqual([TICKET]);
   const ticketAt = (sha: string) => gitBuffer(["show", `${sha}:${TICKET}`]);
   const ticketBefore = ticketAt(base).toString("utf8");
   expect(ticketBefore.startsWith("PRV-5\n")).toBe(true);
-  expect(ticketAt(head).toString("utf8")).toBe(
-    ticketBefore.slice("PRV-5\n".length)
+  const ticketAfter = ticketAt(head).toString("utf8");
+  const audited = ticketBefore.slice("PRV-5\n".length);
+  expect(ticketAfter.startsWith(audited)).toBe(true);
+  expect(ticketAfter.slice(audited.length).startsWith(AMENDMENT_HEAD)).toBe(
+    true
   );
   expect(createHash("sha256").update(ticketAt(head)).digest("hex")).toBe(
     TICKET_SHA256
   );
+
+  // Owner, 2026-12-02: deviations.md changes only D4's and D6's state
+  // cells, each gaining exactly the four phone chip states.
+  const showText = (sha: string, file: string) =>
+    gitBuffer(["show", `${sha}:${file}`]).toString("utf8");
+  const extended = showText(base, DEVIATIONS)
+    .split("\n")
+    .map((line) => {
+      if (!/^\| D[46] \|/.test(line)) return line;
+      const cells = line.split(" | ");
+      cells[2] = `${cells[2]}, ${CHIP_STATES.join(", ")}`;
+      return cells.join(" | ");
+    })
+    .join("\n");
+  expect(showText(head, DEVIATIONS)).toBe(extended);
+
+  // Owner, 2026-12-02: spec.json changes only range-phone's eight chip
+  // captures, which now measure the range and the Dashboards plate as the
+  // default captures do (the Christine line and its marker left out). Every
+  // other capture keeps its measurements and shot bytes: regen files each
+  // distinct shot under the first capture (in state order) that draws it, so
+  // a shot the chip captures now share may only move its file path.
+  const specBefore = unpackSpec(showText(base, SPEC));
+  const specAfter = unpackSpec(showText(head, SPEC));
+  expect(specAfter.version).toBe(specBefore.version);
+  const chipKeys = ["light", "dark"].flatMap((theme) =>
+    CHIP_STATES.map((state) => `${theme}/${state}`)
+  );
+  const { [PHONE_BOARD]: phoneBefore, ...othersBefore } = specBefore.boards;
+  const { [PHONE_BOARD]: phoneAfter, ...othersAfter } = specAfter.boards;
+  expect(othersAfter).toEqual(othersBefore);
+  expect(Object.keys(phoneAfter.captures).sort()).toEqual(
+    Object.keys(phoneBefore.captures).sort()
+  );
+  const unchips = (ref: typeof phoneBefore) =>
+    JSON.parse(
+      JSON.stringify(
+        {
+          ...ref,
+          captures: Object.fromEntries(
+            Object.entries(ref.captures).filter(([k]) => !chipKeys.includes(k))
+          ),
+        },
+        (k, v: unknown) => (k === "shot" ? undefined : v)
+      )
+    ) as unknown;
+  expect(unchips(phoneAfter)).toEqual(unchips(phoneBefore));
+  for (const key of chipKeys) {
+    const rows = phoneAfter.captures[key].rows;
+    expect(rows["home/range"]?.box[3], key).toBe(907);
+    expect(rows["home/plate-dashboards"]?.box[3], key).toBe(731);
+  }
+  // No new pixels outside the chip captures, and every shot file at the
+  // head holds the bytes its entry records.
+  const shotsOf = (ref: typeof phoneBefore, keep: (k: string) => boolean) =>
+    Object.entries(ref.captures)
+      .filter(([k]) => keep(k))
+      .flatMap(([, c]) => Object.values(c.rows))
+      .flatMap((r) => (r ? [r] : []));
+  const baseShas = new Set(
+    shotsOf(phoneBefore, () => true).map((r) => r.shotSha)
+  );
+  const newShas = shotsOf(phoneAfter, (k) => !chipKeys.includes(k))
+    .map((r) => r.shotSha)
+    .filter((sha) => !baseShas.has(sha));
+  expect(newShas).toEqual([]);
+  // range-phone/ holds exactly the images its captures reference.
+  const tracked = git([
+    "ls-tree",
+    "-r",
+    "--name-only",
+    head,
+    "docs/boards/ref/range-phone/",
+  ])
+    .split("\n")
+    .filter(Boolean)
+    .sort();
+  const referenced = [
+    ...new Set(
+      shotsOf(phoneAfter, () => true).map((r) => `docs/boards/${r.shot}`)
+    ),
+  ].sort();
+  expect(tracked).toEqual(referenced);
+  // Each file is hashed once, and every row's recorded digest is checked
+  // against it, so a row sharing a path cannot vouch for another.
+  const digests = new Map<string, string>();
+  const digestOf = (shot: string | undefined) => {
+    // A row without a shot has no file to vouch for it.
+    if (!shot) return "no shot";
+    let digest = digests.get(shot);
+    if (!digest) {
+      digest = createHash("sha256")
+        .update(gitBuffer(["show", `${head}:docs/boards/${shot}`]))
+        .digest("hex");
+      digests.set(shot, digest);
+    }
+    return digest;
+  };
+  for (const [key, c] of Object.entries(phoneAfter.captures))
+    for (const [id, r] of Object.entries(c.rows))
+      if (r) expect(digestOf(r.shot), `${key} ${id}`).toBe(r.shotSha);
 
   // urls.json gains only /preview/home.
   const urlsBefore = showJson<{ sha: string; note: string; urls: string[] }>(

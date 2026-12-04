@@ -47,11 +47,12 @@ const nextConfig: NextConfig = {
     .filter(Boolean),
   pageExtensions: ["ts", "tsx", "js", "jsx", "md", "mdx"],
   images: {
-    // Every next/image source goes through lib/image-loader.ts: committed
-    // variants for local photos, Cloudinary's own transforms for remote ones.
-    // Vercel's metered optimiser (/_next/image) is never used.
+    // Every next/image source goes through lib/cloudinary-loader.ts,
+    // Cloudinary's own transforms; local photos are resolved on the server by
+    // lib/image-loader.ts, so the photo manifest stays out of the client
+    // bundle. Vercel's metered optimiser (/_next/image) is never used.
     loader: "custom",
-    loaderFile: "./lib/image-loader.ts",
+    loaderFile: "./lib/cloudinary-loader.ts",
     remotePatterns: [
       {
         protocol: "https",
@@ -59,6 +60,23 @@ const nextConfig: NextConfig = {
         pathname: "/dg0t8ipwi/**",
       },
     ],
+  },
+  async redirects() {
+    return [
+      // The combined list is retired: Writing is two views, and /blog opens the first.
+      { source: "/blog", destination: "/blog/work", permanent: true },
+      // The two resume PDFs are gone: their old URLs lead to the person pages.
+      {
+        source: "/resumes/seth-cv.pdf",
+        destination: "/seth",
+        permanent: true,
+      },
+      {
+        source: "/resumes/christine-cv.pdf",
+        destination: "/christine",
+        permanent: true,
+      },
+    ];
   },
   async headers() {
     return [
