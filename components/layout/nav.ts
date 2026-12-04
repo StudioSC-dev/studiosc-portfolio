@@ -7,13 +7,11 @@ export interface NavItem {
   cta?: boolean;
 }
 
-/**
- * The primary navigation, in board order. The boards also draw Seth and
- * Christine between Work and Writing; PRV-10 adds them with their pages, so
- * no link here points at a page that does not exist yet.
- */
+/** The primary navigation, in board order. */
 export const PRIMARY_NAV: readonly NavItem[] = [
   { href: "/work", label: "Work" },
+  { href: "/seth", label: "Seth" },
+  { href: "/christine", label: "Christine" },
   { href: "/blog", label: "Writing" },
   { href: "/contact", label: "Start a project", cta: true },
 ];

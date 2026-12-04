@@ -258,6 +258,8 @@ const PHONE = { width: 390, height: 844 };
 /** The header's nav, in order: [label, href]. */
 const NAV: [string, string][] = [
   ["Work", "/work"],
+  ["Seth", "/seth"],
+  ["Christine", "/christine"],
   ["Writing", "/blog"],
   ["Start a project", "/contact"],
 ];

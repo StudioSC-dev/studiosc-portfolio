@@ -3,11 +3,19 @@
  * no runtime and no network: it reads docs/boards/ (spec.json, ref/,
  * sections.json, deviations.md, merged.json) and renders only the site.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import type { Browser, Page } from "@playwright/test";
 import {
+  BOARD_ORIGIN,
   blankPng,
+  boardContext,
   captureState,
   fontsReport,
   load,
@@ -19,17 +27,35 @@ import {
   stepsFor,
   webpToPng,
   type FontFaceReport,
+  type RowQuery,
 } from "./capture";
 import {
   applyToReference,
+  boardTitles,
+  boundMotion,
   compareControl,
+  compareFrames,
   compareLayout,
   compareMotion,
   compareReducedMotion,
   compareRow,
+  foldCapture,
+  frameOverlaps,
+  themeDiffers,
+  type Refusal,
+  frameRowsFor,
+  framedMotion,
+  framedRows,
+  keyRowsFor,
+  listRowsFor,
+  outsideFrames,
+  resolveFrames,
+  resolveRows,
   rowMotion,
   suppress,
   type Failure,
+  type Frame,
+  type Listed,
   type Where,
 } from "./compare";
 import {
@@ -40,11 +66,13 @@ import {
   stateName,
   type BoardsDir,
   type Capture,
+  type Deviation,
   type Row,
+  type RowMeasure,
   type Theme,
   type Width,
 } from "./model";
-import { pendingFor, rowStates } from "./plan";
+import { hiddenFor, pendingFor, rowStates } from "./plan";
 
 export interface Only {
   rows?: string[];
@@ -81,6 +109,17 @@ export const pairName = (
   width: string,
   theme: string
 ) => `${row.replace(/\//g, ".")}-${state}-${width}-${theme}`;
+
+/** A row and the rows it is in, by `parent`, nearest first. */
+export function holdersOf(rows: Row[], id: string): string[] {
+  const out: string[] = [];
+  let at: string | undefined = id;
+  while (at && !out.includes(at)) {
+    out.push(at);
+    at = rows.find((r) => r.id === at)?.parent;
+  }
+  return out;
+}
 
 interface Group {
   width: Width;
@@ -161,6 +200,78 @@ function faceFamily(raw: string) {
   return {
     family: (m ? m[1].replace(/_/g, " ") : raw).toLowerCase(),
     fallback: !!m?.[2],
+  };
+}
+
+/**
+ * A `font` deviation: the family the site's face renders under (`built`, as
+ * the harness reads a family) stands for the board's family, and its faces
+ * may load the one file whose sha256 the row names. The built cell reads
+ * `<family> sha256:<hex>`.
+ */
+export interface FontAlias {
+  board: string;
+  built: string;
+  sha256: string;
+}
+
+export function fontAlias(d: Deviation): FontAlias | null {
+  if (d.property !== "font") return null;
+  const m = /^(\S.*?) sha256:([0-9a-f]{64})$/.exec(d.built.trim());
+  const board = d.board.trim().toLowerCase();
+  if (!m || !board) return null;
+  return { board, built: faceFamily(m[1]).family, sha256: m[2] };
+}
+
+/**
+ * The font deviations in force for a row here: each names the row, state,
+ * width and theme exactly, and the selected reference draws the row's text
+ * in the deviation's board family. A row whose built family is one the
+ * boards pin (`pinned`) is never in force: that family keeps its own pins.
+ */
+function rowAliases(
+  active: Deviation[],
+  section: string,
+  where: Where,
+  ref: RowMeasure | null | undefined,
+  pinned: Map<string, Set<string>>
+): FontAlias[] {
+  if (!ref) return [];
+  const drawn = new Set(ref.keys.map((k) => k.type?.family));
+  return active.flatMap((d) => {
+    const a =
+      d.section.includes(section) &&
+      d.state.includes(where.state) &&
+      d.width.includes(where.width) &&
+      d.theme.includes(where.theme)
+        ? fontAlias(d)
+        : null;
+    return a && drawn.has(a.board) && !pinned.has(a.built) ? [a] : [];
+  });
+}
+
+/**
+ * The site's row with the built family read as the board family, on each key
+ * whose board counterpart is set in that family: only that comparison of
+ * `font-family` changes.
+ */
+function asBoardFamily(
+  ref: RowMeasure | null,
+  site: RowMeasure | null,
+  aliases: FontAlias[]
+): RowMeasure | null {
+  if (!ref || !site || !aliases.length) return site;
+  const board = new Map(ref.keys.map((k) => [k.key, k.type?.family]));
+  return {
+    ...site,
+    keys: site.keys.map((k) => {
+      const a =
+        k.type &&
+        aliases.find(
+          (x) => x.built === k.type!.family && x.board === board.get(k.key)
+        );
+      return a ? { ...k, type: { ...k.type!, family: a.board } } : k;
+    }),
   };
 }
 
@@ -247,6 +358,356 @@ function fontFailures(
   return out;
 }
 
+/** A text run of a row a font row covers, as inpage.js fontRuns reports it. */
+interface FontRun {
+  id: string;
+  row: string;
+  /** The innermost key element that holds the run, as measure names keys. */
+  key: string | null;
+  /** The computed font-family list, first family first. */
+  families: string[];
+  weight: string;
+  style: string;
+  text: string;
+}
+
+/** A font Chromium painted a run's glyphs with. */
+interface PaintedFont {
+  familyName: string;
+  isCustomFont: boolean;
+}
+
+/** A DOM node as Chromium's DevTools protocol reports it. */
+interface CdpNode {
+  nodeId: number;
+  nodeType: number;
+  attributes?: string[];
+  children?: CdpNode[];
+  shadowRoots?: CdpNode[];
+  shadowRootType?: string;
+}
+
+/** A row a font row covers here, with the deviations in force and its reference. */
+interface CoveredRow {
+  id: string;
+  aliases: FontAlias[];
+  ref: RowMeasure;
+}
+
+const RUN_ATTR = "data-fidelity-run";
+
+/**
+ * The text runs of `rows` and the fonts Chromium painted each with: those
+ * of the run's own text nodes, or of the text in a control's user-agent
+ * shadow tree (its value or placeholder), never a child element's. Each of
+ * `probes` (id to URL) is painted in a face loaded from that URL alone,
+ * under `probe:<id>`.
+ */
+async function paintedRuns(
+  page: Page,
+  rows: RowQuery[],
+  sections: BoardsDir["sections"],
+  probes: Record<string, string>
+): Promise<{ runs: FontRun[]; painted: Map<string, PaintedFont[]> }> {
+  const runs = (await page.evaluate(
+    (spec) =>
+      (
+        window as unknown as {
+          __fidelity: { fontRuns(s: unknown): Promise<unknown> };
+        }
+      ).__fidelity.fontRuns(spec),
+    { rows, keys: sections.keys, probes, attr: RUN_ATTR }
+  )) as FontRun[];
+  const painted = new Map<string, PaintedFont[]>();
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("DOM.enable");
+    await cdp.send("CSS.enable");
+    const { root } = await cdp.send("DOM.getDocument", {
+      depth: -1,
+      pierce: true,
+    });
+    // A run's fonts are those of its own text nodes (a control's, in its
+    // user-agent shadow tree): a child element's text is its own run.
+    const TEXT = 3;
+    const texts = (n: CdpNode): number[] =>
+      n.nodeType === TEXT
+        ? [n.nodeId]
+        : [...(n.children ?? []), ...(n.shadowRoots ?? [])].flatMap(texts);
+    const tagged: [string, number[]][] = [];
+    const visit = (n: CdpNode) => {
+      const attrs = n.attributes ?? [];
+      const shadow = (n.shadowRoots ?? []).filter(
+        (r) => r.shadowRootType === "user-agent"
+      );
+      for (let i = 0; i < attrs.length; i += 2)
+        if (attrs[i] === RUN_ATTR)
+          tagged.push([
+            attrs[i + 1],
+            shadow.length
+              ? shadow.flatMap(texts)
+              : (n.children ?? [])
+                  .filter((c) => c.nodeType === TEXT)
+                  .map((c) => c.nodeId),
+          ]);
+      for (const c of [...(n.children ?? []), ...(n.shadowRoots ?? [])])
+        visit(c);
+    };
+    visit(root);
+    for (const [id, nodes] of tagged) {
+      const fonts = new Map<string, PaintedFont>();
+      for (const nodeId of nodes) {
+        const got = await cdp
+          .send("CSS.getPlatformFontsForNode", { nodeId })
+          .catch(() => ({ fonts: [] }));
+        for (const f of got.fonts)
+          fonts.set(`${f.familyName}|${f.isCustomFont}`, {
+            familyName: f.familyName,
+            isCustomFont: f.isCustomFont,
+          });
+      }
+      painted.set(id, [...fonts.values()]);
+    }
+  } finally {
+    await cdp.detach();
+    await page.evaluate(
+      (attr) =>
+        (
+          window as unknown as {
+            __fidelity: { clearFontRuns(a: string): void };
+          }
+        ).__fidelity.clearFontRuns(attr),
+      RUN_ATTR
+    );
+  }
+  return { runs, painted };
+}
+
+/** A font URL as a failure names it. */
+const fontFile = (url: string) =>
+  url.startsWith("data:")
+    ? "an inline font"
+    : path.basename(new URL(url).pathname);
+
+/** The built family's own faces (not next/font's fallback for it). */
+const builtFaces = (faces: FontFaceReport[], a: FontAlias) =>
+  faces.filter((f) => {
+    const { family, fallback } = faceFamily(f.family);
+    return family === a.built && !fallback;
+  });
+
+/** Why a face of the built family is not the signed file alone, or null. */
+function signedProblem(
+  f: FontFaceReport,
+  a: FontAlias,
+  served: Map<string, string>
+): string | null {
+  if (f.status === "error")
+    return `failed to load ${f.urls.map(fontFile).join(", ")}`;
+  if (f.local) return "a local() source: whatever font the machine has";
+  if (f.urls.length !== 1)
+    return `${f.urls.length} sources: ${f.urls.map(fontFile).join(", ")}`;
+  const sha = served.get(f.urls[0]);
+  if (!sha) return `${fontFile(f.urls[0])}, which the site did not serve`;
+  if (sha !== a.sha256) return `${fontFile(f.urls[0])} with sha256 ${sha}`;
+  return null;
+}
+
+/**
+ * The text a font row covers is painted by its one signed file. Every face
+ * of the built family loads that file alone, from one URL the site served
+ * whose bytes match the sha256. Every run of a covered row set in the built
+ * family, unless the board sets the run's key in another family, has the
+ * built family first (not next/font's fallback), a loaded signed face for
+ * its weight and style, and every glyph painted by the signed file, as the
+ * probe of that file names it: a glyph or weight the file lacks falls back,
+ * and fails. The rows' other text keeps the regular pins (fontFailures).
+ */
+function aliasFailures(
+  faces: FontFaceReport[],
+  served: Map<string, string>,
+  covered: CoveredRow[],
+  runs: FontRun[],
+  painted: Map<string, PaintedFont[]>,
+  probed: Map<string, string>,
+  where: Where
+): Failure[] {
+  const out: Failure[] = [];
+  const seen = new Set<string>();
+  for (const c of covered)
+    for (const a of c.aliases) {
+      const id = `${a.built}|${a.sha256}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      for (const f of builtFaces(faces, a)) {
+        const problem = signedProblem(f, a, served);
+        if (problem)
+          out.push({
+            section: c.id,
+            ...where,
+            property: `font ${a.board} ${f.weight}`,
+            expected: `loaded from the signed file alone, sha256 ${a.sha256}`,
+            actual: problem,
+          });
+      }
+    }
+  for (const run of runs) {
+    const c = covered.find((x) => x.id === run.row);
+    const first = run.families[0] ?? "";
+    const { family, fallback } = faceFamily(first);
+    const a = c?.aliases.find(
+      (x) => x.built === family || `${x.built} fallback` === family
+    );
+    if (!c || !a) continue;
+    const board = run.key
+      ? c.ref.keys.find((k) => k.key === run.key)?.type?.family
+      : undefined;
+    if (board !== undefined && board !== a.board) continue;
+    const push = (expected: string, actual: string) =>
+      out.push({
+        section: run.row,
+        ...where,
+        property: `font ${a.board} ${run.weight}`,
+        expected,
+        actual: `${actual}: "${run.text}"`,
+      });
+    if (fallback || family !== a.built)
+      push(`the ${a.board} face first`, `the fallback face ${first} first`);
+    const signed = builtFaces(faces, a).filter(
+      (f) => f.status === "loaded" && !signedProblem(f, a, served)
+    );
+    if (
+      !signed.some(
+        (f) => f.style === run.style && covers(f.weight, Number(run.weight))
+      )
+    )
+      push(
+        `a loaded face of the signed file at ${run.weight} ${run.style}`,
+        "no loaded face: the text falls back"
+      );
+    const want = probed.get(a.sha256);
+    const fonts = painted.get(run.id) ?? [];
+    if (
+      !want ||
+      !fonts.length ||
+      fonts.some((f) => !f.isCustomFont || f.familyName !== want)
+    )
+      push(
+        `painted by the signed file${want ? ` (${want})` : ""}`,
+        `painted by ${fonts.map((f) => f.familyName).join(", ") || "no font"}`
+      );
+  }
+  return out;
+}
+
+/**
+ * The font failures of the rows font rows cover here: their runs, painted,
+ * against the signed files (aliasFailures). Each signed file is probed from a
+ * face of the built family that loads it alone.
+ */
+async function coveredFontFailures(
+  page: Page,
+  sections: BoardsDir["sections"],
+  faces: FontFaceReport[],
+  served: Map<string, string>,
+  covered: CoveredRow[],
+  where: Where
+): Promise<Failure[]> {
+  const probes: Record<string, string> = {};
+  for (const a of covered.flatMap((c) => c.aliases)) {
+    const f = builtFaces(faces, a).find(
+      (x) => x.status === "loaded" && !signedProblem(x, a, served)
+    );
+    if (f) probes[a.sha256] = f.urls[0];
+  }
+  const { runs, painted } = await paintedRuns(
+    page,
+    rowQueries(
+      sections.rows.filter((r) => covered.some((c) => c.id === r.id)),
+      sections.rows,
+      "site"
+    ),
+    sections,
+    probes
+  );
+  const probed = new Map<string, string>();
+  for (const sha of Object.keys(probes)) {
+    const font = painted.get(`probe:${sha}`)?.find((f) => f.isCustomFont);
+    if (font) probed.set(sha, font.familyName);
+  }
+  return aliasFailures(faces, served, covered, runs, painted, probed, where);
+}
+
+/** A frame row's selector on one side, as a row query carries it. */
+export type FrameQuery = { id: string; selector: string };
+
+/**
+ * The committed board's own markup for one row, measured without the canvas
+ * runtime (PRV-34): the reference records only key elements, so a frame
+ * row's board selector is matched here, and the keys it holds named as the
+ * reference names them. resolveFrames accepts the result only where its keys
+ * and copy are the reference's.
+ */
+/**
+ * The site's posts (PRV-35): `/blog/<slug>` for each post in the content
+ * directory beside the boards (`<repo>/content/blog`), none where it isn't.
+ */
+export function sitePosts(dir: string): Set<string> {
+  const content = path.resolve(dir, "..", "..", "content", "blog");
+  if (!existsSync(content)) return new Set();
+  return new Set(
+    readdirSync(content)
+      .filter((f) => /\.mdx?$/.test(f))
+      .map((f) => `/blog/${f.replace(/\.mdx?$/, "")}`)
+  );
+}
+
+export async function stillRow(
+  browser: Browser,
+  boards: BoardsDir,
+  board: string,
+  width: Width,
+  row: Row,
+  frames: FrameQuery[],
+  lists: FrameQuery[] = []
+): Promise<RowMeasure | null> {
+  const ctx = await boardContext(
+    browser,
+    boards.sections,
+    boards.dir,
+    boards.manifest,
+    Buffer.alloc(0),
+    { width, reducedMotion: false }
+  );
+  try {
+    const page = await ctx.newPage();
+    await load(page, `${BOARD_ORIGIN}/${board}`, boards.sections.clock);
+    const query = {
+      ...rowQueries([row], boards.sections.rows, "board")[0],
+      frames,
+      lists,
+    };
+    const measured = (await page.evaluate(
+      async (spec) => {
+        const f = (
+          window as unknown as {
+            __fidelity: {
+              settle(): Promise<void>;
+              measure(s: unknown): Capture;
+            };
+          }
+        ).__fidelity;
+        await f.settle();
+        return f.measure(spec);
+      },
+      { rows: [query], keys: boards.sections.keys }
+    )) as Capture;
+    return measured.rows[row.id] ?? null;
+  } finally {
+    await ctx.close();
+  }
+}
+
 async function siteCapture(
   opts: CheckOptions,
   boards: BoardsDir,
@@ -255,6 +716,8 @@ async function siteCapture(
   state: string,
   rm: boolean,
   tokenNames: string[],
+  framing: Map<string, Deviation[]>,
+  listing: Map<string, Deviation[]>,
   keep: (
     page: Page,
     capture: Capture,
@@ -275,7 +738,23 @@ async function siteCapture(
     const capture = await captureState(
       page,
       boards.sections,
-      rowQueries(queryRows, boards.sections.rows, "site"),
+      rowQueries(queryRows, boards.sections.rows, "site").map((q) => ({
+        ...q,
+        ...(framing.has(q.id)
+          ? {
+              frames: framing
+                .get(q.id)!
+                .map((d) => ({ id: d.id, selector: d.built })),
+            }
+          : {}),
+        ...(listing.has(q.id)
+          ? {
+              lists: listing
+                .get(q.id)!
+                .map((d) => ({ id: d.id, selector: d.built })),
+            }
+          : {}),
+      })),
       { state, theme: g.theme, toggle: g.theme === "dark" },
       "site",
       { tokenNames, allMotion: rm }
@@ -313,6 +792,13 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
   const pinned = pinnedFaces(boards);
   /** Font failures already reported, once each per page and width. */
   const fontsSeen = new Set<string>();
+  /** The committed boards' markup, measured once per row and frame rows. */
+  const stills = new Map<string, Promise<RowMeasure | null>>();
+  /** Each board's title-to-post data, and each list's default row count. */
+  const titles = new Map<string, Map<string, string[]>>();
+  /** The site's posts, /blog/<slug>, from its content beside the boards. */
+  const posts = sitePosts(opts.dir);
+  const totals = new Map<string, number | null>();
 
   for (const g of groups(boards, built, only, result.undrawn)) {
     const ref0 = spec.boards[g.board];
@@ -331,6 +817,26 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
     const siteBy: Record<string, Capture> = {};
     const refBy: Record<string, Capture> = {};
     const rms = only.rm === undefined ? [false, true] : [only.rm];
+    // The states a control is checked from and into here, by row: a frame
+    // row is refused in them (PRV-34 final round, rule 1), so what is left
+    // out of a frame never feeds a control.
+    const controlled = new Map<string, Map<string, string>>();
+    if (rms.includes(false))
+      for (const into of states) {
+        const d = sections.states[into];
+        const from = d?.from ?? "default";
+        if (into === "default" || d?.inFlight || !states.includes(from))
+          continue;
+        for (const r of g.rows) {
+          if (!rowStates(sections, r, g.width).includes(into)) continue;
+          const m = controlled.get(r.id) ?? new Map<string, string>();
+          if (!m.has(into))
+            m.set(into, `the control check into ${into} ends here`);
+          if (!m.has(from))
+            m.set(from, `the control check into ${into} starts here`);
+          controlled.set(r.id, m);
+        }
+      }
     for (const state of states) {
       const def = sections.states[state];
       for (const rm of rms) {
@@ -354,6 +860,22 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           continue;
         }
         const failures: Failure[] = [];
+        // The frame rows in force here (PRV-34), by row: each compares one
+        // element on each side as a frame and leaves out what is inside it.
+        // Every named state, in flight too: a row signed for one is
+        // checked there (PRV-34 fix #8).
+        const framing = new Map<string, Deviation[]>();
+        for (const r of g.rows) {
+          const f = frameRowsFor(active, r.id, where);
+          if (f.length) framing.set(r.id, f);
+        }
+        // The rows rows in force here (PRV-35), by row: each lets the
+        // site's list hold posts the board does not draw.
+        const listing = new Map<string, Deviation[]>();
+        for (const r of g.rows) {
+          const l = listRowsFor(active, r.id, where);
+          if (l.length) listing.set(r.id, l);
+        }
         const capture = await siteCapture(
           opts,
           boards,
@@ -362,27 +884,50 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           state,
           rm,
           Object.keys(ref.tokens),
+          framing,
+          listing,
           async (page, cap, fonts) => {
             // In every state, motion on and reduced: a font a step or the
             // reduced-motion styles swap in is still the site's font. Each
-            // failure is named once, in the first state it shows.
-            if (g.rows.length)
-              for (const f of fontFailures(
-                await fontsReport(
-                  page,
-                  rowQueries(g.rows, sections.rows, "site"),
-                  sections
-                ),
+            // failure is named once, in the first state it shows. The rows a
+            // font deviation covers have their text checked against its
+            // signed file too.
+            const covered: CoveredRow[] = g.rows.flatMap((r) => {
+              const b = ref.rows[r.id];
+              const aliases = rowAliases(active, r.id, where, b, pinned);
+              return b && aliases.length ? [{ id: r.id, aliases, ref: b }] : [];
+            });
+            if (g.rows.length) {
+              const report = await fontsReport(
+                page,
+                rowQueries(g.rows, sections.rows, "site"),
+                sections
+              );
+              const found = fontFailures(
+                report,
                 pinned,
                 fonts,
                 g.rows[0].id,
                 where
-              )) {
+              );
+              if (covered.length)
+                found.push(
+                  ...(await coveredFontFailures(
+                    page,
+                    sections,
+                    report.faces,
+                    fonts,
+                    covered,
+                    where
+                  ))
+                );
+              for (const f of found) {
                 const id = `${g.route}|${g.width}|${g.theme}|${f.property}|${f.actual}`;
                 if (fontsSeen.has(id)) continue;
                 fontsSeen.add(id);
                 failures.push(f);
               }
+            }
             if (!opts.pairsDir) return;
             for (const row of rowsHere) {
               const b = ref.rows[row.id];
@@ -418,42 +963,255 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           siteBy[state] = capture;
           refBy[state] = ref;
         }
+        // Each frame row resolved on both sides; a row whose frame rows all
+        // resolve is compared without them (frames below).
+        const framed = new Map<
+          string,
+          {
+            frames: Frame[];
+            board: RowMeasure;
+            site: RowMeasure;
+            boardNames: Map<string, string | null>;
+            siteNames: Map<string, string | null>;
+          }
+        >();
+        for (const [id, rows] of framing) {
+          // A side without the section reports no element for each row.
+          const b = ref.rows[id] ?? null;
+          const s = capture.rows[id] ?? null;
+          const row = g.rows.find((r) => r.id === id)!;
+          const queries = rows.map((d) => ({ id: d.id, selector: d.board }));
+          const at = `${g.board}|${g.width}|${id}|${JSON.stringify(queries)}`;
+          if (!stills.has(at))
+            stills.set(
+              at,
+              stillRow(opts.browser, boards, g.board, g.width, row, queries)
+            );
+          const still = await stills.get(at)!;
+          // The committed markup is the board only where nothing is done to
+          // it for this state (PRV-34 fix #5).
+          const steps = def?.toggleTheme
+            ? sections.theme[g.theme]
+            : stepsFor(def, "board");
+          const hides = hiddenFor(active, boards.merged, [row], where, pending);
+          const unproven = steps.length
+            ? `the board runs ${describeSteps(steps)} for ${label}`
+            : hides.length
+              ? `the board hides ${hides.map((h) => h.selector).join(", ")}`
+              : null;
+          const refusals: Refusal[] = [];
+          if (!rm && controlled.get(id)?.has(state))
+            refusals.push({
+              expected: "a section and state no control is checked in",
+              actual: controlled.get(id)!.get(state)!,
+            });
+          // A dark capture holds a frame row only where the toggle changed
+          // colours alone (PRV-34 final round, rule 4).
+          if (g.theme === "dark") {
+            const lightKey = refKey.replace(/^dark\//, "light/");
+            const lightBoard = row.sources[g.width]?.light.board;
+            const light = lightBoard
+              ? (spec.boards[lightBoard]?.captures[lightKey]?.rows[id] ?? null)
+              : null;
+            const differs = themeDiffers(
+              b,
+              light,
+              `${lightBoard ?? "none"} ${lightKey}`
+            );
+            if (differs)
+              refusals.push({
+                expected:
+                  "a dark reference that differs from the light one in colour only",
+                actual: differs,
+              });
+          }
+          const resolved = resolveFrames(
+            id,
+            where,
+            rows,
+            b,
+            still,
+            s,
+            unproven,
+            keyRowsFor(active, id, where),
+            refusals
+          );
+          failures.push(...resolved.failures);
+          const { frames } = resolved;
+          if (!frames.length || !b || !s) continue;
+          framed.set(id, { frames, ...framedRows(frames, b, still!, s) });
+        }
+        // One page, one fold per element: a section whose frame overlaps
+        // another section's is compared without its frames.
+        const overlaps = frameOverlaps(
+          where,
+          [...framed].flatMap(([section, f]) =>
+            f.frames.map((x) => ({
+              section,
+              id: x.id,
+              site: capture.rows[section]!.frames![x.id],
+              siteAt: capture.rows[section]!.box,
+              board: { count: 1, box: x.board },
+              boardAt: ref.rows[section]?.box,
+            }))
+          )
+        );
+        failures.push(...overlaps.failures);
+        for (const section of overlaps.sections) framed.delete(section);
+        // Each rows row resolved (PRV-35): the list's default state gives
+        // the count line's total, in this run, motion on or reduced.
+        if (state === "default")
+          for (const [id, rows] of listing)
+            for (const d of rows)
+              totals.set(
+                `${g.board}|${g.width}|${g.theme}|${rm}|${id}|${d.id}`,
+                capture.rows[id]?.lists?.[d.id]?.length ?? null
+              );
+        const listed = new Map<string, Listed>();
+        for (const [id, rows] of listing) {
+          const refuse = (expected: string, actual: string) =>
+            failures.push({
+              section: id,
+              ...where,
+              property: `rows ${rows.map((d) => d.id).join(", ")}`,
+              expected,
+              actual,
+            });
+          const keyRows = keyRowsFor(active, id, where);
+          if (rows.length > 1) {
+            refuse("one rows row for the section here", `${rows.length}`);
+            continue;
+          }
+          if (framing.has(id)) {
+            refuse(
+              "a section no frame row is signed for here",
+              framing
+                .get(id)!
+                .map((d) => d.id)
+                .join(", ")
+            );
+            continue;
+          }
+          if (keyRows.length) {
+            refuse(
+              "a section no key, gap or motion row names here",
+              keyRows.map((d) => d.id).join(", ")
+            );
+            continue;
+          }
+          const d = rows[0];
+          const row = g.rows.find((r) => r.id === id)!;
+          const queries = [{ id: d.id, selector: d.board }];
+          const at = `${g.board}|${g.width}|${id}|lists|${JSON.stringify(queries)}`;
+          if (!stills.has(at))
+            stills.set(
+              at,
+              stillRow(opts.browser, boards, g.board, g.width, row, [], queries)
+            );
+          const still = await stills.get(at)!;
+          if (!titles.has(g.board))
+            titles.set(
+              g.board,
+              boardTitles(readFileSync(path.join(opts.dir, g.board), "utf8"))
+            );
+          const resolved = resolveRows(
+            id,
+            where,
+            d,
+            ref.rows[id] ?? null,
+            titles.get(g.board)!,
+            still,
+            capture.rows[id] ?? null,
+            totals.get(
+              `${g.board}|${g.width}|${g.theme}|${rm}|${id}|${d.id}`
+            ) ?? null,
+            posts
+          );
+          failures.push(...resolved.failures);
+          if (resolved.listed) listed.set(id, resolved.listed);
+        }
         for (const row of rowsHere) {
           result.checked.push(`${row.id} ${label} ${g.width} ${g.theme}`);
           if (!def?.inFlight) {
             const b = ref.rows[row.id];
+            const f = framed.get(row.id);
+            const l = listed.get(row.id);
+            const board = b
+              ? applyToReference(f?.board ?? b, row.id, where, active)
+              : null;
             failures.push(
               ...compareRow(
                 row.id,
                 where,
-                b ? applyToReference(b, row.id, where, active) : null,
-                capture.rows[row.id] ?? null
+                board,
+                asBoardFamily(
+                  board,
+                  f?.site ?? l?.site ?? capture.rows[row.id] ?? null,
+                  rowAliases(active, row.id, where, b, pinned)
+                )
               )
             );
+            if (f) failures.push(...compareFrames(row.id, where, f.frames));
           }
         }
         if (rm) {
           // Nothing animates, from load through every step, on any row or
           // outside them all.
+          // A frame row signed for this state leaves out what plays inside
+          // its element, as in the motion comparison (PRV-34 fix #9).
           failures.push(
             ...compareReducedMotion(
               (rowsHere[0] ?? g.rows[0]).id,
               where,
-              capture.motion
+              outsideFrames(capture.motion, [
+                ...[...framed.values()].flatMap((f) =>
+                  f.frames.flatMap((x) =>
+                    x.siteEl !== undefined ? [x.siteEl] : []
+                  )
+                ),
+                ...[...listed.values()].flatMap((l) => l.held),
+              ])
             )
           );
         } else {
           // Every built row's motion in this state, whether or not the state
           // is one of its own (the opener's word follows the tabs).
-          for (const row of g.rows)
+          for (const row of g.rows) {
+            const f = framed.get(row.id);
+            const l = listed.get(row.id);
+            const board = rowMotion(ref.motion, row);
+            const site = rowMotion(capture.motion, row);
+            const bound = f
+              ? boundMotion(
+                  row.id,
+                  where,
+                  site,
+                  f.siteNames,
+                  f.frames.flatMap((x) =>
+                    x.siteEl !== undefined ? [x.siteEl] : []
+                  ),
+                  capture.rows[row.id]?.keyEls ?? {}
+                )
+              : l
+                ? boundMotion(
+                    row.id,
+                    where,
+                    site,
+                    l.siteNames,
+                    l.held,
+                    capture.rows[row.id]?.keyEls ?? {}
+                  )
+                : null;
             failures.push(
+              ...(bound?.failures ?? []),
               ...compareMotion(
                 row.id,
                 where,
-                rowMotion(ref.motion, row),
-                rowMotion(capture.motion, row)
+                f ? framedMotion(board, f.boardNames) : board,
+                bound?.motion ?? site
               )
             );
+          }
         }
         if (!def?.inFlight && rowsHere.length) {
           if (state === "default") {
@@ -477,10 +1235,22 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
                 });
           }
           const builtIds = new Set(rowsHere.map((r) => r.id));
+          // The gap lines with every frame's height difference removed from
+          // the edges that follow it.
+          const folded = foldCapture(capture, [
+            ...[...framed].map(([row, f]) => ({
+              row,
+              frames: f.frames,
+              holders: holdersOf(sections.rows, row),
+            })),
+            ...[...listed].map(([row, l]) => ({
+              row,
+              folds: l.folds,
+              holders: holdersOf(sections.rows, row),
+            })),
+          ]);
           for (const list of siblingLists(ref, allOnBoard))
-            failures.push(
-              ...compareLayout(where, list, builtIds, ref, capture)
-            );
+            failures.push(...compareLayout(where, list, builtIds, ref, folded));
         }
         result.failures.push(...suppress(failures, active));
       }
@@ -498,7 +1268,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
       const control = describeSteps(steps.slice(-1));
       for (const row of g.rows.filter((r) =>
         rowStates(sections, r, g.width).includes(state)
-      ))
+      )) {
         failures.push(
           ...compareControl(
             row.id,
@@ -508,6 +1278,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
             [siteBy[from].rows[row.id], siteBy[state].rows[row.id]]
           )
         );
+      }
     }
     // The theme toggle switches the theme.
     const tokensKey = `${g.width}|${g.route}`;

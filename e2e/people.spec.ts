@@ -1335,6 +1335,11 @@ test("credit lines link the people", async ({ page }, testInfo) => {
         await expect(credit, at).toHaveCount(0);
         continue;
       }
+      // A lab plate draws its demo but carries no credit line (D19, PRV-7).
+      if (RANGE_CATEGORIES[i].plate.kind === "lab") {
+        await expect(credit, at).toHaveCount(0);
+        continue;
+      }
       built++;
       for (const [name, id, full] of [
         ["Seth", "seth", "Seth Palileo"],
@@ -1436,7 +1441,7 @@ test("loader selects variants and rejects unsupported sources", async ({}, testI
   // narrowed to the studio's Cloudinary account.
   const config = read("next.config.ts");
   expect(config).toContain('loader: "custom"');
-  expect(config).toContain('loaderFile: "./lib/image-loader.ts"');
+  expect(config).toContain('loaderFile: "./lib/cloudinary-loader.ts"');
   const patterns =
     /remotePatterns: \[\s*\{\s*protocol: "https",\s*hostname: "res\.cloudinary\.com",\s*pathname: "\/dg0t8ipwi\/\*\*",\s*\},\s*\]/;
   expect(config).toMatch(patterns);
@@ -1484,7 +1489,7 @@ const MERGED = "docs/boards/merged.json";
 const TICKET = "docs/tickets/PRV-8.md";
 /** SHA-256 of the audited ticket as committed, without its id line. */
 const TICKET_SHA256 =
-  "3ac178a75f78c7fff2ea19be169338b242b9a8e9963d8e7cf42d1ed656015ed6";
+  "3c42149a9d1d6d889b29b8e5a263f786cc78e312ac691a4d6e6161bb894abc51";
 const PRV8_ROWS = [
   "home/people",
   "about/title",
@@ -1637,6 +1642,9 @@ const SCOPE = [
   MERGED,
   SPEC_FILE,
   "e2e/navigation.spec.ts",
+  // Amendment (orchestrator, 2026-12-03): one assertion in each.
+  "e2e/fidelity-harness.spec.ts",
+  "e2e/real-plates.spec.ts",
   // The ticket itself, without its id line (orchestrator), pinned below.
   TICKET,
 ];
@@ -1853,13 +1861,37 @@ test("changes stay within scope", async ({ browser }, testInfo) => {
     "docs/tickets/PRV-9.md",
   ]);
 
-  // The ticket: the only change is dropping its "PRV-8" id line.
+  // The ticket: the only changes are dropping its "PRV-8" id line and
+  // appending the orchestrator's amendment of 2026-12-03.
   const ticketBefore = git(["show", `${base}:${TICKET}`]);
   expect(ticketBefore.startsWith("PRV-8\n")).toBe(true);
   const ticketAfter = git(["show", `${head}:${TICKET}`]);
-  expect(ticketAfter).toBe(ticketBefore.slice("PRV-8\n".length));
+  const kept = ticketBefore.slice("PRV-8\n".length);
+  expect(ticketAfter.startsWith(kept)).toBe(true);
+  expect(ticketAfter.slice(kept.length)).toMatch(
+    /^\n## Amendment \(orchestrator, 2026-12-03\)\n/
+  );
   const ticketSha = createHash("sha256").update(ticketAfter).digest("hex");
   expect(ticketSha).toBe(TICKET_SHA256);
+  // The amendment changes one assertion in each of two specs: one hunk,
+  // removing only the line that assumed a plain-text credit.
+  for (const [file, removed] of [
+    [
+      "e2e/fidelity-harness.spec.ts",
+      '-      expect(dropped).toContain("light/default+pre-D15");',
+    ],
+    [
+      "e2e/real-plates.spec.ts",
+      '-      expect(html).toContain("Built by Seth");',
+    ],
+  ]) {
+    const diff = git(["diff", "-U0", base, head, "--", file]);
+    expect(diff.match(/^@@ /gm) ?? [], file).toHaveLength(1);
+    expect(
+      diff.split("\n").filter((l) => l.startsWith("-") && !l.startsWith("---")),
+      file
+    ).toEqual([removed]);
+  }
 
   // sections.json changes only the PRV-8 rows' built flags, and merged.json
   // gains only PRV-8.

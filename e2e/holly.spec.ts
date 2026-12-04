@@ -1026,7 +1026,13 @@ test("changes stay within PRV-9 scope", async ({ browser }, testInfo) => {
     const added = Object.keys(after.images).filter(
       (k) => !(k in before.images)
     );
-    expect(added.sort()).toEqual(HOLLY_PRINTS.map((p) => p.src).sort());
+    // A print the base already lists (another ticket's entry) stays as it
+    // was, above; every other print is added, and nothing else is.
+    expect(added.sort()).toEqual(
+      HOLLY_PRINTS.map((p) => p.src)
+        .filter((src) => !(src in before.images))
+        .sort()
+    );
   }
   // people.spec.ts: only the sized-variants scenario and its helper change.
   if (files.includes(PEOPLE_SPEC)) {

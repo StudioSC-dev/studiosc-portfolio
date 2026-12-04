@@ -55,12 +55,29 @@ export interface Source {
   board: string;
   /** "drawn": the board is drawn in this theme; "toggle": its theme toggle. */
   theme: "drawn" | "toggle";
+  /**
+   * A board drawn as a still frame: the pinned board, at the same width, whose
+   * load motion the row's reference records in its place (motion on only).
+   */
+  loadMotion?: string;
 }
 
-/** Elements a later ticket adds: hidden on the board until it merges. */
+/**
+ * Elements a later ticket adds: hidden on the board until it merges, or, in
+ * mode "unwrap", replaced by their text (a link that ships as plain text).
+ */
 export interface Later {
   ticket: string;
-  hide: { selector: string; mode?: "hide" | "remove" }[];
+  hide: { selector: string; mode?: "hide" | "remove" | "unwrap" }[];
+}
+
+/**
+ * Board text a signed `copy` row removes (built value ``) whose element the
+ * build leaves out altogether: regen leaves that element, and the container
+ * left holding nothing else, out of the reference.
+ */
+export interface OmitEntry {
+  text: string;
 }
 
 /** A link a row draws, which must open its view on the site. */
@@ -84,6 +101,7 @@ export interface Row {
   sources: Record<Width, { light: Source; dark: Source } | null>;
   states: string[];
   later?: Later[];
+  omit?: OmitEntry[];
   links?: ViewLink[];
   /** Named key elements with their own selectors (the range's peeks). */
   keys?: Record<string, { board: string; site: string }>;
@@ -169,6 +187,64 @@ export interface RowShows {
   pressed: string[];
 }
 
+/**
+ * What a frame row's selector picks in a row (PRV-34): the number of
+ * elements it matches and, when that is one, the element's box (relative to
+ * the row, as a key's is), the key it is (null when it is none) and the keys
+ * inside it.
+ */
+export interface FrameMeasure {
+  count: number;
+  /** The one match fails the harness's visibility check (PRV-34 fix). */
+  hidden?: boolean;
+  /** The element's id on its page, and its ancestors' ids, nearest first. */
+  el?: number;
+  path?: number[];
+  box?: [number, number, number, number];
+  key?: string | null;
+  inner?: string[];
+  /** The keys whose elements hold the frame's element: its ancestors. */
+  outer?: string[];
+}
+
+/** One row a `rows` deviation's selector matches (PRV-35). */
+export interface ListRowMeasure {
+  /** The element's id on its page (idOf). */
+  el: number;
+  /** Its marker in RowMeasure.listCopy. */
+  mark: number;
+  /** Its first heading's first link's href, as written, or null. */
+  href: string | null;
+  /** The post that link names: its path on the page's site, or null. */
+  post: string | null;
+  /** Why the link names no post (a fragment, this page...), or null. */
+  why: string | null;
+  /** How many headings in it (itself included) hold a link. */
+  titles: number;
+  /** Whether a board repeats it: its parent is an sc-for. */
+  repeated: boolean;
+  /** Its own box, relative to the row. */
+  box: [number, number, number, number];
+  /** The keys inside it, by their names in the row. */
+  keys: string[];
+  copy: string;
+}
+
+/** A list's count line outside its rows (PRV-35). */
+export interface ListCountMeasure {
+  /** Its marker in RowMeasure.listCopy. */
+  mark: number;
+  /** The key it is, or null. */
+  key: string | null;
+  /** Its visible text, never its label. */
+  text: string;
+  /** Its explicit aria-label, or null: it must agree with the text. */
+  label: string | null;
+  box: [number, number, number, number];
+  /** Its rendered text's box, or null. */
+  textBox: [number, number, number, number] | null;
+}
+
 export interface RowMeasure {
   box: [number, number, number, number];
   copy: string;
@@ -179,6 +255,24 @@ export interface RowMeasure {
   shot?: string;
   /** The sha256 of the shot file, so a replaced shot is caught. */
   shotSha?: string;
+  /**
+   * Check only, never in spec.json: the frame rows asked for, by id, and
+   * the row's copy without every frame that matched once.
+   */
+  frames?: Record<string, FrameMeasure>;
+  frameCopy?: string;
+  /** Check only: each key's element, by page id (idOf), in a framed row. */
+  keyEls?: Record<string, number>;
+  /**
+   * Check only, never in spec.json: the rows each `rows` deviation's
+   * selector matches (PRV-35), by deviation id, the row's count lines, and
+   * the row's copy with each of them read as a marker.
+   */
+  lists?: Record<string, ListRowMeasure[]>;
+  listCounts?: ListCountMeasure[];
+  /** Each key's rendered text box, where it has text. */
+  keyText?: Record<string, [number, number, number, number]>;
+  listCopy?: string;
 }
 
 export interface Motion {
@@ -187,6 +281,17 @@ export interface Motion {
   name: string;
   duration: number;
   direction: string;
+  /**
+   * Check only, never in spec.json: in a row with frame rows (PRV-34), the
+   * page ids of the animated element's ancestors, nearest first, so its
+   * motion is left out only inside the frame finally measured.
+   */
+  in?: number[];
+  /**
+   * Check only: in a row with frame rows, the page id of the key element
+   * the record was named by, so it is bound to a key by element.
+   */
+  at?: number;
 }
 
 /** Everything one state of one page measures. */
@@ -732,6 +837,17 @@ export function checkSections(boards: BoardsDir): SectionCheck {
           problems.push(
             `${at}: ${s.board} is already ${theme}; nothing to toggle`
           );
+        if (s.loadMotion !== undefined) {
+          const from = manifest.boards[s.loadMotion];
+          if (!from)
+            problems.push(
+              `${at}: ${width} ${theme} takes its load motion from ${s.loadMotion}, which is not pinned`
+            );
+          else if (from.width !== width || s.loadMotion === s.board)
+            problems.push(
+              `${at}: ${width} ${theme} takes its load motion from ${s.loadMotion}, not another ${width} board`
+            );
+        }
         for (const state of row.states ?? []) {
           const def = sections.states[state];
           if (def?.widths && !def.widths.includes(width)) continue;

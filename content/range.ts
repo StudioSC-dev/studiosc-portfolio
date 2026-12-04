@@ -72,6 +72,10 @@ export type RangeCategory = z.infer<typeof rangeCategorySchema>;
 const LAB_LINE =
   "Nobody's hired us for one of these yet. We built this so you don't have to take our word for it.";
 
+/** The lab line every lab plate carries at 390 (range-phone). */
+export const PHONE_LAB_LINE =
+  "A lab demo. Nobody's hired us for one of these yet, so we built one anyway.";
+
 /**
  * The seven categories, in board order (range-light-desktop, range-phone).
  * PRV-5 builds the Central Command fragment; PRV-6 and PRV-7 fill the other
@@ -123,6 +127,13 @@ export const RANGE_CATEGORIES: RangeCategory[] = [
         { label: "Read the case study", href: "/work/tallyandtrace" },
         { label: "Open the app", href: "https://tallyandtrace.studiosc.dev" },
       ],
+      christineCheck: {
+        repo: "StudioSC-dev/tally-and-trace",
+        path: "frontend/e2e/amounts.spec.ts",
+        test: "amount styling preserves transaction layout",
+        sha: "8d6a4d45c405d13926192ca3aa6828dcbd9b4ab2",
+        text: "Amounts keep one right edge on desktop and phone.",
+      },
     },
   },
   {
@@ -161,8 +172,8 @@ export const RANGE_CATEGORIES: RangeCategory[] = [
       kind: "lab",
       name: "Turntable scene",
       fragmentId: "turntable",
-      description: "A small 3D scene you can turn and pause.",
-      builtWith: ["CSS 3D transforms"],
+      description: "A six-sided CSS cube that turns while this plate is open.",
+      builtWith: ["React and CSS 3D transforms"],
       labLine: LAB_LINE,
     },
   },
@@ -214,6 +225,13 @@ export const RANGE_CATEGORIES: RangeCategory[] = [
           href: "https://github.com/StudioSC-dev/studiosc-portfolio",
         },
       ],
+      christineCheck: {
+        repo: "StudioSC-dev/studiosc-portfolio",
+        path: "e2e/guards.spec.ts",
+        test: "every route renders without a console error",
+        sha: "2473f216fb51a6598b5492e6dd0fdc07bc0254e8",
+        text: "Every route renders without a console error at both widths it is tested at.",
+      },
     },
   },
 ];
