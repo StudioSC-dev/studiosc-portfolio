@@ -894,17 +894,41 @@ const MARATHON = "marathon post embeds as links";
 const URL_TEST = "every URL resolves";
 const VIEWPORT_LINE = "      await page.setViewportSize(expected.viewport);";
 
-/** A spec file cut at each `  test(` line: the text before the first, then one block per test. */
-function testBlocks(source: string): Map<string, string> {
-  const blocks = new Map<string, string>();
+interface TestBlock {
+  title: string;
+  text: string;
+}
+
+/**
+ * A spec file cut at each `  test(` line: the text before the first, then one
+ * block per test, in source order. A title must be one complete string literal
+ * followed by a comma; anything else is reported in `problems`.
+ */
+function testBlocks(source: string): {
+  blocks: TestBlock[];
+  problems: string[];
+} {
+  const blocks: TestBlock[] = [];
+  const problems: string[] = [];
+  const seen = new Set<string>();
   source.split(/\n(?=  test\()/).forEach((text, i) => {
-    const title = /^ {2}test\(\s*(["'`])(.*?)\1/.exec(text)?.[2];
-    blocks.set(
-      i === 0 && !title ? "(before the first test)" : `${title}`,
-      text
-    );
+    if (i === 0 && !text.startsWith("  test(")) {
+      blocks.push({ title: "(before the first test)", text });
+      return;
+    }
+    const title = /^ {2}test\(\s*"([^"\\\n]*)",/.exec(text)?.[1];
+    if (title === undefined) {
+      problems.push(`unreadable test title: ${text.split("\n")[0]}`);
+      blocks.push({ title: `(unreadable ${i})`, text });
+    } else if (seen.has(title)) {
+      problems.push(`duplicate test title: ${title}`);
+      blocks.push({ title: `${title} (again ${i})`, text });
+    } else {
+      seen.add(title);
+      blocks.push({ title, text });
+    }
   });
-  return blocks;
+  return { blocks, problems };
 }
 
 /**
@@ -915,14 +939,18 @@ function testBlocks(source: string): Map<string, string> {
 function guardsProblems(before: string, after: string): string[] {
   const was = testBlocks(before);
   const now = testBlocks(after);
-  const problems: string[] = [];
-  const titles = new Set([...was.keys(), ...now.keys()]);
-  for (const title of titles) {
-    const a = was.get(title);
-    const b = now.get(title);
-    if (a === undefined || b === undefined) {
-      problems.push(`${a === undefined ? "added" : "removed"}: ${title}`);
-    } else if (title === MARATHON) {
+  const problems = [...was.problems, ...now.problems];
+  const order = (b: TestBlock[]) => b.map((x) => x.title);
+  if (JSON.stringify(order(was.blocks)) !== JSON.stringify(order(now.blocks))) {
+    problems.push("the tests are not the same, in the same order");
+    return problems;
+  }
+  now.blocks.forEach((block, i) => {
+    const { title } = block;
+    const a = was.blocks[i].text;
+    const b = block.text;
+    if (a === b) return;
+    if (title === MARATHON) {
       if (a.split(VIEWPORT_LINE).length !== 2)
         problems.push(`${title}: base has no single viewport line`);
       else if (
@@ -934,17 +962,35 @@ function guardsProblems(before: string, after: string): string[] {
       )
         problems.push(`${title}: more than the amendment changed`);
     } else if (title === URL_TEST) {
+      // In order: the lines before and after the edit must be unchanged, and
+      // the edit itself may touch URL-inventory lines only.
       const left = a.split("\n");
       const right = b.split("\n");
-      const gone = left.filter((l) => !right.includes(l));
-      const came = right.filter((l) => !left.includes(l));
-      for (const l of [...gone, ...came])
+      let head = 0;
+      while (
+        head < left.length &&
+        head < right.length &&
+        left[head] === right[head]
+      )
+        head++;
+      let tail = 0;
+      while (
+        tail < left.length - head &&
+        tail < right.length - head &&
+        left[left.length - 1 - tail] === right[right.length - 1 - tail]
+      )
+        tail++;
+      const changed = [
+        ...left.slice(head, left.length - tail),
+        ...right.slice(head, right.length - tail),
+      ];
+      for (const l of changed)
         if (!/\/(seth|christine)\b|urls?\b|inventory/i.test(l))
           problems.push(`${title}: ${l}`);
-    } else if (a !== b) {
+    } else {
       problems.push(`${title}: changed`);
     }
-  }
+  });
   return problems;
 }
 
@@ -1261,6 +1307,27 @@ test("changes stay within PRV-10 scope", async ({
     ),
     "an edit to another test"
   ).toEqual(["card detector controls: changed"]);
+  expect(
+    guardsProblems(
+      guardsBefore,
+      `${guardsAfter}\n  test("card detector controls" + " extra", async () => {});`
+    ),
+    "a test whose title is a concatenation"
+  ).toEqual([
+    'unreadable test title:   test("card detector controls" + " extra", async () => {});',
+  ]);
+  expect(
+    guardsProblems(
+      guardsBefore,
+      guardsAfter
+        .replace("    expect(failures).toEqual([]);\n", "")
+        .replace(
+          "    const failures: string[] = [];\n",
+          "    expect(failures).toEqual([]);\n    const failures: string[] = [];\n"
+        )
+    ).some((p) => p.startsWith(`${URL_TEST}: `)),
+    "the URL test's final check moved above its loop"
+  ).toBe(true);
 
   // sections.json changes only the PRV-10 rows' built flags, and merged.json
   // gains only PRV-10.
