@@ -307,7 +307,7 @@ export async function load(page: Page, url: string, clock: string) {
         "img[loading=lazy]"
       )) {
         if (img.complete) continue;
-        img.scrollIntoView({ block: "center" });
+        img.scrollIntoView({ block: "center", behavior: "instant" });
         await frame();
         await frame();
       }
@@ -324,7 +324,9 @@ export async function load(page: Page, url: string, clock: string) {
   );
   await page.evaluate(() => document.fonts.ready);
   if (held > 0) {
-    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.evaluate(() =>
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" })
+    );
     await page.waitForFunction(() => window.scrollY === 0, undefined, {
       timeout: 15_000,
     });
