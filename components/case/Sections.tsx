@@ -1,6 +1,6 @@
-import Image from "next/image";
 import type { BlogPost } from "@/types";
 import { PEOPLE } from "@/content/people";
+import { photoProps } from "@/lib/image-loader";
 import { dayMonthYear, type Entry } from "./body";
 import { Body, Inline, LINK, Prose } from "./mdx";
 import type { Writing } from "./posts";
@@ -63,6 +63,40 @@ export function Who({ panels }: { panels: Panel[] }) {
   );
 }
 
+/**
+ * A person's photo as the `<img>` next/image renders, resolved here on the
+ * server through lib/image-loader, so neither the photo manifest nor the
+ * variant lookup ships to the client (PRV-37). The attributes and their order
+ * match `<Image>` exactly.
+ */
+function Photo({ person }: { person: (typeof PEOPLE)[number] }) {
+  const props = photoProps({
+    src: person.photo.src,
+    alt: person.photo.alt,
+    width: 600,
+    height: 600,
+    sizes: "3.5rem",
+    // next/image hides alt text with a transparent colour; the frame takes
+    // the text colour.
+    style: { color: "inherit" },
+    className:
+      "box-border block size-14 flex-none rounded-tag border border-rule bg-peek object-cover object-[50%_35%]",
+  });
+  const { className, style, sizes, srcSet, src, ...head } = props;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text -- photoProps() is next/image's own output, alt included
+    <img
+      {...head}
+      data-nimg="1"
+      className={className}
+      style={style}
+      sizes={sizes}
+      srcSet={srcSet}
+      src={src}
+    />
+  );
+}
+
 function PanelView({
   panel,
   person,
@@ -82,15 +116,7 @@ function PanelView({
       )}
       <div className="min-w-0 p-6 md:p-10">
         <div className="flex items-center gap-4">
-          <Image
-            src={person.photo.src}
-            alt={person.photo.alt}
-            width={600}
-            height={600}
-            sizes="3.5rem"
-            style={{ color: "inherit" }}
-            className="box-border block size-14 flex-none rounded-tag border border-rule bg-peek object-cover object-[50%_35%]"
-          />
+          <Photo person={person} />
           <div>
             <h2 className="text-[1.375rem] leading-8 font-semibold tracking-[-0.015em] md:text-[1.625rem]">
               {panel.heading}
