@@ -23,7 +23,7 @@ import { PEOPLE } from "../content/people";
 import { STATUSES } from "../lib/statuses";
 import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
-import type { Sections } from "../scripts/boards/model";
+import { stateName, type Sections } from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
 import { git, prRange, ROOT, type PrRange } from "./support/git";
 import { stubVercelInsights } from "./support/page";
@@ -1390,26 +1390,37 @@ test("PRV-10 fidelity rows", async ({ browser }, testInfo) => {
   const header = sections.rows.find((r) => r.id === "chrome/header")!;
   expect(header.built).toBe(true);
   const rows = [...PRV10_ROWS, "chrome/header"];
-  // Each row in its first drawn state, at both widths and in both themes.
+  // Every comparison the harness owes these rows: each state the row draws
+  // at a width (its selected-photo states, the header's theme reveal), in both
+  // themes, with motion and again with reduced motion (`-rm`). A state whose
+  // ticket is not merged is not owed yet.
+  const owed = (state: string) => {
+    const ticket = sections.states[state]?.ticket;
+    return !ticket || merged.includes(ticket);
+  };
   const wanted: string[] = [];
   for (const id of rows) {
     const row = sections.rows.find((r) => r.id === id)!;
     for (const width of ["1440", "390"] as const) {
       expect(row.sources[width], `${id} is drawn at ${width}`).toBeDefined();
-      const states = rowStates(sections, row, width);
+      const states = rowStates(sections, row, width).filter(owed);
       expect(states.length, `${id} at ${width}`).toBeGreaterThan(0);
       for (const theme of ["light", "dark"])
-        wanted.push(`${id} ${states[0]} ${width} ${theme}`);
+        for (const state of states)
+          for (const rm of [false, true])
+            wanted.push(`${id} ${stateName(state, { rm })} ${width} ${theme}`);
     }
   }
-  expect(wanted).toHaveLength(rows.length * 4);
-  const states = [...new Set(wanted.map((w) => w.split(" ")[1]))];
+  expect(new Set(wanted).size, "no comparison is owed twice").toBe(
+    wanted.length
+  );
   const result = await checkSite({
     dir: path.join(ROOT, "docs/boards"),
     baseURL: String(testInfo.project.use.baseURL),
     browser,
-    only: { rows, states, rm: false },
+    only: { rows },
   });
-  for (const comparison of wanted) expect(result.checked).toContain(comparison);
+  // The run checked exactly these, no more and no fewer.
+  expect([...result.checked].sort()).toEqual([...wanted].sort());
   expect(result.failures.map(describeFailure)).toEqual([]);
 });
