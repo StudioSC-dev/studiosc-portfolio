@@ -2558,7 +2558,7 @@
       "section": "list",
       "route": "/blog/work",
       "ticket": "PRV-14",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"blog-title\"]",
       "site": "[data-board-section=\"blog-work/list\"]",
       "sources": {
@@ -2596,7 +2596,7 @@
       "section": "list",
       "route": "/blog/life",
       "ticket": "PRV-14",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"blog-title\"]",
       "site": "[data-board-section=\"blog-life/list\"]",
       "sources": {
@@ -2630,7 +2630,7 @@
       "section": "header",
       "route": "/blog/tallyandtrace-per-account-solvency",
       "ticket": "PRV-14",
-      "built": false,
+      "built": true,
       "board": "main > header",
       "site": "[data-board-section=\"post-work/header\"]",
       "sources": {
@@ -2664,7 +2664,7 @@
       "section": "article",
       "route": "/blog/tallyandtrace-per-account-solvency",
       "ticket": "PRV-14",
-      "built": false,
+      "built": true,
       "board": "article",
       "site": "[data-board-section=\"post-work/article\"]",
       "sources": {
@@ -2698,7 +2698,7 @@
       "section": "toc",
       "route": "/blog/tallyandtrace-per-account-solvency",
       "ticket": "PRV-14",
-      "built": false,
+      "built": true,
       "board": "aside[aria-label=\"On this page\"]",
       "site": "[data-board-section=\"post-work/toc\"]",
       "sources": {
@@ -2726,7 +2726,7 @@
       "section": "more",
       "route": "/blog/tallyandtrace-per-account-solvency",
       "ticket": "PRV-14",
-      "built": false,
+      "built": true,
       "board": "nav[aria-label=\"More posts\"]",
       "site": "[data-board-section=\"post-work/more\"]",
       "sources": {

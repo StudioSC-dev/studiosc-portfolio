@@ -1279,7 +1279,7 @@ test("loader selects variants and rejects unsupported sources", async ({}, testI
   // narrowed to the studio's Cloudinary account.
   const config = read("next.config.ts");
   expect(config).toContain('loader: "custom"');
-  expect(config).toContain('loaderFile: "./lib/image-loader.ts"');
+  expect(config).toContain('loaderFile: "./lib/cloudinary-loader.ts"');
   const patterns =
     /remotePatterns: \[\s*\{\s*protocol: "https",\s*hostname: "res\.cloudinary\.com",\s*pathname: "\/dg0t8ipwi\/\*\*",\s*\},\s*\]/;
   expect(config).toMatch(patterns);
