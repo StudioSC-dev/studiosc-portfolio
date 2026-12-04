@@ -83,3 +83,83 @@ PRV-7
 ## Known gaps
 
 - Script B and the two Q17 turntable strings are approved by the owner in the PR, not by an automated check; the PR diff auditor should confirm the approval is recorded and the strings match the Scope text exactly.
+
+## Amendment (orchestrator, 2026-12-03)
+
+- **Why:** merging main (PRV-5's squash, PRV-6, PRV-29/30, PRV-34 to PRV-36) into this branch showed four things
+  the ACs didn't foresee.
+  - Two inherited tests assume the lab interiors are not built. `range.spec.ts › the whole shell` checks every
+    built interior as a real plate (exact title, credit, desktop description). In `fidelity-harness.spec.ts ›
+    credit links deferred on the interiors until PRV-8`, the planted control picks a `+pre-D14` capture. Once
+    PRV-7 merges, D14 expires, the check no longer plans that capture, and the plant goes unseen.
+  - `real-plates.spec.ts › static, phone-fit, small` waits for every animation on the page to finish after each
+    pick. The turntable's cube turns endlessly while its plate is open (AC4), so once the turntable demo has
+    mounted the wait never settles and the test times out.
+  - Merging PRV-8 (2026-12-04) showed a fifth: `people.spec.ts › credit lines link the people` requires a credit
+    line on every plate that draws a figure. The lab plates draw their demo but carry no credit line: D19 signs the
+    credit links for "Only the three with the line" (owner, 2026-12-02), and this ticket's Scope omits credit lines
+    on both widths.
+  - With PRV-6's ledger and the lab demos together, the Range's client JS is 8,317 bytes gzip, over the epic's
+    8 KiB budget (`range.spec.ts › small client, LCP holds`, `real-plates.spec.ts › static, phone-fit, small`).
+    The budget stays.
+- **Change:**
+  - In `e2e/range.spec.ts`, `the whole shell` checks only the non-lab plates' built interiors. A built lab interior
+    is left to `lab.spec.ts`.
+  - In `e2e/fidelity-harness.spec.ts`, `credit links deferred on the interiors until PRV-8` picks its planted key
+    only from captures the check plans at the head's register.
+  - In `e2e/real-plates.spec.ts`, `static, phone-fit, small` waits only on animations that end (an animation whose
+    iterations are not `Infinity`).
+  - In `e2e/people.spec.ts`, `credit lines link the people` checks that a lab plate (Mobile, AI features, 3D &
+    motion) shows no credit line, then skips it for the link checks.
+  - The trim stays inside PRV-7's own files and touches no PRV-6 file. The form helper's message, scripts and labels
+    and the habit names now come from the plates' server modules as a `text` prop. The habit tracker's static
+    status bar is a server component (`habit-tracker/StatusBar.tsx`), passed to the demo as `chrome`. The demos
+    render the same markup. The Range's client JS is now 7,885 bytes gzip. Because the copy no longer sits in the
+    demo chunks, `lab.spec.ts › demos load on pick` uses each demo's animation string as its chunk marker.
+- **Owner signature 2026-12-03: P7-4 extended to the parent rows** (22 rows, P7-4w to P7-4z and P7-4aa to
+  P7-4ar). The 3D plate's frame (`home/plate-3d`) and the Range (`home/range`) follow the interior's accepted
+  height, in `tab-3d` and `tab-3d-rm`, at 1440 and 390, light and dark. Each row is one section, width and
+  property, with the exact board and built values the check reported. No tolerance is widened, and the site does
+  not change.
+- **Loader (orchestrator, 2026-12-03):** the Loading scope's `next/dynamic` is replaced by what is built: a plain
+  dynamic `import()` per demo, awaited in an effect behind the first-pick gate inside the `LabDemoMount` client
+  component. `next/dynamic` suspends, and React holds a newly revealed Suspense boundary back about 300 ms, so the
+  demo would show late. Visitor behaviour, the separate demo chunks and AC6 are unchanged.
+- **Paused cube (diff audit, 2026-12-03):** a paused cube keeps its angle when its plate is closed and opened again.
+  Closing the plate drops the cube's animation; the turntable remembers where the pause held it and starts the
+  reopened turn there, still paused. T: `lab.spec.ts › turntable` (the transform matrix is unchanged on return
+  while the button reads Play).
+- **Owner approvals:** Script B approved as written by the owner on 2026-12-03. The two turntable strings (the
+  description and the caption) were approved by the owner on 2026-11-27 (D1, P7-3).
+- **AC9 extended:** besides the paths it lists, the diff may change `e2e/range.spec.ts`,
+  `e2e/fidelity-harness.spec.ts`, `e2e/real-plates.spec.ts` and `e2e/people.spec.ts`, each by exactly the lines
+  above. Each edit must sit
+  inside its named test. The ticket keeps its whole text and may add this amendment after it, and
+  `docs/boards/deviations.md` may add exactly the 22 parent rows above, right after P7-4v. T: `lab.spec.ts ›
+  changes stay within PRV-7 scope` (extended, with planted controls: an extra added line, and a hunk moved out of
+  its test).
+- **Known gaps:**
+  - This amendment was added after the ticket audit, under the orchestrator's decision, and was not
+    ticket-audited; the diff audit covers it.
+  - The demo copy now travels in the page's server payload rather than in the demo chunks. The demos still load
+    and mount only on first pick, and no demo root is in the initial HTML (AC6).
+  - Two of the parent rows, P7-4am and P7-4an (`home/range` at 1440, `gap peek-right to text:0` and
+    `gap text:5 to control:7`), move by 18.2 px, not 20: the text keys at their ends shift 1.8 px, inside the key
+    tolerance. They sign the exact values the check reported.
+  - `range.spec.ts`'s `settle()` has the same wait on every animation and is left unchanged. It passes today
+    because no range test settles while the turntable's plate is open; a future test that does would hang the
+    same way.
+  - `lab.spec.ts › form helper` checks that drafting makes no requests, at full and reduced motion, apart from
+    framework traffic, which is only ever a GET or HEAD: Next's prefetch (the `Next-Router-Prefetch` header) of a
+    route the page links to, a static font or stylesheet (the demos load none, as `demos load on pick` checks), and
+    a first-load script chunk of the home route or a linked route, from the build's bundle stats. Planted controls
+    are caught: a plain request, a prefetch-marked request to an unlinked route, the demo's own chunk, a POST to a
+    static path, and a prefetch-marked POST to a linked route.
+  - The build exposes no module-to-chunk inventory, only each route's first-load chunks. `lab.spec.ts › demos
+    load on pick` therefore records request starts against the picks and checks that no chunk outside the first
+    loads starts before the first pick; demo code inside a chunk is still found by its marker. Without that map,
+    a shared chunk with no marker, fetched at the first pick but used only by a later plate's demo, cannot be
+    attributed to the plate that uses it.
+  - Demo state resets when the viewport crosses 768 px: the desktop and phone plates are separate blocks, each
+    with its own demo, as with PRV-6's ledger sort. Within one layout it holds. A follow-up ticket keeps visitor
+    state across the breakpoint for both.
