@@ -81,10 +81,32 @@ PRV-9
 
 **Amendment 3 2026-12-01 (orchestrator decision, after the Sol diff audit):** AC8 treats `docs/tickets/PRV-9.md`, this ticket's own file, as in scope, as every PRV ticket does. The scope test exempts that exact path and no other. AC9's motion-direction lines depend on PRV-33 (deterministic repeated-click motion), and the fidelity capture depends on PRV-10's `capture.ts` lazy-image fix. PRV-9 merges after both.
 
+## Amendment (orchestrator, 2026-12-05)
+
+- **Merge with main.** The branch merges main at `8467e44` (PRV-33, 14, 8, 37, 7 and 10 since its last base).
+- **Server and client split.** PRV-37's photo-bundle guard forbids any photo manifest path in client code, and the
+  Range's client JS on Home must stay within 8,192 bytes gzip (`range.spec.ts › small client, LCP holds`,
+  `real-plates.spec.ts › static, phone-fit, small`). With Holly as one client component, her six print paths shipped
+  as client code and the Range client measured 8,910 bytes. `components/holly/Holly.tsx` and
+  `components/holly/Corgi.tsx` are now rendered on the server: they draw the words, headings, arrow icons and the
+  drawing's lines and hand them, with the prints as plain props, to two new client files,
+  `components/holly/HollyPile.tsx` (the pile, back and next, Age, the treat button) and
+  `components/holly/CorgiFrame.tsx` (the drawing's moving groups). The Range client is now 7,918 bytes. Every `<img>`,
+  preload, request and section's markup on `/preview/home` and the 404, at 1440 and 390 and DPR 1 and 2, before and
+  after the pile is used, matches `c8c2b5e`. The scope test already allows both new files through
+  `components/holly/`, so it is unchanged for them.
+- **Photo manifest check in the scope test.** PRV-10 already lists `/img/holly-collar`, `/img/holly-chair` and
+  `/img/holly-garden` in `scripts/photos/manifest.json` on main. Those entries stay as they are, and the scope test
+  now requires only the prints the base manifest lacks to be added, and nothing else.
+- **`docs/boards/merged.json` order.** Main's list, with `PRV-9` last, as the scope test requires.
+- **Base server port.** The scope test serves the PR base on a port the operating system assigns, not one in a fixed
+  range.
+
 ## Known gaps
 
-- **Print and group photo sources.** Holly's six prints and the photo of the three of us are the boards' stand-ins; the owner's originals are still pending. Holly's variants are 400 and 800 wide only, listed in the photo manifest by hand (the pipeline's photo list is out of scope), and served by a plain `<img>`, not the shared loader.
+- **Print and group photo sources.** Holly's six prints and the photo of the three of us are the boards' stand-ins; the owner's originals are still pending. Holly's pile asks for the 400 and 800 variants only and is served by a plain `<img>`, not the shared loader. Nose, side-eye and upside-down are listed in the photo manifest by hand at 400 and 800 (the pipeline's photo list is out of scope); collar, chair and garden use PRV-10's manifest entries, which add a 1200 variant the pile never asks for.
 - **Lazy prints at 1440.** The Home pile lies about 2044 px down at 1440, inside Chromium's default lazy-load reach (3000 px when the connection is unknown), so "nothing requested before scrolling" is asserted at 390 (3292 px down, 240 px window) only. At 1440 the test checks that each print is lazy and that the three under the pile have no source until they show.
 - **Duplicated heading.** The title and role are drawn twice, one copy per width (the other `display: none`), so the copy order matches the board at both widths.
-- **Depends on PRV-10's capture fix.** The fidelity run needs the lazy-image scrolling in `scripts/boards/capture.ts` that PRV-10 carries; without it the capture times out on lazy pictures.
+- **PRV-10's capture fix.** The fidelity run needs the lazy-image scrolling in `scripts/boards/capture.ts`; it is on main from PRV-10 and this branch carries it through the merge with `8467e44`.
+- **Client budget before the split.** On its own, `c8c2b5e` measured 9,425 bytes gzip for the Range client on Home, over the 8,192-byte budget, before the server and client split above brought it to 7,918.
 - **Board motion lines (reference determinism).** `PRV-9 fidelity rows` still reports `home/holly` motion directions in states that click Next two or more times in a row, for example `[holly-3, 1440, light] motion image:2 direction: expected transition:transform enter x+y+, got transition:transform enter x-y+` (also holly-4 and holly-6 image:2 at 1440, holly-3 image:2 and holly-5 image:3 at 390, and in some runs the reverse). The board's script (`hLay`, `hMoved`, the 220 ms `transform` transition) is the same as the site's, and `x+y+` can only come from a click that interrupts the previous transition part-way, so the board's recorded values are mid-flight samples that differ by theme and run. The site is not changed for them; they go on the regeneration-race follow-up ticket with PRV-10's gallery lines. Expected failures until then.
