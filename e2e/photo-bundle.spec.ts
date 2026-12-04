@@ -72,12 +72,30 @@ const URLS: string[] = (
   JSON.parse(read("e2e/fixtures/urls.json")) as { urls: string[] }
 ).urls;
 
-/** A URL that each next/image caller on main (PRV-37's base) renders. */
-const CALLERS: Record<string, string[]> = {
-  "app/blog/[slug]/page.tsx": ["/blog/welcome"],
-  "app/work/[slug]/page.tsx": ["/work/portfolio-site"],
-  "components/home/ProjectCard.tsx": ["/", "/work"],
-  "components/people/TwoOfUs.tsx": [HOME_ROUTE, "/about"],
+/**
+ * The URLs that stand for each next/image caller on main (PRV-37's base), and
+ * the images each renders there. The post and project pages render their
+ * Central Command screenshots from the post's own `<img>` elements; no post
+ * uses the pages' Markdown image mapping to next/image, so those routes stand
+ * for the pages, which still load next/image and the site-wide loader.
+ */
+const CALLERS: Record<string, { routes: string[]; images: string }> = {
+  "app/blog/[slug]/page.tsx": {
+    routes: ["/blog/central-command"],
+    images: "main img",
+  },
+  "app/work/[slug]/page.tsx": {
+    routes: ["/work/central-command"],
+    images: "main img",
+  },
+  "components/home/ProjectCard.tsx": {
+    routes: ["/", "/work"],
+    images: 'img[data-nimg="fill"]',
+  },
+  "components/people/TwoOfUs.tsx": {
+    routes: [HOME_ROUTE, "/about"],
+    images: 'section#people img[data-nimg="1"]',
+  },
 };
 
 const ROUTES = [
@@ -407,12 +425,26 @@ test.afterAll(async () => {
 // AC1: no manifest and no local variant code in any client JavaScript.
 
 test.describe("no photo manifest in client js", () => {
-  test("the routes cover every next/image caller", async ({}, testInfo) => {
+  test("the routes cover every next/image caller", async ({
+    browser,
+    baseURL,
+  }, testInfo) => {
     chromiumOnly(testInfo);
-    for (const [caller, urls] of Object.entries(CALLERS))
-      for (const url of urls) expect(ROUTES, caller).toContain(url);
+    for (const [caller, { routes }] of Object.entries(CALLERS))
+      for (const url of routes) expect(ROUTES, caller).toContain(url);
     expect(ROUTES).toContain("/preview/home");
     expect(ROUTES).toContain("/about");
+    // Each representative renders its caller's images.
+    for (const [caller, { routes, images }] of Object.entries(CALLERS))
+      for (const route of routes) {
+        const context = await browser.newContext({ baseURL });
+        const page = await context.newPage();
+        await stubVercelInsights(page);
+        await page.goto(route);
+        const count = await page.locator(images).count();
+        await context.close();
+        expect(count, `${caller} on ${route}: ${images}`).toBeGreaterThan(0);
+      }
     // The callers are exactly next/image's importers on PRV-37's base.
     const own = ownPr();
     test.skip("skip" in own, `${"skip" in own ? own.skip : ""}`);
