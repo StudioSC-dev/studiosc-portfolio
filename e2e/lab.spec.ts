@@ -323,10 +323,22 @@ const linkedPaths = (page: Page) =>
  * The framework traffic the home page may make at any moment: Next's prefetch
  * of a route the page links to (marked Next-Router-Prefetch), a static font or
  * stylesheet (the demos import none), and a first-load script chunk of the
- * page's own route or of a linked one. Anything else, a demo chunk among it,
- * is not.
+ * page's own route or of a linked one. A linked path the build redirects
+ * (`.next/routes-manifest.json`, such as /blog to /blog/work) counts its
+ * destination as linked too. Anything else, a demo chunk among it, is not.
  */
-function frameworkTraffic(linked: readonly string[]) {
+function frameworkTraffic(links: readonly string[]) {
+  const redirects = (
+    JSON.parse(read(".next/routes-manifest.json")) as {
+      redirects: { source: string; destination: string; internal?: boolean }[];
+    }
+  ).redirects.filter(({ internal }) => !internal);
+  const linked = [
+    ...links,
+    ...redirects
+      .filter((r) => links.includes(r.source))
+      .map((r) => r.destination),
+  ];
   const chunks = firstLoadChunks();
   const routes = [...chunks.keys()].filter(
     (route) =>
