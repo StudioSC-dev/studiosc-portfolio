@@ -1,4 +1,4 @@
-import Image from "next/image";
+import { photoProps } from "@/lib/image-loader";
 import { PEOPLE, type Person } from "@/content/people";
 
 /**
@@ -35,6 +35,41 @@ function DownloadIcon() {
   );
 }
 
+/**
+ * A person's photo as the `<img>` next/image renders, resolved here on the
+ * server: the variants come from the photo manifest through lib/image-loader,
+ * and neither the manifest, the variant lookup nor next/image's client
+ * component ships to the client (PRV-37). The attributes and their order
+ * match `<Image>` exactly.
+ */
+function Photo({ person }: { person: Person }) {
+  const props = photoProps({
+    src: person.photo.src,
+    alt: person.photo.alt,
+    width: 600,
+    height: 600,
+    sizes: "(min-width: 768px) 7rem, 5.5rem",
+    // next/image hides alt text with a transparent colour; the board's
+    // photo frame takes the text colour.
+    style: { color: "inherit" },
+    className:
+      "box-border block size-[5.5rem] flex-none rounded-tag border border-rule bg-peek object-cover object-[50%_35%] md:size-28",
+  });
+  const { className, style, sizes, srcSet, src, ...head } = props;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text -- photoProps() is next/image's own output, alt included
+    <img
+      {...head}
+      data-nimg="1"
+      className={className}
+      style={style}
+      sizes={sizes}
+      srcSet={srcSet}
+      src={src}
+    />
+  );
+}
+
 function Panel({ person }: { person: Person }) {
   const nameId = `${person.id}-name`;
   return (
@@ -44,17 +79,7 @@ function Panel({ person }: { person: Person }) {
       className="min-w-0 px-4 py-6 text-center md:p-10 md:text-left"
     >
       <div className="flex flex-col items-center gap-5 md:flex-row md:items-end">
-        <Image
-          src={person.photo.src}
-          alt={person.photo.alt}
-          width={600}
-          height={600}
-          sizes="(min-width: 768px) 7rem, 5.5rem"
-          // next/image hides alt text with a transparent colour; the board's
-          // photo frame takes the text colour.
-          style={{ color: "inherit" }}
-          className="box-border block size-[5.5rem] flex-none rounded-tag border border-rule bg-peek object-cover object-[50%_35%] md:size-28"
-        />
+        <Photo person={person} />
         <div>
           <h3
             id={nameId}
