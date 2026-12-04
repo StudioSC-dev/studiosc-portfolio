@@ -763,6 +763,79 @@ test("images render as before", async ({ browser, baseURL }, testInfo) => {
   expect(optimiser).toEqual([]);
 });
 
+/**
+ * The portraits' attributes, pinned as this build renders them: the variant
+ * each width of Next's default image sizes resolves to. They hold on every
+ * run, not only on PRV-37's own PR, so a Next upgrade that changes what
+ * getImgProps() renders (lib/image-loader.ts imports it from Next's internals)
+ * fails here.
+ */
+const SRCSET_WIDTHS: [number, number][] = [
+  [32, 400],
+  [48, 400],
+  [64, 400],
+  [96, 400],
+  [128, 400],
+  [256, 400],
+  [384, 400],
+  [640, 800],
+  [750, 800],
+  [828, 1200],
+  [1080, 1200],
+  [1200, 1200],
+  [1920, 1200],
+  [2048, 1200],
+  [3840, 1200],
+];
+const portrait = (id: string, alt: string) => ({
+  alt,
+  src: `/img/${id}-1200.webp`,
+  srcset: SRCSET_WIDTHS.map(([w, v]) => `/img/${id}-${v}.webp ${w}w`).join(
+    ", "
+  ),
+  sizes: "(min-width: 768px) 7rem, 5.5rem",
+  width: "600",
+  height: "600",
+});
+const PORTRAITS = [
+  portrait("seth", "Seth Palileo"),
+  portrait("christine", "Christine Nacar-Palileo"),
+];
+
+test("portraits keep their attributes", async ({
+  browser,
+  baseURL,
+}, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(300_000);
+  for (const route of CALLERS["components/people/TwoOfUs.tsx"].routes)
+    for (const width of WIDTHS)
+      for (const dpr of [1, 2]) {
+        const context = await browser.newContext({
+          viewport: SIZES[width],
+          deviceScaleFactor: dpr,
+          baseURL,
+        });
+        const page = await context.newPage();
+        await stubVercelInsights(page);
+        await page.goto(route);
+        const imgs = await page
+          .locator("section#people img")
+          .evaluateAll((els) =>
+            els.map((i) => ({
+              alt: i.getAttribute("alt"),
+              src: i.getAttribute("src"),
+              srcset: i.getAttribute("srcset"),
+              sizes: i.getAttribute("sizes"),
+              width: i.getAttribute("width"),
+              height: i.getAttribute("height"),
+            }))
+          );
+        await context.close();
+        expect(imgs, `${route} at ${width}, DPR ${dpr}`).toEqual(PORTRAITS);
+      }
+});
+
 // ===========================================================================
 // AC3 (with people.spec.ts › loader selects variants and rejects unsupported
 // sources): a local photo with no committed variants fails the build, in a
