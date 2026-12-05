@@ -228,6 +228,11 @@ export interface ListRowMeasure {
   /** The keys inside it, by their names in the row. */
   keys: string[];
   copy: string;
+  /** Its own borders and paint (PRV-12, D18b), as strings. */
+  look?: { border: string; paint: string };
+  /** The full text of each of its keys, and whether it holds no other key. */
+  texts?: string[];
+  leaf?: boolean[];
 }
 
 /** A list's count line outside its rows (PRV-35). */
@@ -272,6 +277,8 @@ export interface RowMeasure {
   listCounts?: ListCountMeasure[];
   /** Each key's rendered text box, where it has text. */
   keyText?: Record<string, [number, number, number, number]>;
+  /** Each key's text styling and padding, as a string (PRV-12, D18b). */
+  keyStyle?: Record<string, string>;
   listCopy?: string;
 }
 

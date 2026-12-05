@@ -8510,6 +8510,103 @@ test.describe("fidelity harness", () => {
     expect(await site("ol{margin-top:24px}")).toEqual(PLANT_GAP);
   });
 
+  test("a rows-capped row reports the Sol audit's four looser cases", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    const B = ["a", "b", "c"].map((n) => cappedPost(n));
+    const board = { posts: B, count: "All 9 posts" };
+    const N = (change: (p: CappedPost, i: number) => CappedPost = (p) => p) =>
+      [cappedPost("z"), B[0], B[1]].map(change);
+    const lines = (
+      posts: CappedPost[],
+      css = "",
+      count = "All 10 posts",
+      boardCss = ""
+    ) =>
+      cappedLines(browser, { ...board, css: boardCss }, { posts, count, css });
+    // Clean, each shape of the plants below with nothing planted.
+    expect(await lines(N())).toEqual([]);
+    // 1. A row's own box, borders and paint.
+    expect
+      .soft(
+        await lines(
+          N((p, i) =>
+            i === 0 ? { ...p, li: "margin-top:-8px;padding-top:24px" } : p
+          )
+        )
+      )
+      .toEqual(PLANT_ROW_EDGE);
+    expect
+      .soft(await lines(N(), "li{border-top-width:0}"))
+      .toEqual(PLANT_ROW_RULE);
+    expect
+      .soft(await lines(N(), "li{border-top-color:transparent}"))
+      .toEqual(PLANT_ROW_RULE_COLOUR);
+    expect
+      .soft(await lines(N(), "li{background:#eee}"))
+      .toEqual(PLANT_ROW_PAINT);
+    // 2. A title's word spacing, and a date sliding in its cell.
+    expect
+      .soft(
+        await lines(
+          N((p, i) => (i === 0 ? { ...p, a: "word-spacing:4px" } : p))
+        )
+      )
+      .toEqual(PLANT_WORD_SPACING);
+    expect
+      .soft(
+        await lines(
+          N((p, i) => (i === 1 ? { ...p, d: "text-align:right" } : p))
+        )
+      )
+      .toEqual(PLANT_DATE_SLIDE);
+    // 3. Extra visible copy in a row, beside the date and title.
+    expect
+      .soft(
+        await lines(
+          N((p, i) =>
+            i === 1
+              ? {
+                  ...p,
+                  li: "position:relative",
+                  x: '<span style="position:absolute;right:0;top:0">Sponsored</span>',
+                }
+              : p
+          )
+        )
+      )
+      .toEqual(PLANT_EXTRA_COPY);
+    // 4. The count's padding, within the width tolerance, and the next key's
+    // movement past the text's delta.
+    expect
+      .soft(await lines(N(), ".h a{padding-right:1.5px}"))
+      .toEqual(PLANT_COUNT_PADDING);
+    const after = ".h{justify-content:flex-start}.h a{order:-1}";
+    expect(await lines(N(), after, "All 10 posts", after)).toEqual([]);
+    expect
+      .soft(
+        await lines(
+          N(),
+          `${after}.h a{padding-right:1.5px}`,
+          "All 10 posts",
+          after
+        )
+      )
+      .toEqual(PLANT_COUNT_PADDING_AFTER);
+    expect
+      .soft(
+        await lines(
+          N(),
+          `${after}#s h1{position:relative;left:3px}`,
+          "All 10 posts",
+          after
+        )
+      )
+      .toEqual(PLANT_HEADING_PAST_COUNT);
+  });
+
   test("D18 stays as it was beside rows-capped", async ({ browser }) => {
     chromiumOnly();
     test.setTimeout(5 * 60_000);
@@ -10689,6 +10786,8 @@ const PLANT_SIZE = [
 ];
 /** The second row 8px taller above: every edge below its top. */
 const PLANT_SPACING = [
+  "s [default, 1440, light] rows R2 row 2 box height: expected 59, got 67",
+  "s [default, 1440, light] rows R2 row 3 box top: expected 202, got 210",
   "s [default, 1440, light] box height: expected 301, got 309",
   "s [default, 1440, light] key control:2 y: expected 163, got 171",
   "s [default, 1440, light] key control:3 y: expected 222, got 230",
@@ -10756,6 +10855,7 @@ const PLANT_LABEL_PADDING = [
 ];
 /** The count's letter-spacing: its geometry follows its text, its tracking does not. */
 const PLANT_LABEL_TRACKING = [
+  "s [default, 1440, light] rows R2 count text style: expected 0px | normal | none | start | 0px | normal | normal | normal | auto | underline | ltr | 0px | 0px | 0px | 0px, got 0px | 0.75px | none | start | 0px | normal | normal | normal | auto | underline | ltr | 0px | 0px | 0px | 0px",
   "s [default, 1440, light] key control:0 letter-spacing: expected 0em, got 0.05em",
 ];
 /** The count in another colour. */
@@ -10772,6 +10872,9 @@ const PLANT_HEADING = [
 ];
 /** 8px more between the heading line and the list. */
 const PLANT_GAP = [
+  "s [default, 1440, light] rows R2 row 1 box top: expected 84, got 92",
+  "s [default, 1440, light] rows R2 row 2 box top: expected 143, got 151",
+  "s [default, 1440, light] rows R2 row 3 box top: expected 202, got 210",
   "s [default, 1440, light] box height: expected 301, got 309",
   "s [default, 1440, light] key control:1 y: expected 104, got 112",
   "s [default, 1440, light] key control:2 y: expected 163, got 171",
@@ -10800,6 +10903,50 @@ const PLANT_D18_PANEL = [
   "s [default, 1440, light] key control:2 width: expected 204.84, got 126.19",
   "s [default, 1440, light] key control:3 width: expected 50.5, got 204.84",
 ];
+// What the Sol audit's four looser cases report (each shown passing before the fix).
+const PLANT_ROW_EDGE = [
+  "s [default, 1440, light] rows R2 row 1 box top: expected 84, got 76",
+  "s [default, 1440, light] rows R2 row 1 box height: expected 59, got 67",
+];
+const PLANT_ROW_RULE = [
+  "s [default, 1440, light] rows R2 row 1 box height: expected 59, got 58",
+  "s [default, 1440, light] rows R2 row 1 border: expected 1px solid rgba(204, 204, 204, 1) / none / none / none, got none",
+  "s [default, 1440, light] rows R2 row 2 box height: expected 59, got 58",
+  "s [default, 1440, light] rows R2 row 2 border: expected 1px solid rgba(204, 204, 204, 1) / none / none / none, got none",
+  "s [default, 1440, light] rows R2 row 3 border: expected 1px solid rgba(204, 204, 204, 1) / none / none / none, got none",
+  "s [default, 1440, light] key control:3 y: expected 222, got 219",
+  "s [default, 1440, light] key text:4 y: expected 219, got 216",
+  "s [default, 1440, light] key text:5 y: expected 219, got 216",
+];
+const PLANT_ROW_RULE_COLOUR = [
+  "s [default, 1440, light] rows R2 row 1 border: expected 1px solid rgba(204, 204, 204, 1) / none / none / none, got 1px solid rgba(0, 0, 0, 0) / none / none / none",
+  "s [default, 1440, light] rows R2 row 2 border: expected 1px solid rgba(204, 204, 204, 1) / none / none / none, got 1px solid rgba(0, 0, 0, 0) / none / none / none",
+  "s [default, 1440, light] rows R2 row 3 border: expected 1px solid rgba(204, 204, 204, 1) / none / none / none, got 1px solid rgba(0, 0, 0, 0) / none / none / none",
+];
+const PLANT_ROW_PAINT = [
+  "s [default, 1440, light] rows R2 row 1 paint: expected rgba(0, 0, 0, 0) | none | none | none 0px | 0px | 1, got rgba(238, 238, 238, 1) | none | none | none 0px | 0px | 1",
+  "s [default, 1440, light] rows R2 row 2 paint: expected rgba(0, 0, 0, 0) | none | none | none 0px | 0px | 1, got rgba(238, 238, 238, 1) | none | none | none 0px | 0px | 1",
+  "s [default, 1440, light] rows R2 row 3 paint: expected rgba(0, 0, 0, 0) | none | none | none 0px | 0px | 1, got rgba(238, 238, 238, 1) | none | none | none 0px | 0px | 1",
+];
+const PLANT_WORD_SPACING = [
+  "s [default, 1440, light] rows R2 row 1 control:1 text style: expected 0px | normal | none | start | 0px | normal | normal | normal | auto | none | ltr | 0px | 0px | 0px | 0px, got 4px | normal | none | start | 0px | normal | normal | normal | auto | none | ltr | 0px | 0px | 0px | 0px",
+];
+const PLANT_DATE_SLIDE = [
+  "s [default, 1440, light] rows R2 row 2 text:2 text x: expected 0 into its box, got 43.27",
+  "s [default, 1440, light] rows R2 row 2 text:2 text style: expected 0px | normal | none | start | 0px | normal | normal | normal | auto | none | ltr | 0px | 0px | 0px | 0px, got 0px | normal | none | right | 0px | normal | normal | normal | auto | none | ltr | 0px | 0px | 0px | 0px",
+];
+const PLANT_EXTRA_COPY = [
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more Sponsored c Nov 2026 Post C"',
+];
+const PLANT_COUNT_PADDING = [
+  "s [default, 1440, light] rows R2 count text style: expected 0px | normal | none | start | 0px | normal | normal | normal | auto | underline | ltr | 0px | 0px | 0px | 0px, got 0px | normal | none | start | 0px | normal | normal | normal | auto | underline | ltr | 0px | 1.5px | 0px | 0px",
+];
+const PLANT_COUNT_PADDING_AFTER = [
+  "s [default, 1440, light] rows R2 count text style: expected 0px | normal | none | start | 0px | normal | normal | normal | auto | underline | ltr | 0px | 0px | 0px | 0px, got 0px | normal | none | start | 0px | normal | normal | normal | auto | underline | ltr | 0px | 1.5px | 0px | 0px",
+];
+const PLANT_HEADING_PAST_COUNT = [
+  "s [default, 1440, light] key heading:0 x: expected 127.86, got 139.2",
+];
 /** A blog list's extra row a size larger, under D18: as before rows-capped. */
 const PLANT_D18_LIST = [
   "s [default, 1440, light] rows R1 extra /blog/x heading 1 font-size: expected 24, got 28",
@@ -10817,6 +10964,8 @@ interface CappedPost {
   li?: string;
   d?: string;
   a?: string;
+  /** Extra markup inside the row, after its date and title. */
+  x?: string;
 }
 const cappedPost = (n: string, more: Partial<CappedPost> = {}): CappedPost => ({
   href: `/blog/${n}`,
@@ -10849,7 +10998,7 @@ function cappedHtml(posts: CappedPost[], count: string, css = ""): string {
     .map(
       (p) =>
         `<li style="${p.li ?? ""}"><p class="d" style="${p.d ?? ""}">${p.date}</p>` +
-        `<p><a href="${p.href}" style="${p.a ?? ""}">${p.title}</a></p></li>`
+        `<p><a href="${p.href}" style="${p.a ?? ""}">${p.title}</a></p>${p.x ?? ""}</li>`
     )
     .join("");
   return (
@@ -10903,6 +11052,7 @@ async function cappedLines(
     delete out.lists;
     delete out.listCounts;
     delete out.keyText;
+    delete out.keyStyle;
     delete out.listCopy;
     delete out.keyEls;
     return out;

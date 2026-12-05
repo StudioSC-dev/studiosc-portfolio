@@ -1777,6 +1777,7 @@ export function resolveRows(
   delete out.lists;
   delete out.listCounts;
   delete out.keyText;
+  delete out.keyStyle;
   delete out.listCopy;
   return {
     listed: { site: out, folds, siteNames, held: extras.map((r) => r.el) },
@@ -1950,8 +1951,9 @@ function resolveCapped(
 
   // Each site key read at the board's box on the axes its text moves.
   const boxes = new Map<string, Box>();
-  // A key whose width follows its text: its width less the reference's,
-  // which is its text's less the board's text's, or null after a failure.
+  // A key whose width follows its text: its text's width less the board's
+  // text's (its box's width less the reference's agrees within the
+  // tolerance, once), or null after a failure.
   const follows = (what: string, name: string): number | null => {
     const b = refKey.get(name)!;
     const sb = stillKey.get(name)!;
@@ -1985,7 +1987,9 @@ function resolveCapped(
       );
       return null;
     }
-    return dw;
+    // Its text's delta alone: the box's width is held to it once, here, and
+    // never stands in for it after.
+    return dt;
   };
   // The edges the board's rows hold at each place in a row.
   const holds = drawn[0].keys.map((_, j) => {
@@ -1997,12 +2001,101 @@ function resolveCapped(
       right: same((k) => k.box[0] + k.box[2]),
     };
   });
+  // A key's text styling (word and letter spacing, case, alignment, indent,
+  // padding...) is the board's: only its copy may change its width.
+  const styled = (what: string, name: string): boolean => {
+    const b = still.keyStyle?.[name];
+    const s = site.keyStyle?.[name];
+    if (b === undefined || s === undefined) {
+      fail(
+        `${what} text style`,
+        "measured on both sides",
+        b === undefined ? "not measured on the board" : "not measured"
+      );
+      return false;
+    }
+    if (b !== s) {
+      fail(`${what} text style`, b, s);
+      return false;
+    }
+    return true;
+  };
+  // Each row's own box, borders and paint, against the board's row at its
+  // place: its edges are the reference's (the key that opens it fixes its
+  // top; rows sit at the reference's pitch) and its look is the board's.
+  // Its x and width are the board's row's; its top is the first row's plus
+  // the reference's pitch (the key that opens each row), its height that
+  // pitch, the last row's the board's.
+  const firstKey = (j: number) => refKey.get(drawn[j].keys[0]);
+  const siteLook = new Set(rows.map((r) => r.look?.border));
+  const dull = (border: string) =>
+    border === "none" ||
+    border
+      .split(" / ")
+      .every(
+        (side) =>
+          side === "none" ||
+          (/ solid /.test(side) && !/rgba\(\d+, \d+, \d+, 0\)$/.test(side))
+      );
   rows.forEach((r, i) => {
     const at = (what: string) => `row ${i + 1} ${what}`;
+    const b = drawn[i];
+    const rf = firstKey(i);
+    const r0 = firstKey(0);
+    const rn = i + 1 < drawn.length ? firstKey(i + 1) : undefined;
+    if (rf && r0) {
+      const pitch = rn ? rn.box[1] - rf.box[1] : undefined;
+      const want: [string, number, number][] = [
+        ["x", b.box[0], TOLERANCE.key],
+        ["top", drawn[0].box[1] + (rf.box[1] - r0.box[1]), TOLERANCE.key],
+        ["width", b.box[2], TOLERANCE.key],
+        pitch === undefined
+          ? ["height", b.box[3], TOLERANCE.key]
+          : ["height", pitch, 0.5],
+      ];
+      const got = [r.box[0], r.box[1], r.box[2], r.box[3]];
+      want.forEach(([name, v, tol], n) => {
+        if (!within(got[n], v, tol))
+          fail(at(`box ${name}`), round(v), round(got[n]));
+      });
+    }
+    if (!b.look || !r.look)
+      fail(at("look"), "measured on both sides", "not measured");
+    else {
+      if (r.look.paint !== b.look.paint)
+        fail(at("paint"), b.look.paint, r.look.paint);
+      if (
+        b.look.border !== "none"
+          ? r.look.border !== b.look.border
+          : !dull(r.look.border) || siteLook.size !== 1
+      )
+        fail(at("border"), b.look.border, r.look.border);
+    }
     r.keys.forEach((name, j) => {
       const e = holds[j];
-      if (e.left && e.right) return;
+      if (e.left && e.right) {
+        // Held edges: the text still sits where the board's does in its box
+        // (an aligned date does not slide in its cell), and is styled alike.
+        const bt = still.keyText?.[name];
+        const st = site.keyText?.[name];
+        const bs = stillKey.get(name)!;
+        const ss = siteKey.get(name);
+        if (
+          bt &&
+          st &&
+          ss &&
+          !within(st[0] - ss.box[0], bt[0] - bs.box[0], TOLERANCE.key)
+        )
+          fail(
+            at(`${name} text x`),
+            `${round(bt[0] - bs.box[0])} into its box`,
+            round(st[0] - ss.box[0])
+          );
+        styled(at(name), name);
+        return;
+      }
       if (follows(at(name), name) === null) return;
+      styled(at(name), name);
       const rk = refKey.get(name)!;
       const sk = siteKey.get(name)!;
       if (e.right) {
@@ -2043,18 +2136,20 @@ function resolveCapped(
     else if (!countReads(rk.label, sk.label))
       fail("count", quote(`${parts[0]}<n>${parts[1]}`), quote(sk.label));
     else {
-      const dw = follows("count", rk.key);
+      const dt = follows("count", rk.key);
+      // Its look and padding are the board's too, whatever else is found.
+      if (dt !== null) styled("count", rk.key);
       const bx = rk.box[0];
       const dx = round(sk.box[0] - bx);
-      if (dw === null) {
+      if (dt === null) {
         // follows() named the failure.
       } else if (
         !within(dx, 0, TOLERANCE.key) &&
-        !within(dx, -dw, TOLERANCE.key)
+        !within(dx, -dt, TOLERANCE.key)
       )
         fail(
           "count x",
-          `${round(bx)}, or ${round(bx - dw)} with its right edge held`,
+          `${round(bx)}, or ${round(bx - dt)} with its right edge held`,
           round(sk.box[0])
         );
       else {
@@ -2069,10 +2164,15 @@ function resolveCapped(
             so.box[1] < sk.box[1] + sk.box[3] &&
             sk.box[1] < so.box[1] + so.box[3];
           const ox = so.box[0] - o.box[0];
+          // Only a key the board draws after the count, on its line, follows
+          // it: by how far the count's right edge moves, the text's delta
+          // and the count's own shift, nothing more.
+          const after = o.box[0] >= rk.box[0] + rk.box[2] - TOLERANCE.key;
           if (
             line &&
+            after &&
             !within(ox, 0, TOLERANCE.key) &&
-            (within(ox, dw, TOLERANCE.key) || within(ox, -dw, TOLERANCE.key))
+            within(ox, dx + dt, TOLERANCE.key)
           )
             boxes.set(o.key, [o.box[0], so.box[1], so.box[2], so.box[3]]);
         }
@@ -2082,11 +2182,47 @@ function resolveCapped(
 
   // The copy: each row's the board row's at its place, the count's text
   // the board's.
+  // Only a row's own text (the text of its innermost keys: its date and
+  // title) reads as the board row's; any other copy in the row stays.
+  const ownText = (ownAt: number): string => {
+    const r = rows[ownAt];
+    const b = drawn[ownAt];
+    if (!r.texts || !r.leaf || !b.texts || !b.leaf) {
+      fail(`row ${ownAt + 1} text`, "measured on both sides", "not measured");
+      return r.copy;
+    }
+    // Each leaf key's text at its place in the row's copy (keys are named
+    // in their own order, not the copy's), claimed once.
+    const spans: { at: number; len: number; to: string }[] = [];
+    r.keys.forEach((name, j) => {
+      if (!r.leaf![j] || !r.texts![j]) return;
+      const text = r.texts![j];
+      let at = r.copy.indexOf(text);
+      while (
+        at >= 0 &&
+        spans.some((x) => at < x.at + x.len && x.at < at + text.length)
+      )
+        at = r.copy.indexOf(text, at + 1);
+      if (at < 0) {
+        fail(
+          `row ${ownAt + 1} ${name} text`,
+          "its text in the row's copy",
+          "not found"
+        );
+        return;
+      }
+      spans.push({ at, len: text.length, to: b.texts![j] ?? "" });
+    });
+    let out = r.copy;
+    for (const x of spans.sort((u, v) => v.at - u.at))
+      out = out.slice(0, x.at) + x.to + out.slice(x.at + x.len);
+    return out;
+  };
   let copy = norm(
     (site.listCopy ?? site.copy)
       .replace(/\u0001(\d+)\u0001/g, (_, n: string) => {
         const at = rows.findIndex((r) => r.mark === Number(n));
-        return at >= 0 ? ` ${drawn[at].copy} ` : "";
+        return at >= 0 ? ` ${ownText(at)} ` : "";
       })
       .replace(
         /\u0002(\d+)\u0002/g,
@@ -2120,6 +2256,7 @@ function resolveCapped(
   delete out.lists;
   delete out.listCounts;
   delete out.keyText;
+  delete out.keyStyle;
   delete out.listCopy;
   delete out.keyEls;
   return {

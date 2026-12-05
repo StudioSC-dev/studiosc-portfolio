@@ -769,7 +769,25 @@
             ...el.querySelectorAll(HEADINGS),
           ];
           const inside = keys.filter((k) => k.el === el || el.contains(k.el));
+          const rcs = getComputedStyle(el);
           return {
+            // The row's own look (PRV-12, D18b): its borders and paint, and
+            // the full text of each key in it, whether the key holds no other.
+            look: {
+              border: border(rcs),
+              paint: [
+                colour(rcs.backgroundColor),
+                rcs.backgroundImage,
+                rcs.boxShadow,
+                `${rcs.outlineStyle} ${rcs.outlineWidth}`,
+                radius(rcs),
+                rcs.opacity,
+              ].join(" | "),
+            },
+            texts: inside.map((k) => copyOf([k.el], excluded)),
+            leaf: inside.map(
+              (k) => !inside.some((o) => o !== k && k.el.contains(o.el))
+            ),
             el: idOf(el),
             mark: marks.get(el).n,
             href: link ? link.getAttribute("href") : null,
@@ -829,6 +847,31 @@
     return {
       lists,
       listCounts,
+      keyStyle: Object.fromEntries(
+        keys.map((k) => {
+          const c = getComputedStyle(k.el);
+          return [
+            k.key,
+            [
+              c.wordSpacing,
+              c.letterSpacing,
+              c.textTransform,
+              c.textAlign,
+              c.textIndent,
+              c.whiteSpace,
+              c.fontVariantNumeric,
+              c.fontFeatureSettings,
+              c.fontKerning,
+              c.textDecorationLine,
+              c.direction,
+              c.paddingLeft,
+              c.paddingRight,
+              c.paddingTop,
+              c.paddingBottom,
+            ].join(" | "),
+          ];
+        })
+      ),
       keyText: Object.fromEntries(
         keys.flatMap((k) => {
           const t = textBox(k.el, origin);
