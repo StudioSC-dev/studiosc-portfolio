@@ -49,3 +49,16 @@ PRV-19
      Download CV links visible. Fidelity covers the visual look only: layout, spacing, type, colour, copy, image
      frames, section order, visible motion and both themes. A width that no board draws is skipped and listed in
      the PR for QA. T: `cv.spec.ts › PRV-19 fidelity rows`.
+
+## Amendment (orchestrator, 2026-12-05)
+
+Written against main 8467e44, after PRV-10, PRV-37, PRV-1 and PRV-22 landed. The Files list and AC5 allow `docs/tickets/PRV-19.md`, plus the corrections below.
+
+Orchestrator-approved corrections (mechanical, none changes what the ticket delivers):
+
+- **Moved path.** The ticket's "Seth's CV" and "Christine's CV" are the owner's 2026-11-20 inputs, held by the orchestrator. `public/resumes/` no longer exists (PRV-10 removed both PDFs and redirects `/resumes/*-cv.pdf` to the person pages), so there is nothing to compare with there, and `public/cv/` is the only home.
+- **PRV-10 tests that assume unready CVs.** `e2e/profiles.spec.ts › no stale CVs` asserts that the shipped build has both CVs unready, and its `cvFixture()` looks for the literal `ready: false`. Setting both flags to `true` is this ticket's job, so those two places change to follow the shipped state: the shipped build now shows both links on both profiles, and the fixture handles a base that is ready. The unready fixture cases stay and still assert that an unready profile keeps only the Highlights line's `/cv/` link. No other line of `e2e/profiles.spec.ts` changes. `e2e/profiles.spec.ts` therefore joins Files for those edits only.
+- **Documents and fixtures.** `docs/boards/merged.json` already ends in `PRV-10`; `PRV-19` is appended last. D5 in `docs/boards/deviations.md` expires by that, with no edit to the register.
+- **Test-name clash.** `e2e/people.spec.ts › CV hidden until ready` already guards "ready: false" only on PRV-8's own PR (it skips when the base holds `people.spec.ts`), so it needs no change.
+- **Node.** CI runs Node 20, so `pdfjs-dist` is pinned to 4.10.38 (`engines` node >=20), not the 6.x line.
+- **Local-only scenarios.** AC1's comparison with the owner's inputs and AC3's private-list check read local files (`PREFLIGHT_PRIVATE_LIST` and the two input PDFs, named by `CV_SOURCE_SETH` and `CV_SOURCE_CHRISTINE`). They run where `CI` is unset and fail there if an input is missing. In CI the same checks run against synthetic inputs, as AC3 says.
