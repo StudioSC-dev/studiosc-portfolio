@@ -153,9 +153,13 @@ export default function Gallery({
           </button>
         </div>
         <div
-          className={`mt-3 flex basis-full gap-1.5 md:mt-0 md:basis-auto md:gap-2${
-            post ? " max-w-full flex-wrap" : ""
-          }`}
+          className={[
+            "mt-3 flex basis-full gap-1.5 md:mt-0 md:basis-auto md:gap-2",
+            // Thumbnails wrap when a gallery has more than a row holds.
+            post && "max-w-full flex-wrap",
+          ]
+            .filter(Boolean)
+            .join(" ")}
         >
           {photos.map(({ thumb }, index) => (
             <button
