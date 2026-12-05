@@ -1,0 +1,497 @@
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { expect, test } from "@playwright/test";
+import { addsFile, cleanEnv, git, gitOk, prRange, ROOT } from "./support/git";
+
+/**
+ * PRV-39: main's suite passes again. The root-cause record (AC3) and the
+ * check that nothing but tests, the harness and the one amended app file
+ * changed (AC4).
+ */
+const TICKET = "docs/tickets/PRV-39.md";
+const MERGED = "docs/boards/merged.json";
+const TURNTABLE = "components/range/fragments/turntable/Demo.tsx";
+
+/** The four tests named in Evidence, by file and full title. */
+const EVIDENCE = [
+  "e2e/fidelity-harness.spec.ts › fidelity harness › runs from an empty cache, regenerates exactly, refuses a mismatched runtime",
+  "e2e/fidelity-harness.spec.ts › fidelity harness › a rows row still reports each kind of drift",
+  "e2e/lab.spec.ts › turntable",
+  "e2e/profiles.spec.ts › PRV-10 fidelity rows",
+];
+
+function chromiumOnly() {
+  test.skip(
+    test.info().project.name !== "chromium",
+    "PRV-39's checks read the repository: they run once, in Chromium"
+  );
+}
+
+/** The cells of each row of the ticket's "Root causes" table. */
+function causeRows(ticket: string): string[][] {
+  const start = ticket.indexOf("\n## Root causes\n");
+  if (start < 0) return [];
+  const rest = ticket.slice(start + 1);
+  const next = rest.indexOf("\n## ");
+  const section = next < 0 ? rest : rest.slice(0, next);
+  return section
+    .split("\n")
+    .filter((l) => l.startsWith("|"))
+    .slice(2)
+    .map((l) =>
+      l
+        .replace(/^\|\s*/, "")
+        .replace(/\s*\|$/, "")
+        .split(/\s+\|\s+/)
+        .map((c) => c.trim())
+    );
+}
+
+const LEFT_ALONE = /^left alone: \S.{9,}/;
+const SHAS = /^`[0-9a-f]{7,40}`(?:, `[0-9a-f]{7,40}`)*$/;
+
+/**
+ * What the table lacks: an Evidence test with no row, a row whose test is
+ * not in Evidence, a row with no cause, and a fix that is neither commits
+ * `isCommit` accepts nor "left alone" with a reason.
+ */
+function causeProblems(
+  ticket: string,
+  isCommit: (sha: string) => boolean
+): string[] {
+  const rows = causeRows(ticket);
+  const problems: string[] = [];
+  const named = rows.map((r) => (r[0] ?? "").replace(/^`|`$/g, ""));
+  for (const title of EVIDENCE)
+    if (!named.includes(title)) problems.push(`${title}: no row`);
+  rows.forEach((row, i) => {
+    const title = named[i];
+    if (row.length !== 4) {
+      problems.push(`row ${i + 1}: ${row.length} cells, not 4`);
+      return;
+    }
+    const [, , cause, fix] = row;
+    if (!EVIDENCE.includes(title)) problems.push(`${title}: not in Evidence`);
+    if (cause.length < 20) problems.push(`${title}: no root cause`);
+    if (LEFT_ALONE.test(fix)) return;
+    if (!SHAS.test(fix)) {
+      problems.push(`${title}: no fix commit and not left alone with a reason`);
+      return;
+    }
+    for (const sha of fix.match(/[0-9a-f]{7,40}/g)!)
+      if (!isCommit(sha))
+        problems.push(`${title}: ${sha} is not in the branch`);
+  });
+  return problems;
+}
+
+/**
+ * A commit of the branch under test. On PRV-39's own PR, a commit between
+ * its base and head; once the ticket is on the base (the PR squash-merged),
+ * those commits are gone, and a sha is only checked for its form.
+ */
+function inBranch(): (sha: string) => boolean {
+  const range = prRange();
+  if (!range || !addsFile(TICKET)) return () => true;
+  return (sha) =>
+    gitOk(["cat-file", "-e", `${sha}^{commit}`]) &&
+    gitOk(["merge-base", "--is-ancestor", sha, range.head]) &&
+    !gitOk(["merge-base", "--is-ancestor", sha, range.base]);
+}
+
+/** Where a PR may change files: tests, fixtures, the harness and capture, the ticket, the merged list and the amended turntable. */
+const SCOPE =
+  /^(e2e\/|scripts\/boards\/|docs\/tickets\/PRV-39\.md$|docs\/boards\/merged\.json$|components\/range\/fragments\/turntable\/Demo\.tsx$)/;
+
+/** Changed paths outside Scope, and a merged list other than the base's with PRV-39 appended. */
+function scopeProblems(
+  changed: string[],
+  mergedBase: string[],
+  mergedHead: string[]
+): string[] {
+  const problems = changed
+    .filter((f) => !SCOPE.test(f))
+    .map((f) => `${f}: outside Scope`);
+  if (JSON.stringify(mergedHead) !== JSON.stringify([...mergedBase, "PRV-39"]))
+    problems.push(`${MERGED}: not the base's list with PRV-39 appended`);
+  return problems;
+}
+
+/** A production build: every file under .next/static/chunks/, and every server HTML page with its build id normalised. */
+interface Build {
+  chunks: Map<string, string>;
+  html: Map<string, string>;
+}
+
+/** The text the turntable's code alone carries in a chunk. */
+const TURNTABLE_MARK = "data-cube";
+
+/**
+ * How the head's build differs from the base's beyond the turntable. A
+ * chunk that carries the turntable may change, and with it its content-hashed
+ * name; so may any chunk that differs only by naming a renamed one, and so,
+ * in turn, its name. Every other chunk, the set of chunks, and every server
+ * HTML page must match once those renames are undone. `renamed` collects the
+ * renames, base name to head name.
+ */
+function buildProblems(
+  base: Build,
+  head: Build,
+  renamed: Map<string, string> = new Map()
+): string[] {
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+  const undo = (text: string) => {
+    let out = text;
+    for (const [was, now] of renamed) out = out.split(now).join(was);
+    return out;
+  };
+  const name = (p: string) => path.basename(p);
+  const onlyBase = () =>
+    [...base.chunks.keys()].filter(
+      (p) => !head.chunks.has(p) && ![...renamed.keys()].includes(name(p))
+    );
+  const onlyHead = () =>
+    [...head.chunks.keys()].filter(
+      (p) => !base.chunks.has(p) && ![...renamed.values()].includes(name(p))
+    );
+  // The turntable's own chunk: one on each side that carries it.
+  const marked = (b: Build, ps: string[]) =>
+    ps.filter((p) => b.chunks.get(p)!.includes(TURNTABLE_MARK));
+  const [tb, th] = [marked(base, onlyBase()), marked(head, onlyHead())];
+  if (tb.length === 1 && th.length === 1) renamed.set(name(tb[0]), name(th[0]));
+  // Chunks that differ only by naming a renamed chunk, until none is left.
+  for (let found = true; found; ) {
+    found = false;
+    for (const h of onlyHead()) {
+      const same = onlyBase().find(
+        (b) => sha(base.chunks.get(b)!) === sha(undo(head.chunks.get(h)!))
+      );
+      if (same) {
+        renamed.set(name(same), name(h));
+        found = true;
+      }
+    }
+  }
+  const problems: string[] = [];
+  for (const p of onlyBase()) problems.push(`chunk ${p}: only in the base`);
+  for (const p of onlyHead()) problems.push(`chunk ${p}: only in the head`);
+  for (const [p, text] of base.chunks) {
+    const now = head.chunks.get(p);
+    if (now === undefined || now === text) continue;
+    if (text.includes(TURNTABLE_MARK) && now.includes(TURNTABLE_MARK)) continue;
+    if (undo(now) !== text) problems.push(`chunk ${p}: changed`);
+  }
+  for (const p of new Set([...base.html.keys(), ...head.html.keys()])) {
+    const was = base.html.get(p);
+    const now = head.html.get(p);
+    if (was === undefined || now === undefined)
+      problems.push(
+        `html ${p}: only in the ${was === undefined ? "head" : "base"}`
+      );
+    else if (undo(now) !== was) problems.push(`html ${p}: changed`);
+  }
+  return problems;
+}
+
+/** Every file under `dir`, by its path relative to `dir`. */
+function filesUnder(dir: string, keep: (p: string) => boolean): string[] {
+  return (
+    readdirSync(dir, {
+      recursive: true,
+      withFileTypes: true,
+    }) as import("node:fs").Dirent[]
+  )
+    .filter((e) => e.isFile())
+    .map((e) => path.relative(dir, path.join(e.parentPath, e.name)))
+    .filter(keep)
+    .sort();
+}
+
+/** Exports `sha` into `dir`, builds it with `next build` and reads the build. */
+function buildAt(sha: string, dir: string): Build {
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const archive = spawnSync(
+    "sh",
+    ["-c", 'git archive "$SHA" | tar -x -C "$DIR"'],
+    {
+      cwd: ROOT,
+      env: cleanEnv({ SHA: sha, DIR: dir }),
+    }
+  );
+  if (archive.status !== 0) throw new Error(`cannot export ${sha}`);
+  const linked = spawnSync("cp", [
+    "-al",
+    path.join(ROOT, "node_modules"),
+    path.join(dir, "node_modules"),
+  ]);
+  if (linked.status !== 0) throw new Error("cannot link node_modules");
+  const built = spawnSync(path.join(dir, "node_modules/.bin/next"), ["build"], {
+    cwd: dir,
+    encoding: "utf8",
+    env: cleanEnv({ NEXT_TELEMETRY_DISABLED: "1" }),
+    timeout: 540_000,
+  });
+  if (built.status !== 0)
+    throw new Error(
+      `${sha} build failed:\n${`${built.stdout}${built.stderr}`.slice(-3000)}`
+    );
+  const next = path.join(dir, ".next");
+  const id = readFileSync(path.join(next, "BUILD_ID"), "utf8").trim();
+  const chunks = path.join(next, "static/chunks");
+  const app = path.join(next, "server/app");
+  return {
+    chunks: new Map(
+      filesUnder(chunks, () => true).map((p) => [
+        p,
+        readFileSync(path.join(chunks, p), "latin1"),
+      ])
+    ),
+    html: new Map(
+      filesUnder(app, (p) => p.endsWith(".html")).map((p) => [
+        p,
+        readFileSync(path.join(app, p), "utf8").split(id).join("BUILD_ID"),
+      ])
+    ),
+  };
+}
+
+test.describe("prv-39", () => {
+  test("every evidence test has a recorded cause", () => {
+    chromiumOnly();
+    const ticket = readFileSync(path.join(ROOT, TICKET), "utf8");
+    expect(causeRows(ticket).length).toBeGreaterThanOrEqual(EVIDENCE.length);
+    expect(causeProblems(ticket, inBranch())).toEqual([]);
+  });
+
+  // Planted, one at a time: each kind of gap in the table is reported.
+  const ROW = (title: string, cause: string, fix: string) =>
+    `| \`${title}\` | both | ${cause} | ${fix} |`;
+  const CAUSE = "A cause long enough to read as one.";
+  const table = (rows: string[]) =>
+    [
+      "# PRV-39",
+      "",
+      "## Root causes",
+      "",
+      "| Test | Run | Root cause | Fix |",
+      "| --- | --- | --- | --- |",
+      ...rows,
+      "",
+      "## After",
+      "",
+    ].join("\n");
+  const full = EVIDENCE.map((t) => ROW(t, CAUSE, "`abcdef1`"));
+  const planted: [string, string, (sha: string) => boolean, string[]][] = [
+    ["a complete table", table(full), () => true, []],
+    [
+      "a test with no row",
+      table(full.slice(1)),
+      () => true,
+      [`${EVIDENCE[0]}: no row`],
+    ],
+    [
+      "a row with no cause",
+      table([ROW(EVIDENCE[0], "", "`abcdef1`"), ...full.slice(1)]),
+      () => true,
+      [`${EVIDENCE[0]}: no root cause`],
+    ],
+    [
+      "a fix commit not in the branch",
+      table(full),
+      (sha) => sha !== "abcdef1",
+      EVIDENCE.map((t) => `${t}: abcdef1 is not in the branch`),
+    ],
+    [
+      "left alone with no reason",
+      table([ROW(EVIDENCE[0], CAUSE, "left alone"), ...full.slice(1)]),
+      () => true,
+      [`${EVIDENCE[0]}: no fix commit and not left alone with a reason`],
+    ],
+    [
+      "left alone with a reason",
+      table([
+        ROW(EVIDENCE[0], CAUSE, "left alone: the host was starved"),
+        ...full.slice(1),
+      ]),
+      () => true,
+      [],
+    ],
+    [
+      "a row for a test not in Evidence",
+      table([...full, ROW("e2e/x.spec.ts › x", CAUSE, "`abcdef1`")]),
+      () => true,
+      ["e2e/x.spec.ts › x: not in Evidence"],
+    ],
+    ["no table", "# PRV-39\n", () => true, EVIDENCE.map((t) => `${t}: no row`)],
+  ];
+  for (const [name, ticket, isCommit, problems] of planted)
+    test(`the cause record reports ${name}`, () => {
+      chromiumOnly();
+      expect(causeProblems(ticket, isCommit)).toEqual(problems);
+    });
+  test("only tests and harness changed", () => {
+    chromiumOnly();
+    const range = prRange();
+    test.skip(!range, "a build without PR_HEAD_SHA has no PR to judge");
+    test.skip(!addsFile(TICKET), `the base already holds ${TICKET}`);
+    test.setTimeout(30 * 60_000);
+    const { base, head } = range!;
+    const changed = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${base}...${head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    expect(changed).toContain(TICKET);
+    const merged = (sha: string) =>
+      JSON.parse(git(["show", `${sha}:${MERGED}`])) as string[];
+    expect(scopeProblems(changed, merged(base), merged(head))).toEqual([]);
+    // The base and the head built one after the other in the same folder,
+    // so nothing but their sources tells them apart.
+    const dir = mkdtempSync(path.join(os.tmpdir(), "prv39-build-"));
+    try {
+      const was = buildAt(base, path.join(dir, "site"));
+      const now = buildAt(head, path.join(dir, "site"));
+      const renamed = new Map<string, string>();
+      expect(buildProblems(was, now, renamed)).toEqual([]);
+      test.info().annotations.push({
+        type: "renamed chunks",
+        description:
+          [...renamed].map(([a, b]) => `${a} -> ${b}`).join(", ") || "none",
+      });
+      // Only the turntable's chunk and the chunk that names it moved.
+      expect(renamed.size).toBeLessThanOrEqual(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Planted, one at a time: what the scope and build checks report.
+  const B = (
+    chunks: Record<string, string>,
+    html: Record<string, string> = {}
+  ): Build => ({
+    chunks: new Map(Object.entries(chunks)),
+    html: new Map(Object.entries(html)),
+  });
+  const base = B(
+    { "a.js": "shared", "t1.js": "turn data-cube 1", "r1.js": 'load("t1.js")' },
+    { "index.html": '<script src="r1.js"></script>' }
+  );
+  const builds: [string, Build, string[]][] = [
+    ["the same build", base, []],
+    [
+      "the turntable changed, with the chunk that names it",
+      B(
+        {
+          "a.js": "shared",
+          "t2.js": "turn data-cube 2",
+          "r2.js": 'load("t2.js")',
+        },
+        { "index.html": '<script src="r2.js"></script>' }
+      ),
+      [],
+    ],
+    [
+      "another chunk changed",
+      B(
+        {
+          "a.js": "shared!",
+          "t1.js": "turn data-cube 1",
+          "r1.js": 'load("t1.js")',
+        },
+        { "index.html": '<script src="r1.js"></script>' }
+      ),
+      ["chunk a.js: changed"],
+    ],
+    [
+      "a renamed chunk that changed besides the name",
+      B(
+        {
+          "a.js": "shared",
+          "t2.js": "turn data-cube 2",
+          "r2.js": 'load("t2.js");x',
+        },
+        { "index.html": '<script src="r2.js"></script>' }
+      ),
+      [
+        "chunk r1.js: only in the base",
+        "chunk r2.js: only in the head",
+        "html index.html: changed",
+      ],
+    ],
+    [
+      "a new chunk",
+      B(
+        { ...Object.fromEntries(base.chunks), "n.js": "new" },
+        Object.fromEntries(base.html)
+      ),
+      ["chunk n.js: only in the head"],
+    ],
+    [
+      "an HTML page changed",
+      B(Object.fromEntries(base.chunks), {
+        "index.html": '<script src="r1.js"></script><p>x</p>',
+      }),
+      ["html index.html: changed"],
+    ],
+  ];
+  for (const [name, head, problems] of builds)
+    test(`the build check reports ${name}`, () => {
+      chromiumOnly();
+      expect(buildProblems(base, head)).toEqual(problems);
+    });
+  const scopes: [string, string[], string[], string[], string[]][] = [
+    [
+      "scoped paths",
+      [
+        TICKET,
+        TURNTABLE,
+        "e2e/lab.spec.ts",
+        "scripts/boards/capture.ts",
+        MERGED,
+      ],
+      ["PRV-9"],
+      ["PRV-9", "PRV-39"],
+      [],
+    ],
+    [
+      "a path outside Scope",
+      [TICKET, "components/gallery/Gallery.tsx"],
+      ["PRV-9"],
+      ["PRV-9", "PRV-39"],
+      ["components/gallery/Gallery.tsx: outside Scope"],
+    ],
+    [
+      "PRV-39 not last",
+      [TICKET, MERGED],
+      ["PRV-9"],
+      ["PRV-39", "PRV-9"],
+      [`${MERGED}: not the base's list with PRV-39 appended`],
+    ],
+    [
+      "another merged change",
+      [TICKET, MERGED],
+      ["PRV-9"],
+      ["PRV-9", "PRV-40", "PRV-39"],
+      [`${MERGED}: not the base's list with PRV-39 appended`],
+    ],
+  ];
+  for (const [name, changed, was, now, problems] of scopes)
+    test(`the scope check reports ${name}`, () => {
+      chromiumOnly();
+      expect(scopeProblems(changed, was, now)).toEqual(problems);
+    });
+});
