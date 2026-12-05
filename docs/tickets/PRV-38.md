@@ -74,3 +74,13 @@ Each point has a test change and a plant that was shown failing (and, for the ol
 6. **AC4:** the PR's changes are taken from the merge base with the base. Run against the real advanced main (PRV-9 merged), the old test attributed PRV-9's changes to this PR and failed; the new test passes.
 7. **AC5:** changed paths come from a NUL-delimited diff with every status, each is read with a checked blob read, and an unreadable path fails by name. Plant: `docs/boards/merged.json` changed to a symlink holding a made-up number; the old test skipped type changes and passed it.
 8. **AC5:** the rendered text, the text content and the markup with its tags dropped are scanned along with the markup. Plant: a made-up number split across two inline elements in the page; the old test missed it.
+
+## Final fix pass (2026-12-06)
+
+Plants as above: each fails the new test and passes the earlier one.
+
+1. **AC1:** each job's title, dates and text, and each client's heading, Role label and Role value, must be visible, with no opacity, visibility, size or transparent-colour fault on the element or an ancestor. The page's `--ink` and heading colour must be the case's own palette. Plants: job text at `opacity-0`, the Role label at `opacity-0`, and the dark palette rule's selector broken.
+2. **AC2:** any sign, spaced or not, before a metric is read as part of it, so `±5 minutes`, `- 5 minutes` and `+ 5 minutes` are not the approved `5 minutes`. Plants: `±5 minutes` and `- 5 minutes` in the first job.
+3. **AC3:** the boards cache is resolved with `path.resolve`, so an absolute `BOARDS_CACHE` works. A run outside CI that cannot find the pinned runtime fails and names the path; only a run with `GITHUB_ACTIONS` set skips. Plants: an absolute cache path (the earlier test skipped, the new one ran and passed) and a missing runtime outside CI (the earlier test skipped, the new one failed).
+4. **AC4:** both seth boards' spec entries must differ from the base's and carry the pinned board hash. Plant: the phone board's spec entry and reference files put back to the base's.
+5. **AC5:** a path is left out only when the diff status says D; every other path is read, and a path that cannot be read fails by name. Plant: a path whose object is missing (a submodule entry with a made-up commit).
