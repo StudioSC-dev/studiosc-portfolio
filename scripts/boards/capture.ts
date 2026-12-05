@@ -336,7 +336,8 @@ export async function load(page: Page, url: string, clock: string) {
 
 /**
  * Lets the motions a step started begin, then takes them. A view transition
- * the step started is waited for until it is ready, however long that takes.
+ * the step started is waited for until it is ready, and every animation
+ * until it has begun (motionBegun), however long that takes.
  */
 async function takeMotion(page: Page, rows: RowQuery[], sections: Sections) {
   await frames(page, 3);
@@ -347,11 +348,13 @@ async function takeMotion(page: Page, rows: RowQuery[], sections: Sections) {
         window as unknown as {
           __fidelity: {
             transitionReady(): Promise<void>;
+            motionBegun(): Promise<void>;
             motionTake(s: unknown): unknown;
           };
         }
       ).__fidelity;
       await f.transitionReady();
+      await f.motionBegun();
       return f.motionTake(spec);
     },
     { rows, keys: sections.keys }

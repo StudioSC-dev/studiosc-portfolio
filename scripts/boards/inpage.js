@@ -999,6 +999,30 @@
     },
 
     /**
+     * Resolves once every running animation has begun: none still waits to
+     * start, and none sits at its first instant. A fade-in that has not begun
+     * holds its element at opacity 0, so the element is no key and its motion
+     * would go to the key around it. On a quiet host every animation has
+     * begun long before motion is taken, and this resolves at once; on a
+     * starved one it waits for frames the page has not drawn yet (PRV-39).
+     */
+    async motionBegun() {
+      for (;;) {
+        const waiting = document
+          .getAnimations()
+          .filter(
+            (a) =>
+              a.playState === "running" &&
+              a.playbackRate !== 0 &&
+              (a.pending || Number(a.currentTime) === 0)
+          );
+        if (!waiting.length) return;
+        await Promise.all(waiting.map((a) => a.ready.catch(() => {})));
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+    },
+
+    /**
      * Waits until a view transition the page has started is ready (or
      * skipped): until then its animations do not exist, and the page keeps
      * drawing frames, so no fixed wait covers it on a slow host.
