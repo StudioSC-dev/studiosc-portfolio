@@ -67,7 +67,16 @@ PRV-15
 - **No-script send (AC2 and AC5, with AC10 for the route):** the form has `method="post"` and `action="/api/contact"`, so a send before the page's script attaches, or with script off, never puts the enquiry in a URL. The route also takes form-encoded posts (the form's own field names: `name`, `email`, `need`, `message`, `website`), validates them like JSON, and answers with a small plain page (200, 400, 429 or 500), never a redirect. Tests: `a send without script keeps the enquiry out of the url` and `a form-encoded post is answered with a page, never a redirect`.
 - **Server inputs:** `name` and `projectGoals` are trimmed before their minimums, as the form does.
 - **AC9:** the named guard (`guards.spec › JS within baseline`) cannot be widened without leaving this ticket's Files list, so `contact-form.spec.ts › PRV-15 refreshes the JS baseline` requires the fixture to be remeasured by this PR (a new `measured_sha`, `original` unchanged, no route higher, at least one lower). `people.spec › JS baseline records measured bytes` holds each route to the bytes measured.
-- **Sequence:** the last app commit is `e800767`; the baseline was measured at it and recorded in the commit after the test changes.
+- **Sequence:** the last app commit is `4850669`; the baseline was measured at it and recorded in the commit after the test changes.
+
+## Amendment (orchestrator, 2026-12-05, diff audit recheck)
+
+- **Logs:** the route logs only a fixed event name and the error's `name`, never the error object, because a provider's message can echo the reply-to address. Test: `a failed form post answers in html, logs nothing typed, and keeps the words` captures console output from the route and asserts no typed value is in it.
+- **Native retry:** a native post that fails (400, 429, 500) gets the page with the form again, filled with what the visitor typed (escaped for HTML), posting to the same place; values are never put in a URL. A success page carries no form. Tests: the same test, `a limited form post keeps the words too`, and `a failed native send keeps what was typed and stays out of the url` (script off, resubmits the same words).
+- **AC5:** `failed send can be retried` asserts the retry sentence itself is visible and exact, not only its alert.
+- **AC6:** `still, no framer` waits on the form carrying React's props (hydration), then keeps sampling, so a mount-time animation is caught.
+- **AC10:** the burst mixes JSON and form posts with a form post as the sixth (429, HTML, no redirect, five deliveries); a failed delivery on a form post is HTML 500 and on JSON is JSON 500.
+- **AC1:** the control inventory includes buttons, each control needs a name, and Send message must be the only button.
 
 ## Known gaps
 
@@ -86,6 +95,7 @@ PRV-15
   - a commit that widens `ContactFormData.service` with `| number`: `changes stay within PRV-15 scope` fails;
   - a commit that restores main's `perf-baseline.json`: `PRV-15 refreshes the JS baseline` fails while the older guard would not;
   - `current` for `/` lowered by 10 percent (the first round): `guards.spec › JS within baseline` and `people.spec › JS baseline records measured bytes` both fail.
+- Plants for the recheck round, each shown failing then reverted: the visitor's email added to the Resend error log (`a failed form post...`); the retry form dropped from the failure page (same test and `a failed native send...`); the retry sentence hidden inside a visible alert (`failed send can be retried`); an animation started 100 ms after mount (`still, no framer`); form posts exempted from the rate limiter (`contact API safeguards stay in place`); a form post's delivery failure answered with JSON (`a failed form post...`); an extra unnamed button (`labelled fields`).
 - Proof run in PR mode against base `8467e44`, Chromium, at head `820203b` (the head after this note differs only in this ticket file): all thirteen `contact-form.spec.ts` tests, `fidelity.spec › built rows match the boards`, the three guards, `people.spec › JS baseline records measured bytes`, `range.spec › small client, LCP holds`, `real-plates.spec › static, phone-fit, small` and all of `profiles.spec` pass (profiles: 9 passed, 1 skipped, the PRV-10 scope test, which only runs on its own PR). The UI and API tests also pass in Firefox, WebKit and both mobile projects.
 - One run of `PRV-15 fidelity rows` failed once on `contact-sent` at 390 in dark, where the harness's click on Send landed before the form hydrated, during a run that took 24 minutes under load; it passed on both reruns. The harness waits on no hydration signal; a pre-hydration click is lost with or without the post fallback.
 - AC9: the named `guards.spec` check stays as it was, because changing it leaves this ticket's Files list; `PRV-15 refreshes the JS baseline` in `contact-form.spec.ts` is the new check (see the amendment).
