@@ -180,6 +180,51 @@
           "height": 1800
         }
       ]
+    },
+    "/img/holly-nose": {
+      "source": "stand-in",
+      "variants": [
+        {
+          "src": "/img/holly-nose-400.webp",
+          "width": 400,
+          "height": 533
+        },
+        {
+          "src": "/img/holly-nose-800.webp",
+          "width": 800,
+          "height": 1067
+        }
+      ]
+    },
+    "/img/holly-side-eye": {
+      "source": "stand-in",
+      "variants": [
+        {
+          "src": "/img/holly-side-eye-400.webp",
+          "width": 400,
+          "height": 533
+        },
+        {
+          "src": "/img/holly-side-eye-800.webp",
+          "width": 800,
+          "height": 1067
+        }
+      ]
+    },
+    "/img/holly-upside-down": {
+      "source": "stand-in",
+      "variants": [
+        {
+          "src": "/img/holly-upside-down-400.webp",
+          "width": 400,
+          "height": 533
+        },
+        {
+          "src": "/img/holly-upside-down-800.webp",
+          "width": 800,
+          "height": 1067
+        }
+      ]
     }
   }
 }
