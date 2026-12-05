@@ -1496,8 +1496,9 @@ main();
       const animated = await page.evaluate(() =>
         [...document.querySelectorAll("main *")]
           // The gallery stacks its photos and shows one (board: gallery
-          // states), so its hidden layers are opacity 0 by design.
-          .filter((el) => !el.closest("[data-gallery]"))
+          // states): only its inactive layers, which carry an empty alt, are
+          // opacity 0 by design. The active photo, caption and controls stay.
+          .filter((el) => !el.matches('img[data-gallery-photo][alt=""]'))
           .filter((el) => {
             const css = getComputedStyle(el);
             return css.animationName !== "none" || css.opacity === "0";
@@ -1505,6 +1506,19 @@ main();
           .map((el) => el.tagName)
       );
       expect(animated, route).toEqual([]);
+      // Every gallery shows exactly one photo, and it is visible.
+      const galleries = await page.locator("[data-gallery]").count();
+      for (let at = 0; at < galleries; at++) {
+        const active = page
+          .locator("[data-gallery]")
+          .nth(at)
+          .locator('img[data-gallery-photo]:not([alt=""])');
+        await expect(active, `${route} gallery ${at + 1}`).toHaveCount(1);
+        await expect(active, `${route} gallery ${at + 1}`).toHaveCSS(
+          "opacity",
+          "1"
+        );
+      }
     }
 
     // The legacy specs follow the new model: only the retired values changed.
