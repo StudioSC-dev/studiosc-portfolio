@@ -8,6 +8,7 @@ import {
   PDFDocument,
   PDFHexString,
   PDFName,
+  PDFNumber,
   PDFObject,
   PDFRef,
   PDFStream,
@@ -127,6 +128,13 @@ export async function cleanPdf(input: Uint8Array): Promise<Uint8Array> {
     if (obj instanceof PDFDict && keys.some((k) => obj.has(k)))
       context.delete(ref);
   }
+
+  // A source may give a stream its length as an indirect object. The writer
+  // always writes a direct one, which would leave the old length object
+  // behind with nothing pointing at it, so make every length direct first.
+  for (const [, obj] of context.enumerateIndirectObjects())
+    if (obj instanceof PDFStream)
+      obj.dict.set(PDFName.of("Length"), PDFNumber.of(obj.getContentsSize()));
 
   // Whatever the catalog and the new Info no longer reach goes too: custom
   // orphaned Info dictionaries, values the old Info pointed to, old object
@@ -314,35 +322,27 @@ export async function inspectPdf(input: Uint8Array): Promise<PdfInspection> {
   const liveInfo =
     infoRef instanceof PDFRef ? latest.get(infoRef.objectNumber) : undefined;
 
-  const reached = new Set<number>();
-  const stack = [rootRef, infoRef]
-    .filter((r): r is PDFRef => r instanceof PDFRef)
-    .map((r) => r.objectNumber);
-  for (let num = stack.pop(); num !== undefined; num = stack.pop()) {
-    if (reached.has(num)) continue;
-    reached.add(num);
-    const entry = latest.get(num);
-    if (!entry) continue;
-    for (const ref of entry.text.matchAll(
-      new RegExp(`(\\d+)\\s+\\d+\\s+R${NAME_END}`, "g")
-    ))
-      stack.push(Number(ref[1]));
+  // What the catalog and the Info reach, walked as the parser's object graph
+  // (references with their generations), not as text. Every other stored
+  // object counts, whatever it holds: a lone number too.
+  const reached = reachableFrom(context, [rootRef, infoRef]);
+  let unreferenced = 0;
+  for (const [ref, obj] of context.enumerateIndirectObjects()) {
+    const dict =
+      obj instanceof PDFStream ? obj.dict : obj instanceof PDFDict ? obj : null;
+    const kind = dict?.get(PDFName.of("Type"));
+    if (kind === PDFName.of("ObjStm") || kind === PDFName.of("XRef")) continue;
+    if (!reached.has(ref.tag)) unreferenced++;
   }
 
   let orphanInfo = 0;
   let metadataObjects = 0;
-  let unreferenced = 0;
   for (const entry of scan.stored) {
     if (entry.container) continue;
     if (entry !== liveInfo && INFO_KEY.test(entry.text)) orphanInfo++;
     if (METADATA_TYPE.test(entry.text)) metadataObjects++;
-    // A bare number (an old indirect /Length, say) holds nothing to read.
-    const bareNumber = /^\s*[+-]?\d+(?:\.\d+)?\s*$/.test(entry.text);
-    if (
-      !bareNumber &&
-      (latest.get(entry.num) !== entry || !reached.has(entry.num))
-    )
-      unreferenced++;
+    // An older copy of an object number is stored but no longer in use.
+    if (latest.get(entry.num) !== entry) unreferenced++;
   }
   return {
     infoKeys,
@@ -500,6 +500,27 @@ export async function storedStrings(input: Uint8Array): Promise<string[]> {
 }
 
 /**
+ * The pages that have an annotation with an appearance stream. Its drawn text
+ * is not page text and is not read here, so a file that has one cannot be
+ * fully checked and fails.
+ */
+export async function annotationAppearances(
+  input: Uint8Array
+): Promise<number[]> {
+  const doc = await PDFDocument.load(bytes(input), { updateMetadata: false });
+  const found: number[] = [];
+  doc.getPages().forEach((page, i) => {
+    const annots = page.node.Annots();
+    for (let k = 0; annots && k < annots.size(); k++) {
+      const annot = annots.lookupMaybe(k, PDFDict);
+      if (annot?.has(PDFName.of("AP")) && !found.includes(i + 1))
+        found.push(i + 1);
+    }
+  });
+  return found;
+}
+
+/**
  * Checks one publication file: every page must yield text, and no literal of
  * the private list may match (case and spacing ignored, so a line break inside
  * a literal does not hide it). Problems name the page or the literal's number
@@ -524,6 +545,8 @@ export async function preflight(
   let strings: string[];
   try {
     strings = await storedStrings(input);
+    for (const page of await annotationAppearances(input))
+      problems.push(`page ${page} has an annotation with an appearance stream`);
   } catch {
     return [...problems, "stored fields could not be read"];
   }
@@ -567,11 +590,15 @@ export async function runCli(
     err.push(`preflight: ${(error as Error).message}`);
     return { code: 1, out, err };
   }
-  const outputs: [string, Uint8Array][] = [];
-  let failed = false;
+  const files: {
+    label: string;
+    to: string;
+    problems: string[];
+    cleaned?: Uint8Array;
+    written?: boolean;
+  }[] = [];
   for (let i = 0; i < args.length; i += 2) {
     const [from, to] = [args[i], args[i + 1]];
-    const label = path.basename(to);
     const problems: string[] = [];
     let source: Buffer | undefined;
     try {
@@ -592,20 +619,30 @@ export async function runCli(
         problems.push("the file could not be cleaned and checked");
       }
     }
-    for (const problem of problems) err.push(`${label}: ${problem}`);
-    out.push(`${label}: ${problems.length ? "fail" : "pass"}`);
-    if (problems.length || !cleaned) failed = true;
-    else outputs.push([to, cleaned]);
+    files.push({ label: path.basename(to), to, problems, cleaned });
   }
-  if (failed) return { code: 1, out, err };
-  for (const [to, data] of outputs) {
-    try {
-      writeFileSync(to, data);
-    } catch {
-      err.push(`${path.basename(to)}: the output cannot be written`);
-      return { code: 1, out, err };
+  // Nothing is written unless every file passed; a file is reported as
+  // passing only once it has been written.
+  if (files.every((f) => !f.problems.length && f.cleaned))
+    for (const file of files) {
+      try {
+        writeFileSync(file.to, file.cleaned as Uint8Array);
+        file.written = true;
+      } catch {
+        file.problems.push("the output cannot be written");
+        break;
+      }
     }
+  for (const file of files) {
+    for (const problem of file.problems) err.push(`${file.label}: ${problem}`);
+    const status = file.written
+      ? "pass"
+      : file.problems.length
+        ? "fail"
+        : "not written";
+    out.push(`${file.label}: ${status}`);
   }
+  if (!files.every((f) => f.written)) return { code: 1, out, err };
   return { code: 0, out, err };
 }
 

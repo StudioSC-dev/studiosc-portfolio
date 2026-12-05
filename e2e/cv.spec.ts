@@ -6,7 +6,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
@@ -236,6 +237,18 @@ function readSource(file: string | undefined): Uint8Array {
   }
 }
 
+/**
+ * Parses a PDF for a comparison. PDF.js error messages can carry text from the
+ * file (a bad filter name, say), so a failure reports the file's label only.
+ */
+async function parseQuietly(label: string, data: Uint8Array) {
+  try {
+    return await readPdf(data);
+  } catch {
+    throw new Error(`${label} cannot be parsed`);
+  }
+}
+
 test.describe("CVs served", () => {
   for (const id of PERSONS) {
     test(`/cv/${id}.pdf is a PDF`, async ({ request, baseURL }) => {
@@ -258,14 +271,18 @@ test.describe("CVs served", () => {
         !LOCAL,
         "the owner's input files exist only on the owner's machine"
       );
-      const input = await readPdf(
+      const input = await parseQuietly(
+        `${id}.pdf input`,
         readSource(process.env[`CV_SOURCE_${id.toUpperCase()}`])
       );
       const res = await request.get(`${baseURL}/cv/${id}.pdf`, {
         maxRedirects: 0,
       });
       expect(res.status()).toBe(200);
-      const served = await readPdf(new Uint8Array(await res.body()));
+      const served = await parseQuietly(
+        `${id}.pdf`,
+        new Uint8Array(await res.body())
+      );
       // Labels only: a difference names its page and prints no text.
       expect(comparePdfs(served, input), `${id}.pdf against its input`).toEqual(
         []
@@ -323,6 +340,43 @@ test.describe("CVs served", () => {
       await makePdf(["Lead engineer", "Skills lists"], { title: "A CV" })
     );
     expect(comparePdfs(served, input)).toEqual(["page 2 text differs"]);
+  });
+
+  test("a source PDF.js rejects is reported without its content", async () => {
+    // A filter array holding a string: PDF.js names the string in its error.
+    const hostile = rawPdf(
+      [
+        [1, "<< /Type /Catalog /Pages 2 0 R >>"],
+        [2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"],
+        [
+          3,
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R >>",
+        ],
+        [
+          4,
+          streamBody(
+            "/Filter [ /FlateDecode (SecretMarkerQ) ]",
+            Buffer.from("x")
+          ),
+        ],
+      ],
+      "/Root 1 0 R"
+    );
+    // The control: the library's own message does hold the marker.
+    let raw = "";
+    try {
+      await readPdf(new Uint8Array(hostile));
+    } catch (error) {
+      raw = (error as Error).message;
+    }
+    expect(raw.includes("SecretMarkerQ")).toBe(true);
+    let message = "";
+    try {
+      await parseQuietly("seth.pdf input", new Uint8Array(hostile));
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toBe("seth.pdf input cannot be parsed");
   });
 
   test("an unreadable input is reported without its path", () => {
@@ -532,6 +586,48 @@ test.describe("no street address", () => {
       );
     });
 
+  // Text drawn by an annotation's appearance stream is not page text, so a
+  // file that has one cannot be fully checked.
+  const withAppearance = async (hold: "appearance" | "none") => {
+    const doc = await PDFDocument.create({ updateMetadata: false });
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const page = doc.addPage([300, 200]);
+    page.drawText("Lead engineer", { x: 20, y: 150, size: 12, font });
+    doc.setTitle("A CV");
+    const drawn = doc.context.register(
+      doc.context.stream(
+        "BT /F1 10 Tf 0 0 Td (Studio at 12 Zephyr Lane) Tj ET",
+        {
+          Type: "XObject",
+          Subtype: "Form",
+          BBox: [0, 0, 200, 40],
+          Resources: { Font: { F1: font.ref } },
+        }
+      )
+    );
+    const annotation = doc.context.obj({
+      Type: "Annot",
+      Subtype: "FreeText",
+      Rect: [10, 10, 210, 50],
+      ...(hold === "appearance" ? { AP: { N: drawn } } : {}),
+    });
+    page.node.set(
+      PDFName.of("Annots"),
+      doc.context.obj([doc.context.register(annotation)])
+    );
+    return doc.save({ useObjectStreams: false });
+  };
+  for (const [hold, want] of [
+    ["none", []],
+    ["appearance", ["page 1 has an annotation with an appearance stream"]],
+  ] as const)
+    test(`an annotation ${hold === "none" ? "without" : "with"} an appearance stream ${want.length ? "fails" : "passes"}`, async () => {
+      const problems = await preflight(await withAppearance(hold), [
+        "Tower Road 99",
+      ]);
+      expect(problems).toEqual(want);
+    });
+
   test("a plain UTF-8 list with accents and CRLF lines is read", () => {
     const file = listFile(dir, "Café Rue 9\r\n# note\r\nZephyr Lane\r\n");
     expect(readPrivateList(file)).toEqual(["Café Rue 9", "Zephyr Lane"]);
@@ -628,6 +724,9 @@ test.describe("pdf-clean prints no source path or title", () => {
       const result = await runCli(args, { PREFLIGHT_PRIVATE_LIST: env });
       expect(result.code).toBe(1);
       expect(result.err).toEqual(want);
+      // No file is reported as passing when nothing was written.
+      const passed = result.out.filter((line) => line.endsWith(": pass"));
+      expect(passed, "pass lines").toEqual([]);
       const text = [...result.out, ...result.err].join("\n");
       for (const secret of [dir, MADE_UP_DIR, "Zebra", "Zephyr", "nonexistent"])
         expect(text.includes(secret), `the output names "${secret}"`).toBe(
@@ -635,6 +734,34 @@ test.describe("pdf-clean prints no source path or title", () => {
         );
       expect(existsSync(out)).toBe(false);
     });
+
+  test("an output that cannot be written is reported as failed, not passed", async () => {
+    const good = path.join(dir, "ok-unwritable.pdf");
+    writeFileSync(good, await makePdf(["Lead engineer"], { title: "A CV" }));
+    const to = path.join(dir, "no-such-dir", "cv.pdf");
+    const result = await runCli([good, to], { PREFLIGHT_PRIVATE_LIST: list });
+    expect(result).toEqual({
+      code: 1,
+      out: ["cv.pdf: fail"],
+      err: ["cv.pdf: the output cannot be written"],
+    });
+  });
+
+  test("when one file fails, a good one is reported as not written", async () => {
+    const good = path.join(dir, "ok-second.pdf");
+    writeFileSync(good, await makePdf(["Lead engineer"], { title: "A CV" }));
+    const outGood = path.join(dir, "second-good.pdf");
+    const outBad = path.join(dir, "second-bad.pdf");
+    const result = await runCli([good, outGood, MADE_UP_SOURCE, outBad], {
+      PREFLIGHT_PRIVATE_LIST: list,
+    });
+    expect(result.code).toBe(1);
+    expect(result.out).toEqual([
+      "second-good.pdf: not written",
+      "second-bad.pdf: fail",
+    ]);
+    expect(existsSync(outGood)).toBe(false);
+  });
 
   test("the command itself prints no path or title either", () => {
     const run = spawnSync(
@@ -878,6 +1005,71 @@ test.describe("no PDF metadata", () => {
     );
     expect((await inspectPdf(dirty)).metadataObjects).toBe(1);
   });
+
+  // Graph checks: what nothing reaches fails, whatever it holds.
+  test("a number nothing refers to is caught, and gone after cleaning", async () => {
+    const dirty = rawPdf(
+      [...SKELETON(), [9, "<< /Title (A CV) >>"], [11, "123456789"]],
+      REVISION_INFO
+    );
+    expect((await inspectPdf(dirty)).unreferenced).toBe(1);
+    const cleaned = await inspectPdf(await cleanPdf(dirty));
+    expect(cleaned.unreferenced).toBe(0);
+  });
+
+  test("reference-shaped text in a title is not a reference", async () => {
+    const dirty = rawPdf(
+      [
+        ...SKELETON(),
+        [9, "<< /Title (see 8 0 R and 11 0 R) >>"],
+        [8, "<< /Custom (Hidden Orphan Value) >>"],
+        [11, "424242"],
+      ],
+      REVISION_INFO
+    );
+    expect((await inspectPdf(dirty)).unreferenced).toBe(2);
+    const cleaned = await cleanPdf(dirty);
+    expect(Buffer.from(cleaned).includes("Hidden Orphan")).toBe(false);
+    expect((await inspectPdf(cleaned)).unreferenced).toBe(0);
+  });
+
+  test("a source with indirect stream lengths comes out with no orphaned length", async () => {
+    // Each stream's /Length is an indirect object. The writer gives every
+    // stream a direct length, which would leave these objects with nothing
+    // pointing at them.
+    const content = Buffer.from("BT /F1 12 Tf 20 150 Td (Lead engineer) Tj ET");
+    const source = rawPdf(
+      [
+        [1, "<< /Type /Catalog /Pages 2 0 R >>"],
+        [2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"],
+        [
+          3,
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        ],
+        [
+          4,
+          Buffer.concat([
+            Buffer.from("<< /Length 10 0 R >>\nstream\n"),
+            content,
+            Buffer.from("\nendstream"),
+          ]),
+        ],
+        [5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"],
+        [9, "<< /Title (A CV) >>"],
+        [10, String(content.length)],
+      ],
+      REVISION_INFO
+    );
+    expect((await inspectPdf(source)).unreferenced).toBe(0);
+    const cleaned = await cleanPdf(source);
+    const found = await inspectPdf(cleaned);
+    expect(found.unreferenced).toBe(0);
+    expect(metadataProblems(found)).toEqual([]);
+    // The page still reads the same.
+    const page = await readPdf(cleaned);
+    expect(page.pages).toEqual(["Lead engineer"]);
+    expect(page.title).toBe("A CV");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -947,51 +1139,39 @@ function outsideScope(changes: [string, string][]): string[] {
 }
 
 /**
- * The exact lines of e2e/profiles.spec.ts the amendment lets PRV-19 change
- * (the CV fixture's ready state, and the shipped-build half of "no stale
- * CVs"), as `git diff -U0` shows them. Any other change, such as dropping one
- * of that test's redirect assertions, is not in the list and fails.
+ * The edits to e2e/profiles.spec.ts the amendment allows, each as the base
+ * text with a line of context on either side and what it becomes. Applied to
+ * the base file they must give the PR's file exactly: the same text in
+ * another place, or any other change, does not.
  */
-const PROFILE_EDITS: [string, string][] = [
-  ["-", '    const was = `cv: { path: "/cv/${id}.pdf", ready: false }`;'],
+const PROFILE_HUNKS: [string, string][] = [
   [
-    "+",
-    "    // The shipped state is ready (PRV-19); an unready fixture turns it off.",
-  ],
-  ["+", '    const was = `cv: { path: "/cv/${id}.pdf", ready: true }`;'],
-  ["-", "    if (ready[id]) {"],
-  ["+", "    if (!ready[id]) {"],
-  ["-", '        `cv: { path: "/cv/${id}.pdf", ready: true }`'],
-  ["+", '        `cv: { path: "/cv/${id}.pdf", ready: false }`'],
-  ["+", "    } else {"],
-  [
-    "-",
-    "  // Both CVs unready (the build under test): no Download CV, and the one",
+    '  for (const id of PERSONS) {\n    const was = `cv: { path: "/cv/${id}.pdf", ready: false }`;\n    expect(source, id).toContain(was);\n    if (ready[id]) {\n      source = source.replace(\n        was,\n        `cv: { path: "/cv/${id}.pdf", ready: true }`\n      );\n      mkdirSync(path.join(dir, "public/cv"), { recursive: true });\n',
+    '  for (const id of PERSONS) {\n    // The shipped state is ready (PRV-19); an unready fixture turns it off.\n    const was = `cv: { path: "/cv/${id}.pdf", ready: true }`;\n    expect(source, id).toContain(was);\n    if (!ready[id]) {\n      source = source.replace(\n        was,\n        `cv: { path: "/cv/${id}.pdf", ready: false }`\n      );\n    } else {\n      mkdirSync(path.join(dir, "public/cv"), { recursive: true });\n',
   ],
   [
-    "-",
-    "  // /cv/ link on each profile is the Highlights line, to its own route.",
+    "\n  // Both CVs unready (the build under test): no Download CV, and the one\n  // /cv/ link on each profile is the Highlights line, to its own route.\n  const context = await browser.newContext();\n",
+    "\n  // Both CVs ready (the build under test, PRV-19): each profile shows\n  // Download CV in its header and the Highlights line, both to its own PDF.\n  const context = await browser.newContext();\n",
   ],
   [
-    "+",
-    "  // Both CVs ready (the build under test, PRV-19): each profile shows",
+    "        expect(links, `/${id} at ${width}`).toEqual([\n          { text: HISTORY, href: personOf(id).cv.path, inHighlights: true },\n        ]);\n        await expect(page.getByText(DOWNLOAD)).toHaveCount(0);\n      }\n",
+    "        expect(links, `/${id} at ${width}`).toEqual([\n          { text: DOWNLOAD, href: personOf(id).cv.path, inHighlights: false },\n          { text: HISTORY, href: personOf(id).cv.path, inHighlights: true },\n        ]);\n      }\n",
   ],
   [
-    "+",
-    "  // Download CV in its header and the Highlights line, both to its own PDF.",
+    "\n  // Fixtures: Seth alone ready, Christine alone ready, both ready.\n  const cases: Record<Person, boolean>[] = [\n    { seth: true, christine: false },\n",
+    "\n  // Fixtures: neither ready, Seth alone ready, Christine alone ready, both ready.\n  const cases: Record<Person, boolean>[] = [\n    { seth: false, christine: false },\n    { seth: true, christine: false },\n",
   ],
-  [
-    "+",
-    "          { text: DOWNLOAD, href: personOf(id).cv.path, inHighlights: false },",
-  ],
-  ["-", "        await expect(page.getByText(DOWNLOAD)).toHaveCount(0);"],
-  ["-", "  // Fixtures: Seth alone ready, Christine alone ready, both ready."],
-  [
-    "+",
-    "  // Fixtures: neither ready, Seth alone ready, Christine alone ready, both ready.",
-  ],
-  ["+", "    { seth: false, christine: false },"],
 ];
+
+/** The base profiles.spec.ts with the approved edits, or null if one does not apply once. */
+function withProfileEdits(base: string): string | null {
+  let text = base;
+  for (const [from, to] of PROFILE_HUNKS) {
+    if (text.split(from).length !== 2) return null;
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
 
 interface Lock {
   [key: string]: unknown;
@@ -1237,9 +1417,13 @@ interface Landing {
   type: string;
 }
 
-/** Fetches a route without following redirects, then follows them by hand. */
+/**
+ * Fetches a route without following redirects, then follows them by hand,
+ * each `Location` resolved against the URL that sent it.
+ */
 async function landing(origin: string, route: string): Promise<Landing> {
-  let res = await fetch(`${origin}${route}`, { redirect: "manual" });
+  let url = `${origin}${route}`;
+  let res = await fetch(url, { redirect: "manual" });
   const first = res.status;
   const firstLocation = location(res);
   for (
@@ -1249,9 +1433,8 @@ async function landing(origin: string, route: string): Promise<Landing> {
   ) {
     const next = res.headers.get("location");
     if (!next) break;
-    res = await fetch(new URL(next, `${origin}${route}`), {
-      redirect: "manual",
-    });
+    url = new URL(next, url).href;
+    res = await fetch(url, { redirect: "manual" });
   }
   return {
     first,
@@ -1260,6 +1443,32 @@ async function landing(origin: string, route: string): Promise<Landing> {
     type: mediaType(res.headers.get("content-type") ?? undefined),
   };
 }
+
+test("a relative redirect is resolved against the URL that sent it", async () => {
+  const server = createHttpServer((req, res) => {
+    const answers: Record<string, [number, Record<string, string>]> = {
+      "/a/start": [308, { location: "/nested/topic/middle" }],
+      "/nested/topic/middle": [308, { location: "answer" }],
+      "/nested/topic/answer": [200, { "content-type": "text/html" }],
+    };
+    const [status, headers] = answers[req.url ?? ""] ?? [404, {}];
+    res.writeHead(status, headers);
+    res.end();
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  try {
+    const { port } = server.address() as AddressInfo;
+    const got = await landing(`http://127.0.0.1:${port}`, "/a/start");
+    expect(got).toEqual({
+      first: 308,
+      location: "/nested/topic/middle",
+      last: 200,
+      type: "text/html",
+    });
+  } finally {
+    server.close();
+  }
+});
 
 test("changes stay within PRV-19 scope", async ({ browser, baseURL }) => {
   test.setTimeout(1_200_000);
@@ -1313,7 +1522,18 @@ test("changes stay within PRV-19 scope", async ({ browser, baseURL }) => {
   expect.soft(packageProblems(base, head)).toEqual([]);
 
   // profiles.spec.ts: only the amended lines change, and nothing else.
-  expect.soft(changedLines(base, head, PROFILES)).toEqual(PROFILE_EDITS);
+  const profilesBase = git(["show", `${base}:${PROFILES}`]);
+  const profilesHead = git(["show", `${head}:${PROFILES}`]);
+  const approved = withProfileEdits(profilesBase);
+  expect.soft(approved === profilesHead, "profiles.spec.ts edits").toBe(true);
+  // Control: the approved `} else {` moved one line down is not the approved file.
+  const mkdir = 'mkdirSync(path.join(dir, "public/cv"), { recursive: true });';
+  const moved = profilesHead.replace(
+    `    } else {\n      ${mkdir}\n`,
+    `      ${mkdir}\n    } else {\n`
+  );
+  expect.soft(moved !== profilesHead, "the control moves a line").toBe(true);
+  expect.soft(moved === approved, "a moved branch is refused").toBe(false);
 
   // merged.json gains only PRV-19, last.
   const mergedBefore = showJson<string[]>(base, MERGED);
@@ -1398,6 +1618,100 @@ const CV_ROWS = [
   "christine/title",
 ];
 
+const FIDELITY_WIDTHS = ["1440", "390"] as const;
+
+/**
+ * Every comparison the harness owes the given rows: each state the row draws
+ * at a width, in both themes, with motion and with reduced motion. A state
+ * that belongs to a ticket is owed once that ticket is in `merged`, whichever
+ * tickets follow it. A width a row has no board for owes nothing and is
+ * listed as undrawn, as the harness lists it. `bare` names a drawn width with
+ * no state owed.
+ */
+function fidelityPlan(sections: Sections, merged: string[], ids: string[]) {
+  const owed = (state: string) => {
+    const ticket = sections.states[state]?.ticket;
+    return !ticket || merged.includes(ticket);
+  };
+  const wanted: string[] = [];
+  const undrawn: string[] = [];
+  const bare: string[] = [];
+  for (const id of ids) {
+    const row = sections.rows.find((r) => r.id === id)!;
+    for (const width of FIDELITY_WIDTHS) {
+      if (!row.sources[width]) {
+        undrawn.push(`${id} at ${width}`);
+        continue;
+      }
+      const states = rowStates(sections, row, width).filter(owed);
+      if (!states.length) bare.push(`${id} at ${width}`);
+      for (const theme of ["light", "dark"])
+        for (const state of states)
+          for (const rm of [false, true])
+            wanted.push(`${id} ${stateName(state, { rm })} ${width} ${theme}`);
+    }
+  }
+  return { wanted, undrawn, bare };
+}
+
+/** What a width no board draws leaves in the run: a note for QA. */
+const qaAnnotations = (undrawn: string[]) =>
+  undrawn.map((description) => ({ type: "undrawn (QA)", description }));
+
+test.describe("the fidelity plan", () => {
+  // A row drawn at 1440 only, with a state that a later ticket adds.
+  const fixture = {
+    states: { default: {}, "later-menu": { ticket: "PRV-20" } },
+    rows: [
+      {
+        id: "x/people",
+        built: true,
+        sources: { 1440: { light: {}, dark: {} }, 390: null },
+        states: ["default", "later-menu"],
+      },
+    ],
+  } as unknown as Sections;
+  const ID = ["x/people"];
+  const names = (states: string[]) =>
+    states.flatMap((state) =>
+      ["light", "dark"].flatMap((theme) =>
+        [false, true].map(
+          (rm) => `x/people ${stateName(state, { rm })} 1440 ${theme}`
+        )
+      )
+    );
+
+  test("a ticket merged after PRV-19 adds its states and takes none away", () => {
+    const before = fidelityPlan(fixture, ["PRV-10", "PRV-19"], ID);
+    expect(before.wanted.sort()).toEqual(names(["default"]).sort());
+    const after = fidelityPlan(fixture, ["PRV-10", "PRV-19", "PRV-20"], ID);
+    expect(after.wanted.sort()).toEqual(
+      names(["default", "later-menu"]).sort()
+    );
+  });
+
+  test("a width no board draws is skipped, listed, and given a QA note", () => {
+    const plan = fidelityPlan(fixture, ["PRV-19", "PRV-20"], ID);
+    expect(plan.undrawn).toEqual(["x/people at 390"]);
+    expect(plan.bare).toEqual([]);
+    expect(plan.wanted.some((w) => w.includes(" 390 "))).toBe(false);
+    expect(plan.wanted.length).toBeGreaterThan(0);
+    expect(qaAnnotations(plan.undrawn)).toEqual([
+      { type: "undrawn (QA)", description: "x/people at 390" },
+    ]);
+  });
+
+  test("a drawn width with no state owed is reported", () => {
+    const only = {
+      ...fixture,
+      rows: [{ ...(fixture.rows[0] as object), states: ["later-menu"] }],
+    } as unknown as Sections;
+    expect(fidelityPlan(only, ["PRV-19"], ID).bare).toEqual([
+      "x/people at 1440",
+    ]);
+  });
+});
+
 test("PRV-19 fidelity rows", async ({ browser }, testInfo) => {
   test.setTimeout(900_000);
   const sections = JSON.parse(read(SECTIONS)) as Sections;
@@ -1410,38 +1724,19 @@ test("PRV-19 fidelity rows", async ({ browser }, testInfo) => {
   expect(d5).toContain("| PRV-19 |");
   for (const id of CV_ROWS)
     expect(sections.rows.find((r) => r.id === id)?.built, id).toBe(true);
-  // Every comparison the harness owes these rows: each state the row draws at
-  // a width, in both themes, with motion and with reduced motion.
-  const owed = (state: string) => {
-    const ticket = sections.states[state]?.ticket;
-    return !ticket || merged.includes(ticket);
-  };
-  const wanted: string[] = [];
-  for (const id of CV_ROWS) {
-    const row = sections.rows.find((r) => r.id === id)!;
-    for (const width of ["1440", "390"] as const) {
-      // A width no board draws is skipped here; the harness lists it as
-      // undrawn for QA below.
-      if (!row.sources[width]) continue;
-      const states = rowStates(sections, row, width).filter(owed);
-      expect(states.length, `${id} at ${width}`).toBeGreaterThan(0);
-      for (const theme of ["light", "dark"])
-        for (const state of states)
-          for (const rm of [false, true])
-            wanted.push(`${id} ${stateName(state, { rm })} ${width} ${theme}`);
-    }
-  }
+  const plan = fidelityPlan(sections, merged, CV_ROWS);
+  expect(plan.bare, "drawn widths with no state owed").toEqual([]);
   const result = await checkSite({
     dir: path.join(ROOT, "docs/boards"),
     baseURL: String(testInfo.project.use.baseURL),
     browser,
     only: { rows: CV_ROWS },
   });
-  expect([...result.checked].sort()).toEqual([...wanted].sort());
+  expect([...result.checked].sort()).toEqual([...plan.wanted].sort());
   expect(result.failures.map(describeFailure)).toEqual([]);
   // A width no board draws is skipped and listed for QA.
-  for (const u of result.undrawn)
-    testInfo.annotations.push({ type: "undrawn (QA)", description: u });
+  expect([...result.undrawn].sort()).toEqual([...plan.undrawn].sort());
+  testInfo.annotations.push(...qaAnnotations(result.undrawn));
   expect(existsSync(pdfFile("seth")) && existsSync(pdfFile("christine"))).toBe(
     true
   );
