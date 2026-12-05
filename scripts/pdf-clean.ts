@@ -1,15 +1,17 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { constants, inflateSync } from "node:zlib";
 import {
+  PDFArray,
+  PDFContext,
   PDFDict,
   PDFDocument,
   PDFHexString,
   PDFName,
-  PDFRawStream,
+  PDFObject,
   PDFRef,
   PDFStream,
   PDFString,
-  decodePDFRawStream,
 } from "pdf-lib";
 import { foldCase } from "./privacy-scan";
 
@@ -41,7 +43,8 @@ export const OTHER_INFO_KEYS = [
 const bytes = (data: Uint8Array | Buffer) => new Uint8Array(data);
 
 function titleOf(info: PDFDict | undefined): string | undefined {
-  const title = info?.get(PDFName.of("Title"));
+  // `lookup` follows an indirect Title.
+  const title = info?.lookup(PDFName.of("Title"));
   if (title instanceof PDFString || title instanceof PDFHexString)
     return title.decodeText();
   return undefined;
@@ -52,6 +55,26 @@ function isMetadataStream(obj: unknown): boolean {
     obj instanceof PDFStream &&
     obj.dict.get(PDFName.of("Type")) === PDFName.of("Metadata")
   );
+}
+
+/** The tags of every object the given roots reach, following references. */
+function reachableFrom(
+  context: PDFContext,
+  roots: (PDFObject | undefined)[]
+): Set<string> {
+  const seen = new Set<string>();
+  const stack: (PDFObject | undefined)[] = [...roots];
+  while (stack.length) {
+    const obj = stack.pop();
+    if (obj instanceof PDFRef) {
+      if (seen.has(obj.tag)) continue;
+      seen.add(obj.tag);
+      stack.push(context.lookup(obj));
+    } else if (obj instanceof PDFDict) stack.push(...obj.values());
+    else if (obj instanceof PDFArray) stack.push(...obj.asArray());
+    else if (obj instanceof PDFStream) stack.push(obj.dict);
+  }
+  return seen;
 }
 
 /**
@@ -105,26 +128,167 @@ export async function cleanPdf(input: Uint8Array): Promise<Uint8Array> {
       context.delete(ref);
   }
 
+  // Whatever the catalog and the new Info no longer reach goes too: custom
+  // orphaned Info dictionaries, values the old Info pointed to, old object
+  // streams.
+  const reachable = reachableFrom(context, [
+    context.trailerInfo.Root,
+    context.trailerInfo.Info,
+  ]);
+  for (const [ref] of context.enumerateIndirectObjects())
+    if (!reachable.has(ref.tag)) context.delete(ref);
+
   return doc.save({ useObjectStreams: false });
 }
 
 export interface PdfInspection {
   /** The keys of the dictionary the trailer's Info entry names. */
   infoKeys: string[];
-  /** Objects other than that Info dictionary that carry an Info field. */
+  /** Stored objects, in any revision, other than the live Info dictionary that carry an Info field. */
   orphanInfo: number;
   /** Stored objects with `/Type /Metadata`. */
   metadataObjects: number;
   /** Whether `<x:xmpmeta` is in the raw file or in any decoded stream. */
   xmpFound: boolean;
+  /** Stored objects that a later revision supersedes or that nothing reaches from the catalog or the Info. */
+  unreferenced: number;
+  /** Streams whose stored bytes could not be decoded, so could not be read. */
+  undecodable: number;
 }
 
 const XMP = "<x:xmpmeta";
+const NAME_END = "(?![^\\s/\\[\\]<>(){}%])";
+const NAME = "[^\\s/\\[\\]<>(){}%]+";
+const INFO_KEY = new RegExp(`/(?:${OTHER_INFO_KEYS.join("|")})${NAME_END}`);
+const METADATA_TYPE = new RegExp(`/Type\\s*/Metadata${NAME_END}`);
+const FILTER = new RegExp(`/(?:Filter|F)\\s*(\\[[^\\]]*\\]|/${NAME})`);
+/** Image filters: their data is not text and is not decoded. */
+const IMAGE_FILTERS = new Set([
+  "DCTDecode",
+  "DCT",
+  "JPXDecode",
+  "CCITTFaxDecode",
+  "CCF",
+  "JBIG2Decode",
+  "RunLengthDecode",
+  "RL",
+]);
+
+interface Stored {
+  num: number;
+  /** The dictionary (or the whole non-stream object) as text, with `#xx` escapes in names resolved. */
+  text: string;
+  /** An object stream or an xref stream: storage, not content. */
+  container: boolean;
+}
+
+const unescapeNames = (s: string) =>
+  s.replace(/#([0-9a-fA-F]{2})/g, (_, h: string) =>
+    String.fromCharCode(parseInt(h, 16))
+  );
 
 /**
- * Reads a PDF the way an auditor would: every stored object, including the
- * ones nothing refers to and the ones inside object streams, and the decoded
- * contents of every stream.
+ * The decoded bytes of a stream. `null` means they cannot be read: a filter
+ * this reader does not decode, or data that does not inflate. Image data is
+ * returned as stored.
+ */
+function decodeStream(dict: string, body: Buffer): Buffer | null {
+  const found = FILTER.exec(dict);
+  const names = found
+    ? [...found[1].matchAll(new RegExp(`/(${NAME})`, "g"))].map((m) => m[1])
+    : [];
+  let data = body;
+  let i = 0;
+  for (; i < names.length; i++) {
+    if (names[i] !== "FlateDecode" && names[i] !== "Fl") break;
+    try {
+      data = inflateSync(data, { finishFlush: constants.Z_SYNC_FLUSH });
+    } catch {
+      return null;
+    }
+  }
+  if (!names.slice(i).every((n) => IMAGE_FILTERS.has(n))) return null;
+  return data;
+}
+
+function scanStored(raw: Buffer): {
+  stored: Stored[];
+  undecodable: number;
+  xmp: boolean;
+} {
+  const text = raw.toString("latin1");
+  const stored: Stored[] = [];
+  let undecodable = 0;
+  let xmp = false;
+  const start = /(?:^|[\s>\]])(\d+)\s+(\d+)\s+obj\b/g;
+  for (let m = start.exec(text); m; m = start.exec(text)) {
+    const from = m.index + m[0].length;
+    const end = text.indexOf("endobj", from);
+    const marker = /stream(?:\r\n|\n|\r)/g;
+    marker.lastIndex = from;
+    const s = marker.exec(text);
+    const num = Number(m[1]);
+    if (!s || (end >= 0 && s.index > end)) {
+      start.lastIndex = end < 0 ? text.length : end;
+      stored.push({
+        num,
+        text: unescapeNames(text.slice(from, end < 0 ? text.length : end)),
+        container: false,
+      });
+      continue;
+    }
+    const dict = unescapeNames(text.slice(from, s.index));
+    const dataStart = s.index + s[0].length;
+    const dataEnd = text.indexOf("endstream", dataStart);
+    start.lastIndex = dataEnd < 0 ? text.length : dataEnd;
+    const body = raw.subarray(dataStart, dataEnd < 0 ? raw.length : dataEnd);
+    const isObjStm = /\/Type\s*\/ObjStm/.test(dict);
+    stored.push({
+      num,
+      text: dict,
+      container: isObjStm || /\/Type\s*\/XRef/.test(dict),
+    });
+    const decoded = decodeStream(dict, body);
+    if (!decoded) {
+      undecodable++;
+      continue;
+    }
+    if (decoded.includes(XMP)) xmp = true;
+    if (!isObjStm) continue;
+    // The objects inside an object stream are stored objects too.
+    const n = Number(/\/N\s+(\d+)/.exec(dict)?.[1]);
+    const first = Number(/\/First\s+(\d+)/.exec(dict)?.[1]);
+    if (/\/Predictor\s+([2-9]|\d\d)/.test(dict) || !(n >= 0 && first > 0)) {
+      undecodable++;
+      continue;
+    }
+    const inner = decoded.toString("latin1");
+    const head = inner.slice(0, first).split(/\s+/).filter(Boolean).map(Number);
+    for (let k = 0; k < n; k++) {
+      const objNum = head[2 * k];
+      const offset = head[2 * k + 1];
+      const next = k + 1 < n ? head[2 * k + 3] : inner.length - first;
+      if (!Number.isFinite(objNum) || !Number.isFinite(offset)) {
+        undecodable++;
+        break;
+      }
+      stored.push({
+        num: objNum,
+        text: unescapeNames(inner.slice(first + offset, first + next)),
+        container: false,
+      });
+    }
+  }
+  return { stored, undecodable, xmp };
+}
+
+/**
+ * Reads a PDF the way an auditor would: every object stored in the file, in
+ * every revision, including the ones nothing refers to and the ones inside
+ * object streams, and the decoded contents of every stream. The scan reads
+ * the file's bytes, not the parser's latest view, so a superseded or
+ * discarded object cannot hide. A stream it cannot decode is reported, never
+ * assumed clean.
  */
 export async function inspectPdf(input: Uint8Array): Promise<PdfInspection> {
   const doc = await PDFDocument.load(bytes(input), {
@@ -134,6 +298,7 @@ export async function inspectPdf(input: Uint8Array): Promise<PdfInspection> {
   });
   const context = doc.context;
   const infoRef = context.trailerInfo.Info;
+  const rootRef = context.trailerInfo.Root;
   const info =
     infoRef instanceof PDFRef
       ? context.lookupMaybe(infoRef, PDFDict)
@@ -142,38 +307,51 @@ export async function inspectPdf(input: Uint8Array): Promise<PdfInspection> {
     ? [...info.keys()].map((k) => k.asString().replace(/^\//, ""))
     : [];
 
-  const otherKeys = OTHER_INFO_KEYS.map((k) => PDFName.of(k));
+  const raw = Buffer.from(input);
+  const scan = scanStored(raw);
+  const latest = new Map<number, Stored>();
+  for (const entry of scan.stored) latest.set(entry.num, entry);
+  const liveInfo =
+    infoRef instanceof PDFRef ? latest.get(infoRef.objectNumber) : undefined;
+
+  const reached = new Set<number>();
+  const stack = [rootRef, infoRef]
+    .filter((r): r is PDFRef => r instanceof PDFRef)
+    .map((r) => r.objectNumber);
+  for (let num = stack.pop(); num !== undefined; num = stack.pop()) {
+    if (reached.has(num)) continue;
+    reached.add(num);
+    const entry = latest.get(num);
+    if (!entry) continue;
+    for (const ref of entry.text.matchAll(
+      new RegExp(`(\\d+)\\s+\\d+\\s+R${NAME_END}`, "g")
+    ))
+      stack.push(Number(ref[1]));
+  }
+
   let orphanInfo = 0;
   let metadataObjects = 0;
-  let xmpFound = Buffer.from(input).includes(XMP);
-  for (const [ref, obj] of context.enumerateIndirectObjects()) {
+  let unreferenced = 0;
+  for (const entry of scan.stored) {
+    if (entry.container) continue;
+    if (entry !== liveInfo && INFO_KEY.test(entry.text)) orphanInfo++;
+    if (METADATA_TYPE.test(entry.text)) metadataObjects++;
+    // A bare number (an old indirect /Length, say) holds nothing to read.
+    const bareNumber = /^\s*[+-]?\d+(?:\.\d+)?\s*$/.test(entry.text);
     if (
-      obj instanceof PDFDict &&
-      ref !== infoRef &&
-      otherKeys.some((k) => obj.has(k))
+      !bareNumber &&
+      (latest.get(entry.num) !== entry || !reached.has(entry.num))
     )
-      orphanInfo++;
-    const dict = obj instanceof PDFStream ? obj.dict : obj;
-    if (
-      dict instanceof PDFDict &&
-      dict.get(PDFName.of("Type")) === PDFName.of("Metadata")
-    )
-      metadataObjects++;
-    // Objects that sat inside an object stream are decoded by the parser, so
-    // read their text form too.
-    if (!(obj instanceof PDFStream) && obj.toString().includes(XMP))
-      xmpFound = true;
-    if (obj instanceof PDFRawStream) {
-      let decoded: Uint8Array | undefined;
-      try {
-        decoded = decodePDFRawStream(obj).decode();
-      } catch {
-        decoded = undefined;
-      }
-      if (decoded && Buffer.from(decoded).includes(XMP)) xmpFound = true;
-    }
+      unreferenced++;
   }
-  return { infoKeys, orphanInfo, metadataObjects, xmpFound };
+  return {
+    infoKeys,
+    orphanInfo,
+    metadataObjects,
+    xmpFound: scan.xmp || raw.includes(XMP),
+    unreferenced,
+    undecodable: scan.undecodable,
+  };
 }
 
 /** Whether a PDF has the one-key Info and nothing else that identifies a tool. */
@@ -185,6 +363,9 @@ export function metadataProblems(found: PdfInspection): string[] {
   if (found.metadataObjects)
     problems.push("a /Type /Metadata object is stored");
   if (found.xmpFound) problems.push("XMP markup is in the file");
+  if (found.unreferenced)
+    problems.push("the file stores objects nothing refers to");
+  if (found.undecodable) problems.push("a stream cannot be decoded to inspect");
   return problems;
 }
 
@@ -208,6 +389,8 @@ export async function readPdf(
     isEvalSupported: false,
     useSystemFonts: false,
     verbosity: 0,
+    // An object PDF.js cannot read is an error, not a gap in the text.
+    stopAtErrors: true,
   });
   const doc = await task.promise;
   try {
@@ -233,16 +416,50 @@ export async function readPdf(
 }
 
 /**
+ * What differs between two readings of a PDF, as labels only: the title, the
+ * page count, and each page's text. Never the values, so a failure cannot
+ * print a title or a page of a source file.
+ */
+export function comparePdfs(
+  served: { title: string; pages: readonly string[] },
+  input: { title: string; pages: readonly string[] }
+): string[] {
+  const problems: string[] = [];
+  if (served.title !== input.title) problems.push("the title differs");
+  if (served.pages.length !== input.pages.length)
+    problems.push("the page count differs");
+  input.pages.forEach((text, i) => {
+    if (served.pages[i] !== text) problems.push(`page ${i + 1} text differs`);
+  });
+  return problems;
+}
+
+/**
  * The private list's literals, read as scripts/privacy-scan.ts reads the same
  * file: plain UTF-8, one literal per line, blank lines and `#` lines skipped.
  */
 export function readPrivateList(file: string | undefined): string[] {
   if (!file) throw new Error("PREFLIGHT_PRIVATE_LIST is not set");
-  let text: string;
+  let data: Buffer;
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(file));
+    data = readFileSync(file);
   } catch {
     throw new Error("PREFLIGHT_PRIVATE_LIST cannot be read");
+  }
+  // A list in another encoding would match nothing, so it fails closed: no
+  // byte-order mark and no NUL byte (which a BOM-less UTF-16 file is full of).
+  const bom = [
+    [0xef, 0xbb, 0xbf],
+    [0xff, 0xfe],
+    [0xfe, 0xff],
+  ].some((mark) => mark.every((byte, i) => data[i] === byte));
+  if (bom || data.includes(0))
+    throw new Error("the private list must be plain UTF-8 text");
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(data);
+  } catch {
+    throw new Error("the private list must be plain UTF-8 text");
   }
   const literals = text
     .split(/\r?\n/)
@@ -253,6 +470,34 @@ export function readPrivateList(file: string | undefined): string[] {
 }
 
 const compact = (s: string) => foldCase(s).replace(/\s+/g, "");
+
+/** Every string and name stored in the file: the title, annotation text, link targets, form values. */
+export async function storedStrings(input: Uint8Array): Promise<string[]> {
+  const doc = await PDFDocument.load(bytes(input), { updateMetadata: false });
+  const found: string[] = [];
+  const stack: PDFObject[] = [];
+  for (const [, obj] of doc.context.enumerateIndirectObjects()) stack.push(obj);
+  while (stack.length) {
+    const obj = stack.pop()!;
+    if (obj instanceof PDFString || obj instanceof PDFHexString)
+      found.push(obj.decodeText());
+    else if (obj instanceof PDFName) found.push(obj.decodeText());
+    else if (obj instanceof PDFDict) {
+      for (const [, value] of obj.entries()) stack.push(value);
+    } else if (obj instanceof PDFArray) stack.push(...obj.asArray());
+    else if (obj instanceof PDFStream) stack.push(obj.dict);
+  }
+  // A link target may carry the literal percent-encoded.
+  for (const text of [...found]) {
+    try {
+      const decoded = decodeURIComponent(text);
+      if (decoded !== text) found.push(decoded);
+    } catch {
+      // not percent-encoded
+    }
+  }
+  return found;
+}
 
 /**
  * Checks one publication file: every page must yield text, and no literal of
@@ -276,60 +521,103 @@ export async function preflight(
   pages.forEach((text, i) => {
     if (!text) problems.push(`page ${i + 1} yields no text`);
   });
+  let strings: string[];
+  try {
+    strings = await storedStrings(input);
+  } catch {
+    return [...problems, "stored fields could not be read"];
+  }
   const haystack = pages.map(compact);
+  const fields = strings.map(compact);
   literals.forEach((literal, i) => {
     const needle = compact(literal);
-    if (needle && haystack.some((page) => page.includes(needle)))
+    if (!needle) return;
+    if (haystack.some((page) => page.includes(needle)))
       problems.push(`private list entry ${i + 1} matches`);
+    else if (fields.some((field) => field.includes(needle)))
+      problems.push(`private list entry ${i + 1} matches a stored field`);
   });
   return problems;
 }
 
-async function main(args: string[]): Promise<number> {
+export interface CliResult {
+  code: number;
+  out: string[];
+  err: string[];
+}
+
+/**
+ * The command. Messages are fixed text and the output file's name: they never
+ * carry a source path, a title, extracted text or a library's error message.
+ */
+export async function runCli(
+  args: string[],
+  env: Record<string, string | undefined>
+): Promise<CliResult> {
+  const out: string[] = [];
+  const err: string[] = [];
   if (!args.length || args.length % 2) {
-    console.error(
-      "usage: pdf-clean <in.pdf> <out.pdf> [<in.pdf> <out.pdf> ...]"
-    );
-    return 2;
+    err.push("usage: pdf-clean <in.pdf> <out.pdf> [<in.pdf> <out.pdf> ...]");
+    return { code: 2, out, err };
   }
   let literals: string[];
   try {
-    literals = readPrivateList(process.env.PREFLIGHT_PRIVATE_LIST);
+    literals = readPrivateList(env.PREFLIGHT_PRIVATE_LIST);
   } catch (error) {
-    console.error(`preflight: ${(error as Error).message}`);
-    return 1;
+    err.push(`preflight: ${(error as Error).message}`);
+    return { code: 1, out, err };
   }
   const outputs: [string, Uint8Array][] = [];
   let failed = false;
   for (let i = 0; i < args.length; i += 2) {
     const [from, to] = [args[i], args[i + 1]];
     const label = path.basename(to);
+    const problems: string[] = [];
+    let source: Buffer | undefined;
     try {
-      const cleaned = await cleanPdf(readFileSync(from));
-      const problems = [
-        ...metadataProblems(await inspectPdf(cleaned)),
-        ...(await preflight(cleaned, literals)),
-      ];
-      for (const problem of problems) console.error(`${label}: ${problem}`);
-      console.log(`${label}: ${problems.length ? "fail" : "pass"}`);
-      if (problems.length) failed = true;
-      else outputs.push([to, cleaned]);
-    } catch (error) {
-      console.error(`${label}: ${(error as Error).message}`);
-      console.log(`${label}: fail`);
-      failed = true;
+      source = readFileSync(from);
+    } catch {
+      problems.push("the source cannot be read");
+    }
+    let cleaned: Uint8Array | undefined;
+    if (source) {
+      try {
+        cleaned = await cleanPdf(source);
+        problems.push(
+          ...metadataProblems(await inspectPdf(cleaned)),
+          ...(await preflight(cleaned, literals))
+        );
+      } catch {
+        cleaned = undefined;
+        problems.push("the file could not be cleaned and checked");
+      }
+    }
+    for (const problem of problems) err.push(`${label}: ${problem}`);
+    out.push(`${label}: ${problems.length ? "fail" : "pass"}`);
+    if (problems.length || !cleaned) failed = true;
+    else outputs.push([to, cleaned]);
+  }
+  if (failed) return { code: 1, out, err };
+  for (const [to, data] of outputs) {
+    try {
+      writeFileSync(to, data);
+    } catch {
+      err.push(`${path.basename(to)}: the output cannot be written`);
+      return { code: 1, out, err };
     }
   }
-  if (failed) return 1;
-  for (const [to, data] of outputs) writeFileSync(to, data);
-  return 0;
+  return { code: 0, out, err };
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).then(
-    (code) => process.exit(code),
-    (error: Error) => {
-      console.error(error.message);
+  runCli(process.argv.slice(2), process.env).then(
+    ({ code, out, err }) => {
+      out.forEach((line) => console.log(line));
+      err.forEach((line) => console.error(line));
+      process.exit(code);
+    },
+    () => {
+      console.error("pdf-clean failed");
       process.exit(1);
     }
   );
