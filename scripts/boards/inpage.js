@@ -228,6 +228,7 @@
       provisional,
       backwards: backwardsOf(anim),
       direction: direction(played(anim)),
+      fades: anim.effect.getKeyframes().some((k) => k.opacity !== undefined),
     });
   };
 
@@ -388,11 +389,32 @@
 
   // --- rows and keys ------------------------------------------------------
 
+  /**
+   * While motion is taken, the elements a recorded fade not yet settled
+   * fades: the last step's own. Such a fade holds its element at opacity 0
+   * before it begins (a fade-in) or once it has ended (a fade-out), so the
+   * keys read from the page then would hang on how far a slow host got
+   * before the take; its element is a key throughout instead, as it is
+   * mid-fade on a quiet host. A fade an earlier step's settle() finished has
+   * ended on every host, and its element is read as it ended (PRV-39).
+   */
+  let fading = null;
+
+  /** Whether only fades hide the element: all that sits at opacity 0 fades. */
+  const onlyFaded = (el) => {
+    if (!fading) return false;
+    for (let e = el; e; e = e.parentElement)
+      if (Number(getComputedStyle(e).opacity) === 0 && !fading.has(e))
+        return false;
+    return true;
+  };
+
   const visible = (el) => {
     if (!el.isConnected) return false;
     if (
       el.checkVisibility &&
-      !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+      (!el.checkVisibility({ visibilityProperty: true }) ||
+        (!el.checkVisibility({ opacityProperty: true }) && !onlyFaded(el)))
     )
       return false;
     const r = el.getBoundingClientRect();
@@ -1001,10 +1023,11 @@
     /**
      * Resolves once every running animation has begun: none still waits to
      * start, and none sits at its first instant. A fade-in that has not begun
-     * holds its element at opacity 0, so the element is no key and its motion
-     * would go to the key around it. On a quiet host every animation has
-     * begun long before motion is taken, and this resolves at once; on a
-     * starved one it waits for frames the page has not drawn yet (PRV-39).
+     * holds its element at opacity 0, so a page read then (a measure straight
+     * after the take) reads it before its motion has started. On a quiet
+     * host every animation has begun long before motion is taken, and this
+     * resolves at once; on a starved one it waits for frames the page has not
+     * drawn yet (PRV-39).
      */
     async motionBegun() {
       for (;;) {
@@ -1047,12 +1070,6 @@
      */
     motionTake(spec) {
       sweep();
-      const categories = Object.entries(spec.keys);
-      const rows = spec.rows.map((row) => ({
-        row,
-        els: rowElements(row),
-        excluded: excludedFor(row),
-      }));
       // A transition's note counts once it played, or while it is still
       // live; one cancelled before it played (a reveal skipped once ready)
       // does not.
@@ -1064,67 +1081,84 @@
             ran.has(rec.anim) ||
             rec.anim.playState !== "idle"
         );
-      const out = kept.map((rec) => {
-        const target = rec.el;
-        // The innermost row that holds the element wins (a child row).
-        let best = null;
-        for (const r of rows) {
-          if (!r.els.some((e) => e === target || e.contains(target))) continue;
-          if (r.excluded.some((x) => x === target || x.contains(target)))
-            continue;
-          best = r;
-        }
-        let key = "row";
-        let keyEl = null;
-        if (best) {
-          const keys = keysOf(
-            best.els,
-            best.excluded,
-            categories,
-            best.row.named || []
-          );
-          // The key element itself, or else the innermost key holding it.
-          const hit = keys.find((k) => k.el === target);
-          const holders = keys.filter((k) => k.el.contains(target));
-          const inner = holders.find(
-            (h) => !holders.some((o) => o !== h && h.el.contains(o.el))
-          );
-          key = hit ? hit.key : inner ? inner.key : "row";
-          keyEl = hit ? hit.el : inner ? inner.el : null;
-        } else if (rec.pseudo) {
-          key = "page";
-        }
-        // In a row with `frame` or `rows` deviations (PRV-34, PRV-35), the ids of the element's
-        // ancestors: the check leaves its motion out only when the frame it
-        // finally measures is one of them. And the id of its key element,
-        // which the check binds the record to by element.
-        const within =
-          best &&
-          ((best.row.frames && best.row.frames.length) ||
-            (best.row.lists && best.row.lists.length))
-            ? pathOf(target)
-            : null;
-        const now = asPlayed(rec);
-        return {
-          row: best ? best.row.id : spec.owner || null,
-          key,
-          name: rec.name,
-          duration: now.duration,
-          direction: now.direction,
-          ...(within ? { in: within } : {}),
-          ...(within && keyEl ? { at: idOf(keyEl) } : {}),
-        };
-      });
-      out.sort((a, b) =>
-        `${a.row}|${a.name}|${a.key}|${a.direction}|${a.duration}`.localeCompare(
-          `${b.row}|${b.name}|${b.key}|${b.direction}|${b.duration}`
-        )
+      fading = new Set(
+        kept
+          .filter((rec) => rec.fades && !rec.pseudo && !rec.settled)
+          .map((rec) => rec.el)
       );
-      return out;
+      try {
+        const categories = Object.entries(spec.keys);
+        const rows = spec.rows.map((row) => ({
+          row,
+          els: rowElements(row),
+          excluded: excludedFor(row),
+        }));
+        const out = kept.map((rec) => {
+          const target = rec.el;
+          // The innermost row that holds the element wins (a child row).
+          let best = null;
+          for (const r of rows) {
+            if (!r.els.some((e) => e === target || e.contains(target)))
+              continue;
+            if (r.excluded.some((x) => x === target || x.contains(target)))
+              continue;
+            best = r;
+          }
+          let key = "row";
+          let keyEl = null;
+          if (best) {
+            const keys = keysOf(
+              best.els,
+              best.excluded,
+              categories,
+              best.row.named || []
+            );
+            // The key element itself, or else the innermost key holding it.
+            const hit = keys.find((k) => k.el === target);
+            const holders = keys.filter((k) => k.el.contains(target));
+            const inner = holders.find(
+              (h) => !holders.some((o) => o !== h && h.el.contains(o.el))
+            );
+            key = hit ? hit.key : inner ? inner.key : "row";
+            keyEl = hit ? hit.el : inner ? inner.el : null;
+          } else if (rec.pseudo) {
+            key = "page";
+          }
+          // In a row with `frame` or `rows` deviations (PRV-34, PRV-35), the ids of the element's
+          // ancestors: the check leaves its motion out only when the frame it
+          // finally measures is one of them. And the id of its key element,
+          // which the check binds the record to by element.
+          const within =
+            best &&
+            ((best.row.frames && best.row.frames.length) ||
+              (best.row.lists && best.row.lists.length))
+              ? pathOf(target)
+              : null;
+          const now = asPlayed(rec);
+          return {
+            row: best ? best.row.id : spec.owner || null,
+            key,
+            name: rec.name,
+            duration: now.duration,
+            direction: now.direction,
+            ...(within ? { in: within } : {}),
+            ...(within && keyEl ? { at: idOf(keyEl) } : {}),
+          };
+        });
+        out.sort((a, b) =>
+          `${a.row}|${a.name}|${a.key}|${a.direction}|${a.duration}`.localeCompare(
+            `${b.row}|${b.name}|${b.key}|${b.direction}|${b.duration}`
+          )
+        );
+        return out;
+      } finally {
+        fading = null;
+      }
     },
 
     /** Finite animations end; endless ones park at their start. */
     async settle() {
+      for (const rec of records) rec.settled = true;
       for (const a of document.getAnimations()) {
         const t = a.effect ? a.effect.getComputedTiming() : null;
         try {

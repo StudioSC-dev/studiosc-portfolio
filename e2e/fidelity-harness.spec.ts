@@ -1114,6 +1114,93 @@ test.describe("fidelity harness", () => {
     }
   });
 
+  for (const [swaps, expected] of [
+    ["one swap", ["image:0 fade-out 200", "image:1 fade-in 200"]],
+    [
+      "a swap after a settled one",
+      [
+        "frame:0 fade-out 200",
+        "image:0 fade-in 200",
+        "image:0 fade-out 200",
+        "image:1 fade-in 200",
+      ],
+    ],
+  ] as const)
+    for (const [when, wait] of [
+      ["before the fades begin", "none"],
+      ["while they run", "frames"],
+      ["once they have ended", "end"],
+    ] as const)
+      test(`fades go to their own keys, ${swaps}, taken ${when}`, async ({
+        browser,
+      }) => {
+        chromiumOnly();
+        // PRV-39: a gallery swaps its photos with a fade-out and a fade-in. A
+        // fade holds its photo at opacity 0 before it begins or once it has
+        // ended, and a slow host takes the motion at either; each of the
+        // last swap's fades still goes to its own photo. A two-click state
+        // settles the first swap before the second, as runStepsAtRest does:
+        // the photo that swap faded out has ended hidden on every host, so
+        // it is no key and its fade goes to the frame. The idle photo,
+        // hidden with no fade, is no key either.
+        const img = (id: string, off: boolean) =>
+          `<img id="${id}"${off ? ' class="off"' : ""} alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">`;
+        const page = await framePage(
+          browser,
+          "<style>img{position:absolute;inset:0;width:40px;height:40px;transition:opacity 200ms}.off{opacity:0}</style>" +
+            `<section id="r"><figure style="position:relative;height:80px">${img("z", true)}${img("a", false)}${img("b", true)}${img("c", true)}</figure></section>`
+        );
+        try {
+          const motion = await page.evaluate(
+            async ({ row, keys, wait, twice }) => {
+              const f = (
+                window as unknown as {
+                  __fidelity: {
+                    motionStart(): void;
+                    motionSweep(): void;
+                    settle(): Promise<void>;
+                    motionTake(s: unknown): Motion[];
+                  };
+                }
+              ).__fidelity;
+              const frame = () => new Promise((r) => requestAnimationFrame(r));
+              const swap = (from: string, to: string) => {
+                document.getElementById(from)!.classList.add("off");
+                document.getElementById(to)!.classList.remove("off");
+              };
+              f.motionStart();
+              swap("a", "b");
+              if (twice) {
+                await frame();
+                f.motionSweep();
+                await f.settle();
+                swap("b", "c");
+              }
+              if (wait === "frames") for (let i = 0; i < 3; i++) await frame();
+              if (wait === "end") {
+                await Promise.all(
+                  document.getAnimations().map((a) => a.finished)
+                );
+                await frame();
+              }
+              return f.motionTake({ rows: [row], keys });
+            },
+            {
+              row: { id: "r", selector: "#r", exclude: [], named: [] },
+              keys: FRAME_KEYS,
+              wait,
+              twice: swaps !== "one swap",
+            }
+          );
+          const got = motion.map(
+            (m) => `${m.key} ${m.direction} ${m.duration}`
+          );
+          expect(got).toEqual(expected);
+        } finally {
+          await page.close();
+        }
+      });
+
   test("a frame's copy is left out, root or not", async ({ browser }) => {
     chromiumOnly();
     // PRV-34 fix #10: a row whose own element is the frame reads no copy
