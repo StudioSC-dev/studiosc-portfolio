@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -17,6 +18,7 @@ import {
   expect,
   test,
   type Browser,
+  type Locator,
   type Page,
   type TestInfo,
 } from "@playwright/test";
@@ -113,11 +115,11 @@ function sandbox(label: string) {
 }
 
 /** `npm run photos -- <args>` as a process, in `cwd`. */
-function photos(cwd: string, args: string[]) {
+function photos(cwd: string, args: string[], env: Record<string, string> = {}) {
   const run = spawnSync(TSX, [CLI, ...args], {
     cwd,
     encoding: "utf8",
-    env: cleanEnv({ NODE_NO_WARNINGS: "1" }),
+    env: cleanEnv({ NODE_NO_WARNINGS: "1", ...env }),
     timeout: 120_000,
   });
   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
@@ -704,12 +706,190 @@ test("snippet renders", async ({ browser }, testInfo) => {
         existsSync(path.join(repo, "public", decodeURIComponent(loaded.url))),
         `photo ${index + 1}: ${loaded.url}`
       ).toBe(true);
+      // It is this photo's own file, not another input's: the shown file and
+      // every candidate its image and its thumbnail offer are variants of the
+      // input at this position.
+      const own = new RegExp(
+        `^${path.parse(inputs[index]).name}-(800|1600)\\.webp$`
+      );
+      expect(path.basename(loaded.url), `photo ${index + 1}: shown`).toMatch(
+        own
+      );
+      const candidates = async (target: Locator) =>
+        (await target.getAttribute("srcset"))!
+          .split(",")
+          .map((c) => path.basename(c.trim().split(/\s+/)[0]));
+      for (const url of await candidates(img))
+        expect(url, `photo ${index + 1}: image srcset`).toMatch(own);
+      const thumb = gallery
+        .getByRole("button", {
+          name: `Photo ${index + 1} of ${printed.length}`,
+        })
+        .locator("img");
+      for (const url of await candidates(thumb))
+        expect(url, `photo ${index + 1}: thumbnail srcset`).toMatch(own);
     }
     await context.close();
   } finally {
     site.stop();
   }
 });
+
+// ---------------------------------------------------------------------------
+// A gallery of twelve 1800 px photos (800 and 1600 px variants), built once:
+// the variant a phone picks, and the thumbnails at narrow widths.
+
+const TWELVE = 12;
+let twelve: Promise<Site> | undefined;
+function twelveSite(): Promise<Site> {
+  twelve ??= (async () => {
+    const repo = copyRepo("twelve");
+    const originals = temp("twelve-originals");
+    // The fixture photo first (the post's cover is one of its variants).
+    const inputs: string[] = [path.join(ROOT, FIXTURE_PHOTO)];
+    for (let i = 2; i <= TWELVE; i++)
+      inputs.push(
+        await writeSource(originals, {
+          name: `p${String(i).padStart(2, "0")}`,
+          format: "jpeg",
+          width: 1800,
+          height: 1200,
+        })
+      );
+    const run = photos(repo, [FIXTURE_SLUG, ...inputs]);
+    if (run.status !== 0) throw new Error(run.stderr);
+    let n = 0;
+    writeFixturePost(
+      repo,
+      run.stdout
+        .replace(new RegExp(PLACEHOLDERS.alt, "g"), () => `Alt ${++n}`)
+        .replace(new RegExp(PLACEHOLDERS.caption, "g"), () => `Caption ${n}`)
+    );
+    const built = build(repo);
+    if (built.status !== 0) throw new Error(built.output.slice(-2000));
+    return start(repo);
+  })();
+  return twelve;
+}
+test.afterAll(async () => {
+  if (twelve) (await twelve).stop();
+});
+
+test.describe("twelve wide photos", () => {
+  for (const [width, scale, expected] of [
+    [390, 1, 800],
+    [390, 2, 800],
+    [390, 3, 1600],
+    [320, 2, 800],
+    [320, 3, 1600],
+    [1440, 1, 1600],
+    [1440, 2, 1600],
+  ] as const)
+    test(`a ${width} px screen at ${scale}x loads the ${expected} px file`, async ({
+      browser,
+    }, testInfo) => {
+      chromiumOnly(testInfo, 1200);
+      const site = await twelveSite();
+      const context = await browser.newContext({
+        baseURL: site.url,
+        viewport: { width, height: 900 },
+        deviceScaleFactor: scale,
+      });
+      const page = await context.newPage();
+      await stubVercelInsights(page);
+      await page.goto(`/blog/${FIXTURE_SLUG}`, { waitUntil: "load" });
+      const active = page
+        .locator('figure[aria-label="Gallery"] img[data-gallery-photo]')
+        .first();
+      await expect
+        .poll(() =>
+          active.evaluate((el) => {
+            const img = el as HTMLImageElement;
+            return img.complete && img.currentSrc
+              ? new URL(img.currentSrc).pathname
+              : "";
+          })
+        )
+        .toBe(`/blog/${FIXTURE_SLUG}/trail-${expected}.webp`);
+      // The file's width is within twice the rendered width at this density,
+      // or it is the smallest there is.
+      const rendered = await active.evaluate(
+        (el) => el.getBoundingClientRect().width
+      );
+      expect(expected <= 2 * rendered * scale || expected === 800).toBe(true);
+      await context.close();
+    });
+
+  for (const width of [320, 390, 1440])
+    test(`the gallery fits a ${width} px screen`, async ({
+      browser,
+    }, testInfo) => {
+      chromiumOnly(testInfo, 1200);
+      const site = await twelveSite();
+      const context = await browser.newContext({
+        baseURL: site.url,
+        viewport: { width, height: 900 },
+      });
+      const page = await context.newPage();
+      await stubVercelInsights(page);
+      await page.goto(`/blog/${FIXTURE_SLUG}`, { waitUntil: "load" });
+      const gallery = page.locator('figure[aria-label="Gallery"]');
+      await expect(gallery).toHaveCount(1);
+      const buttons = gallery.getByRole("button");
+      await expect(buttons).toHaveCount(TWELVE + 2);
+      const overflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth
+      );
+      expect(overflow).toBeLessThanOrEqual(0);
+      const outside = await buttons.evaluateAll((all) =>
+        all
+          .map((b, i) => ({ i, box: b.getBoundingClientRect() }))
+          .filter(
+            ({ box }) => box.left < 0 || box.right > window.innerWidth + 0.5
+          )
+          .map(({ i }) => i)
+      );
+      expect(outside).toEqual([]);
+      await context.close();
+    });
+});
+
+for (const width of [320, 390])
+  test(`the marathon gallery fits a ${width} px screen`, async ({
+    browser,
+    baseURL,
+  }, testInfo) => {
+    chromiumOnly(testInfo);
+    const context = await browser.newContext({
+      baseURL,
+      viewport: { width, height: 900 },
+    });
+    const page = await context.newPage();
+    await stubVercelInsights(page);
+    await page.goto(MARATHON, { waitUntil: "load" });
+    const buttons = page
+      .locator('figure[aria-label="Gallery"]')
+      .getByRole("button");
+    await expect(buttons).toHaveCount(8);
+    const overflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+    const outside = await buttons.evaluateAll((all) =>
+      all
+        .map((b, i) => ({ i, box: b.getBoundingClientRect() }))
+        .filter(
+          ({ box }) => box.left < 0 || box.right > window.innerWidth + 0.5
+        )
+        .map(({ i }) => i)
+    );
+    expect(outside).toEqual([]);
+    await context.close();
+  });
 
 // ---------------------------------------------------------------------------
 // AC3: refusals.
@@ -935,6 +1115,169 @@ test.describe("clear refusals", () => {
     expect(tree(root)).toEqual(before);
   });
 
+  for (const where of ["post folder", "public/blog", "a file in the folder"]) {
+    test(`a symbolic link at the ${where} is refused`, async ({}, testInfo) => {
+      chromiumOnly(testInfo);
+      const { root, originals, work } = sandbox(`link-${where.length}`);
+      const outside = path.join(root, "elsewhere");
+      mkdirSync(outside, { recursive: true });
+      const first = await jpegIn(originals, "kept");
+      if (where === "post folder") {
+        mkdirSync(path.join(work, "public/blog"), { recursive: true });
+        symlinkSync(outside, path.join(work, "public/blog/trail-notes"));
+      } else if (where === "public/blog") {
+        mkdirSync(path.join(work, "public"), { recursive: true });
+        symlinkSync(outside, path.join(work, "public/blog"));
+      } else {
+        mkdirSync(path.join(work, "public/blog/trail-notes"), {
+          recursive: true,
+        });
+        writeFileSync(path.join(outside, "target.txt"), "x");
+        symlinkSync(
+          path.join(outside, "target.txt"),
+          path.join(work, "public/blog/trail-notes/link.txt")
+        );
+      }
+      const before = tree(root);
+      const run = photos(work, ["trail-notes", first]);
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toMatch(/symbolic link/);
+      expect(run.stdout).not.toContain("<Photo");
+      expect(tree(root)).toEqual(before);
+      expect(readdirSync(outside).filter((f) => f !== "target.txt")).toEqual(
+        []
+      );
+    });
+  }
+
+  test("a failed publish leaves the folder and manifest as they were", async ({}, testInfo) => {
+    chromiumOnly(testInfo);
+    const { root, originals, work } = sandbox("publish-fail");
+    const kept = await jpegIn(originals, "kept");
+    expect(photos(work, ["trail-notes", kept]).status).toBe(0);
+    const extra = await jpegIn(originals, "extra");
+    const before = tree(root);
+    for (const step of ["staged", "swapping"] as const) {
+      await expect(
+        runPhotos({
+          cwd: work,
+          args: ["trail-notes", extra],
+          out: () => undefined,
+          err: () => undefined,
+          onPublish: (at) => {
+            if (at === step) throw new Error(`stopped at ${step}`);
+          },
+        })
+      ).rejects.toThrow(`stopped at ${step}`);
+      expect(tree(root), step).toEqual(before);
+    }
+  });
+
+  test("a failed first publish leaves nothing behind", async ({}, testInfo) => {
+    chromiumOnly(testInfo);
+    const { root, originals, work } = sandbox("publish-first");
+    const first = await jpegIn(originals, "first");
+    const before = tree(root);
+    for (const step of ["staged", "swapping"] as const) {
+      await expect(
+        runPhotos({
+          cwd: work,
+          args: ["trail-notes", first],
+          out: () => undefined,
+          err: () => undefined,
+          onPublish: (at) => {
+            if (at === step) throw new Error(`stopped at ${step}`);
+          },
+        })
+      ).rejects.toThrow(`stopped at ${step}`);
+      expect(tree(root), step).toEqual(before);
+    }
+  });
+
+  test("a run refuses while another is publishing the same post", async ({}, testInfo) => {
+    chromiumOnly(testInfo);
+    const { root, originals, work } = sandbox("publish-lock");
+    const first = await jpegIn(originals, "first");
+    const before = tree(root);
+    const lock = path.join(
+      tmpdir(),
+      `photos-lock-${createHash("sha1")
+        .update(path.join(work, "public/blog/trail-notes"))
+        .digest("hex")}`
+    );
+    mkdirSync(lock);
+    try {
+      const run = photos(work, ["trail-notes", first]);
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toMatch(/another run is publishing/);
+      expect(tree(root)).toEqual(before);
+    } finally {
+      rmSync(lock, { recursive: true, force: true });
+    }
+  });
+
+  test("overlapping runs never drop each other's photos", async ({}, testInfo) => {
+    chromiumOnly(testInfo);
+    const { originals, work } = sandbox("publish-overlap");
+    const a = await jpegIn(originals, "alpha");
+    const b = await jpegIn(originals, "beta");
+    const run = (file: string) =>
+      runPhotos({
+        cwd: work,
+        args: ["trail-notes", file],
+        out: () => undefined,
+        err: () => undefined,
+      });
+    const codes = await Promise.all([run(a), run(b)]);
+    const listed = Object.keys(
+      JSON.parse(
+        readFileSync(
+          path.join(work, "public/blog/trail-notes/photos.json"),
+          "utf8"
+        )
+      ).photos
+    ).sort();
+    // Every run that succeeded has its photo in the manifest.
+    expect(listed).toEqual(
+      [codes[0] === 0 ? "alpha" : "", codes[1] === 0 ? "beta" : ""]
+        .filter(Boolean)
+        .sort()
+    );
+    expect(codes.filter((c) => c === 0).length).toBeGreaterThan(0);
+  });
+
+  test("the real checker rejects a generated photo that carries metadata", async ({}, testInfo) => {
+    chromiumOnly(testInfo);
+    const { root, originals, work } = sandbox("real-checker");
+    const dirty = await writeSource(originals, {
+      name: "dirty",
+      format: "jpeg",
+      width: 900,
+      height: 600,
+      dirty: true,
+    });
+    // An encoder that keeps metadata, as a regression would: the command's own
+    // checker (not an injected one) has to catch it.
+    const preload = path.join(originals, "keep-metadata.cjs");
+    writeFileSync(
+      preload,
+      `const sharp = require(${JSON.stringify(path.join(ROOT, "node_modules/sharp"))});\n` +
+        `const webp = sharp.prototype.webp;\n` +
+        `sharp.prototype.webp = function (options) { return webp.call(this.keepExif().keepXmp(), options); };\n`
+    );
+    const before = tree(root);
+    const run = photos(work, ["trail-notes", dirty], {
+      NODE_OPTIONS: `--require ${preload}`,
+    });
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain("public/blog/trail-notes/dirty-800.webp");
+    expect(run.stderr).toMatch(/EXIF|XMP/i);
+    expect(run.stdout).not.toContain("<Photo");
+    expect(tree(root)).toEqual(before);
+    // The control: the same photo without the sabotaged encoder is accepted.
+    expect(photos(work, ["trail-notes", dirty]).status).toBe(0);
+  });
+
   test("a rejected run leaves an earlier run's photos as they were", async ({}, testInfo) => {
     chromiumOnly(testInfo);
     const { root, originals, work } = sandbox("rerun");
@@ -1014,9 +1357,34 @@ const PROP_CASES: PropCase[] = [
     props: { ...GOOD, caption: PLACEHOLDERS.caption },
     says: /"caption" still holds the TODO placeholder/,
   },
+  ...(["alt", "caption"] as const).flatMap((name) =>
+    [
+      ["TODO joined to a word", "TODOcaption"],
+      ["TODO then an underscore", "TODO_caption"],
+      ["lower-case todo", "todo: later"],
+      ["TODO after spaces", "  TODO later"],
+    ].map(
+      ([kind, value]): PropCase => ({
+        name: `${name} with ${kind}`,
+        props: { ...GOOD, [name]: value },
+        says: new RegExp(`"${name}" still holds the TODO placeholder`),
+      })
+    )
+  ),
 ];
 
 test.describe("gallery props checked", () => {
+  test("TODO away from the start of a value passes", async ({}, testInfo) => {
+    chromiumOnly(testInfo);
+    expect(
+      parsePhoto(
+        FIXTURE_SLUG,
+        { ...GOOD, alt: "A TODO list on a desk", caption: "Mastodon" },
+        1
+      )
+    ).toMatchObject({ alt: "A TODO list on a desk", caption: "Mastodon" });
+  });
+
   test("a good photo passes", async ({}, testInfo) => {
     chromiumOnly(testInfo);
     expect(parsePhoto(FIXTURE_SLUG, GOOD, 1)).toEqual({
@@ -1190,16 +1558,32 @@ test.describe("gallery as drawn", () => {
               (a): a is CSSTransition =>
                 a instanceof CSSTransition && a.transitionProperty === "opacity"
             )
-            .map((a) => ({
-              duration: a.effect?.getComputedTiming().duration,
-              easing: a.effect?.getTiming().easing,
-            }))
+            .map((a) => {
+              const keys = (a.effect as KeyframeEffect).getKeyframes();
+              return {
+                photo: [
+                  ...document.querySelectorAll("img[data-gallery-photo]"),
+                ].indexOf((a.effect as KeyframeEffect).target as Element),
+                from: String(keys[0]?.opacity),
+                to: String(keys[keys.length - 1]?.opacity),
+                duration: a.effect?.getComputedTiming().duration,
+                easing: a.effect?.getTiming().easing,
+              };
+            })
         );
         if (motion === "reduce") {
           expect(transitions).toEqual([]);
           expect(await shown(page)).toEqual([1]);
         } else {
-          expect(transitions.length).toBeGreaterThan(0);
+          // Both halves of the crossfade run: the outgoing photo fades from
+          // 1 to 0 and the incoming one from 0 to 1, each over 200 ms.
+          const outgoing = transitions.filter((t) => t.photo === 0);
+          const incoming = transitions.filter((t) => t.photo === 1);
+          expect(transitions).toHaveLength(2);
+          expect(outgoing).toHaveLength(1);
+          expect(incoming).toHaveLength(1);
+          expect([outgoing[0].from, outgoing[0].to]).toEqual(["1", "0"]);
+          expect([incoming[0].from, incoming[0].to]).toEqual(["0", "1"]);
           for (const t of transitions) {
             expect(t.duration).toBe(200);
             expect(t.easing).toBe("ease");
@@ -1397,7 +1781,9 @@ const WHOLE = [
   "components/blog/SocialPost.tsx",
   POST,
   `${MARATHON_DIR}/`,
-  "e2e/fixtures/",
+  "e2e/fixtures/photos/photo-fixture.mdx",
+  "e2e/fixtures/photos/trail.jpg",
+  "e2e/fixtures/marathon-card.json",
   SPEC_FILE,
   "lib/image-loader.ts",
   "e2e/guards.spec.ts",
@@ -1500,7 +1886,10 @@ test("changes stay within PRV-16 scope", async ({
     "skip" in own,
     `${"skip" in own ? own.skip : ""}: PRV-16's scope is checked on its own PR.`
   );
-  const { base, head } = (own as { range: PrRange }).range;
+  const { base: tip, head } = (own as { range: PrRange }).range;
+  // The branch is compared with where it left main, not with main's tip: what
+  // main gained since is not this ticket's change.
+  const base = git(["merge-base", tip, head]).trim();
   const files = git(["diff", "--name-only", "--no-renames", base, head])
     .split("\n")
     .filter(Boolean);
@@ -1517,6 +1906,8 @@ test("changes stay within PRV-16 scope", async ({
       "content/blog/welcome.mdx",
       "scripts/photos/cli.ts",
       "docs/tickets/PRV-16.md",
+      "e2e/fixtures/perf-baseline.json",
+      "e2e/fixtures/photos/other.jpg",
     ])
   ).toEqual([
     "components/profile/Profile.tsx",
@@ -1525,6 +1916,8 @@ test("changes stay within PRV-16 scope", async ({
     "public/img/seth-400.webp",
     "app/globals.css",
     "content/blog/welcome.mdx",
+    "e2e/fixtures/perf-baseline.json",
+    "e2e/fixtures/photos/other.jpg",
   ]);
 
   // package.json changes only scripts.photos.
