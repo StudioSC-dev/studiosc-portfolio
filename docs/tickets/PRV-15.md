@@ -62,6 +62,13 @@ PRV-15
 - **AC4 and AC10:** `contact-form.spec.ts` imports the real `app/api/contact/route.ts` handler in-process, stubs `globalThis.fetch` to count calls to the Resend API and read the email body, and uses the in-memory limiter for the 429 case. `fetch` is restored after each test.
 - **JS baseline:** the app change is committed first, measured at that SHA, then the baseline commit follows.
 
+## Amendment (orchestrator, 2026-12-05, diff audit round 1)
+
+- **No-script send (AC2 and AC5, with AC10 for the route):** the form has `method="post"` and `action="/api/contact"`, so a send before the page's script attaches, or with script off, never puts the enquiry in a URL. The route also takes form-encoded posts (the form's own field names: `name`, `email`, `need`, `message`, `website`), validates them like JSON, and answers with a small plain page (200, 400, 429 or 500), never a redirect. Tests: `a send without script keeps the enquiry out of the url` and `a form-encoded post is answered with a page, never a redirect`.
+- **Server inputs:** `name` and `projectGoals` are trimmed before their minimums, as the form does.
+- **AC9:** the named guard (`guards.spec › JS within baseline`) cannot be widened without leaving this ticket's Files list, so `contact-form.spec.ts › PRV-15 refreshes the JS baseline` requires the fixture to be remeasured by this PR (a new `measured_sha`, `original` unchanged, no route higher, at least one lower). `people.spec › JS baseline records measured bytes` holds each route to the bytes measured.
+- **Sequence:** the last app commit is `e800767`; the baseline was measured at it and recorded in the commit after the test changes.
+
 ## Known gaps
 
 - Undrawn copy, owner sees it in the PR: the failed-send message, "That didn't send. Check your connection and press Send message again.", styled like the board's error summary. The boards draw no failed-send state.
