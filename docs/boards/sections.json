@@ -1490,7 +1490,7 @@
       "section": "holly",
       "route": "/preview/home",
       "ticket": "PRV-9",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"holly-title\"]",
       "site": "[data-board-section=\"home/holly\"]",
       "sources": {
@@ -1531,7 +1531,7 @@
       "section": "three",
       "route": "/preview/home",
       "ticket": "PRV-9",
-      "built": false,
+      "built": true,
       "board": "main > div:has(figure)",
       "site": "[data-board-section=\"home/three\"]",
       "sources": {
@@ -3085,7 +3085,7 @@
       "section": "main",
       "route": "/this-page-does-not-exist",
       "ticket": "PRV-9",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"nf-title\"]",
       "site": "[data-board-section=\"404/main\"]",
       "sources": {
