@@ -31,11 +31,23 @@ export interface GalleryPhoto {
 export default function Gallery({
   photos,
   label = "Photos",
+  frame = "profile",
+  section,
 }: {
   photos: readonly GalleryPhoto[];
   /** The figure's accessible name. */
   label?: string;
+  /**
+   * The frame it is drawn in: the profile pages' (40 rem wide) or a post's
+   * (`pages-post-life-*`: 56 rem wide, 2.5 rem below the text). A post's sits
+   * inside `.prose`, so it opts out of the typography's rules for the elements
+   * it owns.
+   */
+  frame?: "profile" | "post";
+  /** The board section the figure stands for (`data-board-section`). */
+  section?: string;
 }) {
+  const post = frame === "post";
   const [active, setActive] = useState(0);
   const count = photos.length;
   const pick = (index: number) => setActive((index + count) % count);
@@ -48,7 +60,12 @@ export default function Gallery({
     <figure
       aria-label={label}
       data-gallery=""
-      className="m-0 mt-5 md:max-w-[40rem]"
+      data-board-section={section}
+      className={
+        post
+          ? "not-prose m-0 mt-10! text-base leading-[1.625rem] md:max-w-[56rem]"
+          : "m-0 mt-5 md:max-w-[40rem]"
+      }
     >
       <div className="relative box-border aspect-[4/3] overflow-hidden rounded-photo border border-rule bg-peek">
         {photos.map(({ image }, index) => (
@@ -65,8 +82,8 @@ export default function Gallery({
             decoding={image.decoding}
             data-nimg="1"
             className={`absolute inset-0 block size-full object-contain transition-opacity duration-200 ease-[ease] ${
-              index === active ? "opacity-100" : "opacity-0"
-            }`}
+              post ? "rounded-none! " : ""
+            }${index === active ? "opacity-100" : "opacity-0"}`}
             style={image.style}
             sizes={image.sizes}
             srcSet={image.srcSet}
@@ -106,7 +123,9 @@ export default function Gallery({
           </button>
           <p
             data-gallery-counter=""
-            className="m-0 min-w-12 text-center text-small font-semibold tabular-nums"
+            className={`m-0 min-w-12 text-center text-small font-semibold tabular-nums${
+              post ? " m-0! text-small!" : ""
+            }`}
           >
             {active + 1} / {count}
           </p>
@@ -154,7 +173,7 @@ export default function Gallery({
                 height={thumb.height}
                 decoding={thumb.decoding}
                 data-nimg="1"
-                className="block size-full object-cover"
+                className={`block size-full object-cover${post ? " rounded-none!" : ""}`}
                 style={thumb.style}
                 sizes={thumb.sizes}
                 srcSet={thumb.srcSet}

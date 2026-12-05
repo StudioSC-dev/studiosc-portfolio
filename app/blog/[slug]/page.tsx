@@ -10,7 +10,8 @@ import { compileMDX } from "next-mdx-remote/rsc";
 import remarkGfm from "remark-gfm";
 import Image from "next/image";
 import Link from "next/link";
-import { SocialPost, Mermaid } from "@/components/blog/ClientComponents";
+import { Mermaid } from "@/components/blog/ClientComponents";
+import { postGallery } from "@/components/gallery/PostGallery";
 import Dots from "@/components/blog/Dots";
 import PostMore, { Arrow } from "@/components/blog/PostMore";
 import { rehypeHeadingIds, type PostHeading } from "@/components/blog/headings";
@@ -74,7 +75,7 @@ function getYouTubeVideoId(urlOrId: string): string | null {
   return null;
 }
 
-const components = {
+const components = (post: { slug: string; category: string }) => ({
   img: ({
     src,
     alt,
@@ -107,7 +108,7 @@ const components = {
       </div>
     );
   },
-  SocialPost,
+  ...postGallery(post),
   Mermaid,
   // Render ```mermaid fenced code blocks as diagrams. The code string survives
   // next-mdx-remote/rsc (MDX expressions {...} do not), so this is how diagrams
@@ -153,7 +154,7 @@ const components = {
       </div>
     );
   },
-};
+});
 
 const LINK = "underline decoration-1 underline-offset-[0.2em] hover:text-muted";
 
@@ -183,7 +184,7 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
   const headings: PostHeading[] = [];
   const { content } = await compileMDX({
     source: post.content,
-    components,
+    components: components(post),
     options: {
       mdxOptions: {
         remarkPlugins: [remarkGfm],
@@ -191,6 +192,10 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
       },
     },
   });
+
+  const rail = headings.length > 0 || project !== null;
+  // A life post without a rail is the whole measure (pages-post-life-*).
+  const wide = post.category === "life" && !rail;
 
   return (
     <>
@@ -234,16 +239,29 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
         </div>
       </header>
 
-      <div className="md:mx-auto md:box-content md:grid md:max-w-page md:grid-cols-[minmax(0,46rem)_minmax(0,1fr)] md:items-start md:gap-20 md:px-10 md:pt-6">
+      <div
+        className={
+          !wide
+            ? "md:mx-auto md:box-content md:grid md:max-w-page md:grid-cols-[minmax(0,46rem)_minmax(0,1fr)] md:items-start md:gap-20 md:px-10 md:pt-6"
+            : undefined
+        }
+      >
         <article
           aria-labelledby="post-title"
           data-board-section={`${board}/article`}
-          className="prose prose-post max-w-none px-4 pt-2 md:p-0"
+          className={`prose prose-post max-w-none px-4 pt-2 ${
+            !wide
+              ? "md:p-0"
+              : // A life post with no rail: the article is the whole measure and its text keeps
+                // the 46 rem column, as pages-post-life-* draws it, so a
+                // gallery can be wider than the text.
+                "md:mx-auto md:box-content md:max-w-page md:px-10 md:pt-6 md:[&>:not([data-gallery])]:max-w-[46rem]"
+          }`}
         >
           {content}
         </article>
 
-        {(headings.length > 0 || project) && (
+        {rail && (
           <aside
             aria-label="On this page"
             data-board-section={`${board}/toc`}
