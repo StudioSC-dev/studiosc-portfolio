@@ -30,7 +30,10 @@ import { writingAbout } from "../components/case/posts";
 import { getProject, getProjects } from "../lib/mdx";
 import { STATUSES } from "../lib/statuses";
 import { checkSite } from "../scripts/boards/check";
-import { describe as describeFailure } from "../scripts/boards/compare";
+import {
+  cappedContent,
+  describe as describeFailure,
+} from "../scripts/boards/compare";
 import { parseDeviations, type Sections } from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
 import type { BlogPost, ProjectImage, ProjectShot } from "../types";
@@ -1437,6 +1440,44 @@ test("PRV-12 fidelity rows", async ({ browser }, testInfo) => {
   // The contact call at 390 is undrawn: skipped and listed, never failed.
   expect(result.undrawn.join("\n")).toContain("case/contact");
   expect(result.failures.map(describeFailure)).toEqual([]);
+
+  // D18b: the posts panel shows the project's newest posts, newest first,
+  // under the count of all of them, read from the built page's own links
+  // against the content and the boards' rows and count.
+  const drawn = ["pages-case-desktop.dc.html", "pages-case-phone.dc.html"].map(
+    (board) => {
+      const panel =
+        /aria-labelledby="posts-title"[\s\S]*?<\/section>/.exec(
+          read(`docs/boards/${board}`)
+        )?.[0] ?? "";
+      return {
+        rows: (panel.match(/<li\b/g) ?? []).length,
+        count: />([^<]*\d[^<]*)<\/a>/.exec(panel)?.[1] ?? "",
+      };
+    }
+  );
+  expect(drawn[0]).toEqual({ rows: 3, count: "All 9 posts" });
+  expect(drawn[1]).toEqual(drawn[0]);
+  const newest = shippedPosts("tallyandtrace").map((p) => `/blog/${p.file}`);
+  expect(newest.length).toBeGreaterThan(drawn[0].rows);
+  const page = await browser.newPage({
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  try {
+    for (const width of WIDTHS) {
+      await open(page, "/work/tallyandtrace", width);
+      const shown = (await rowsOf(page)).map((r) => r.href);
+      const count = (
+        await posts(page).locator('a[href^="/blog/work"]').innerText()
+      ).trim();
+      expect(
+        cappedContent(shown, count, drawn[0], newest),
+        `/work/tallyandtrace at ${width}`
+      ).toEqual([]);
+    }
+  } finally {
+    await page.close();
+  }
 });
 
 // ---------------------------------------------------------------------------
