@@ -187,6 +187,8 @@ export default function ContactForm() {
       <form
         aria-labelledby="form-title"
         noValidate
+        method="post"
+        action="/api/contact"
         onSubmit={onSubmit}
         className="m-0"
       >
