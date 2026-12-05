@@ -49,9 +49,9 @@ function causeRows(ticket: string): string[][] {
     .slice(2)
     .map((l) =>
       l
-        .replace(/^\|\s*/, "")
-        .replace(/\s*\|$/, "")
-        .split(/\s+\|\s+/)
+        .replace(/^\|/, "")
+        .replace(/\|$/, "")
+        .split("|")
         .map((c) => c.trim())
     );
 }
