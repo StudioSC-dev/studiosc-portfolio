@@ -121,6 +121,66 @@ function ownPr(): { range: PrRange } | { skip: string } {
 // ---------------------------------------------------------------------------
 // AC1: the copy.
 
+/** The ink of each palette, from the stylesheet's :root and :root[data-theme="dark"]. */
+const INK = {
+  light: { token: "#1d1f23", rgb: "rgb(29, 31, 35)" },
+  dark: { token: "#eceef1", rgb: "rgb(236, 238, 241)" },
+} as const;
+
+/** Why an element's text would not be seen: itself or an ancestor hides, fades or collapses it. */
+async function unseen(locator: Locator): Promise<string[]> {
+  return locator.evaluate((el) => {
+    const problems: string[] = [];
+    let opacity = 1;
+    for (let n: Element | null = el; n; n = n.parentElement) {
+      const s = getComputedStyle(n);
+      opacity *= Number(s.opacity);
+      if (s.display === "none") problems.push("display none");
+      if (s.visibility !== "visible")
+        problems.push(`visibility ${s.visibility}`);
+    }
+    if (opacity < 0.99) problems.push(`opacity ${opacity}`);
+    const own = getComputedStyle(el);
+    if (own.fontSize === "0px") problems.push("font-size 0");
+    if (/^rgba\(.*,\s*0\)$/.test(own.color) || own.color === "transparent")
+      problems.push("transparent text");
+    const box = el.getBoundingClientRect();
+    if (!box.width || !box.height) problems.push("no size");
+    return problems;
+  });
+}
+
+/** The ink the page's own stylesheet applies, as a custom property and as a text colour. */
+const appliedInk = (page: Page) =>
+  page.evaluate(() => ({
+    token: getComputedStyle(document.documentElement)
+      .getPropertyValue("--ink")
+      .trim()
+      .toLowerCase(),
+    rgb: getComputedStyle(document.querySelector("h1, h2, h3") as Element)
+      .color,
+  }));
+
+test("control: hidden, faded and unthemed copy is told apart", async ({
+  page,
+}) => {
+  await page.setContent(
+    `<html data-theme="dark"><body>
+      <p id="ok">ok</p>
+      <p id="faded" style="opacity:0">faded</p>
+      <div style="opacity:0"><p id="parent">parent</p></div>
+      <p id="hidden" style="visibility:hidden">hidden</p>
+      <p id="clear" style="color:rgba(0,0,0,0)">clear</p>
+      <p id="tiny" style="font-size:0">tiny</p>
+      <h3 id="head">head</h3></body></html>`
+  );
+  expect(await unseen(page.locator("#ok"))).toEqual([]);
+  for (const id of ["faded", "parent", "hidden", "clear", "tiny"])
+    expect(await unseen(page.locator(`#${id}`)), id).not.toEqual([]);
+  // A dark attribute with no dark rule behind it applies no dark ink.
+  expect((await appliedInk(page)).token).not.toBe(INK.dark.token);
+});
+
 test.describe("copy follows the CV", () => {
   for (const width of WIDTHS)
     for (const theme of THEMES)
@@ -142,10 +202,16 @@ test.describe("copy follows the CV", () => {
           "the emulated scheme"
         ).toBe(theme === "dark");
 
-        // Each text is the whole text of its element and is on screen.
+        // The case's own palette is the one applied.
+        const ink = await appliedInk(page);
+        expect(ink.token, `${theme} ink`).toBe(INK[theme].token);
+        expect(ink.rgb, `${theme} heading colour`).toBe(INK[theme].rgb);
+
+        // Each text is the whole text of its element and is really seen.
         const shown = async (locator: Locator, text: string, label: string) => {
           await expect(locator, label).toHaveText(text);
           await expect(locator, `${label} is visible`).toBeVisible();
+          expect(await unseen(locator), `${label} is seen`).toEqual([]);
         };
         await shown(
           page.getByText(HEADLINE, { exact: true }),
@@ -184,6 +250,11 @@ test.describe("copy follows the CV", () => {
             `${name} has one Role`
           ).toHaveCount(1);
           await shown(
+            card.locator("dt:text-is('Role')"),
+            "Role",
+            `${name} label`
+          );
+          await shown(
             card.locator("dt:text-is('Role') + dd"),
             ROLE,
             `${name} role`
@@ -197,11 +268,11 @@ test.describe("copy follows the CV", () => {
 
 /**
  * A whole numeric expression: "1K+", "99.9%", "$300K", "24/7", "5 minutes",
- * with any sign in front. It never starts or ends inside a longer word or
+ * with any sign, spaced or not, in front. It never starts or ends inside a longer word or
  * number, so "11K+", "-5 minutes" and "5 minutesx" are read as themselves.
  */
 const NUMBER =
-  /(?<![A-Za-z0-9])[-+\u2212\u2013]?\$?\d+(?:[.,]\d+)*(?:[KMB]?\+|[KMB]\b|%|\/\d+)?(?: (?:minutes?|seconds?))?(?![A-Za-z0-9])/g;
+  /(?:[-+\u00b1\u2212\u2013\u2014]\s*|(?<![A-Za-z0-9]))\$?\d+(?:[.,]\d+)*(?:[KMB]?\+|[KMB]\b|%|\/\d+)?(?: (?:minutes?|seconds?))?(?![A-Za-z0-9])/g;
 
 interface Metrics {
   strings: string[];
@@ -239,6 +310,10 @@ test.describe("numbers come from the CV", () => {
   // Controls: a changed expression is read whole, so it is not an approved one.
   const CONTROLS: [string, string[]][] = [
     ["cut from -5 minutes", ["-5 minutes"]],
+    ["cut from \u00b15 minutes", ["\u00b15 minutes"]],
+    ["cut from - 5 minutes", ["- 5 minutes"]],
+    ["cut from + 5 minutes", ["+ 5 minutes"]],
+    ["cut from x-5 minutes", ["-5 minutes"]],
     ["cut from 15 minutes", ["15 minutes"]],
     ["serving 11K+ agents", ["11K+"]],
     ["serving 21K+ agents", ["21K+"]],
@@ -371,13 +446,19 @@ test("PRV-38 fidelity rows", async ({ browser }, testInfo) => {
     }
 });
 
+test("control: the boards cache is found as a relative or an absolute path", () => {
+  expect(cacheDir(undefined)).toBe(path.join(ROOT, ".cache/boards"));
+  expect(cacheDir("somewhere/else")).toBe(path.join(ROOT, "somewhere/else"));
+  expect(cacheDir("/an/absolute/cache")).toBe("/an/absolute/cache");
+});
+
 // Plant 2, in a board: the board's own HTML changes, its pin follows, and the
 // board is regenerated (in a scratch copy of docs/boards) before the site is
 // compared with it. It needs the pinned canvas runtime, which CI does not have.
-const RUNTIME_CACHE = path.join(
-  ROOT,
-  process.env.BOARDS_CACHE || ".cache/boards"
-);
+/** The boards cache: relative to the repository, or absolute as given. */
+const cacheDir = (value: string | undefined) =>
+  path.resolve(ROOT, value || ".cache/boards");
+const RUNTIME_CACHE = cacheDir(process.env.BOARDS_CACHE);
 const PLANT_BOARD = "pages-seth-phone.dc.html";
 const PLANT_TITLE = "Tech Lead, First Mate Technologies";
 
@@ -386,10 +467,14 @@ test("PRV-38 fidelity rows, board plant regenerated", async ({
 }, testInfo) => {
   chromiumOnly(testInfo);
   test.setTimeout(3_600_000);
-  test.skip(
-    !existsSync(path.join(RUNTIME_CACHE, "support.js")),
-    "regenerating a board needs the pinned canvas runtime in the boards cache"
-  );
+  const runtime = path.join(RUNTIME_CACHE, "support.js");
+  // Only CI may do without the pinned runtime; a local run that cannot find it fails.
+  if (process.env.GITHUB_ACTIONS === "true")
+    test.skip(!existsSync(runtime), "CI has no pinned canvas runtime");
+  expect(
+    existsSync(runtime),
+    `the pinned canvas runtime is at ${runtime} (set BOARDS_CACHE to its directory)`
+  ).toBe(true);
   const baseURL = String(testInfo.project.use.baseURL);
   const copy = mkdtempSync(path.join(tmpdir(), "prv-38-boards-"));
   try {
@@ -538,7 +623,8 @@ function specProblems(
   was: string,
   now: string,
   listing: string[],
-  blobSha: (file: string) => string | null
+  blobSha: (file: string) => string | null,
+  pins: Record<string, string>
 ): string[] {
   const problems: string[] = [];
   const a = JSON.parse(was) as Record<string, unknown>;
@@ -566,6 +652,14 @@ function specProblems(
   // directory, and each file is the shot's recorded hash.
   const spec = unpackSpec(now);
   for (const name of SETH_BOARDS) {
+    // The board's HTML changed, so its entry is new: made from the pinned
+    // board, and not the base's.
+    if (JSON.stringify(boardsA[name]) === JSON.stringify(boardsB[name]))
+      problems.push(`${name}: its spec entry is the base's, not regenerated`);
+    if (spec.boards[name].board !== pins[name])
+      problems.push(
+        `${name}: its spec entry was not made from the pinned board`
+      );
     const dir = `${BOARDS}/ref/${name.replace(/\.dc\.html$/, "")}/`;
     const shots = new Map<string, string>();
     for (const capture of Object.values(spec.boards[name].captures))
@@ -691,7 +785,12 @@ test("changes stay within PRV-38 scope", async ({}, testInfo) => {
       return null;
     }
   };
-  expect(specProblems(wasSpecText, nowSpecText, listing, hashOf)).toEqual([]);
+  const pins = Object.fromEntries(
+    SETH_BOARDS.map((b) => [b, manifest.boards[b].sha256])
+  );
+  expect(specProblems(wasSpecText, nowSpecText, listing, hashOf, pins)).toEqual(
+    []
+  );
   // Controls: a top-level change, another board's entry, a stray file in an
   // allowed directory and a shot that is not the recorded one are each caught.
   const raw = JSON.parse(nowSpecText) as { version: number };
@@ -701,7 +800,8 @@ test("changes stay within PRV-38 scope", async ({}, testInfo) => {
         wasSpecText,
         JSON.stringify({ ...raw, version: raw.version + 1 }),
         listing,
-        hashOf
+        hashOf,
+        pins
       ),
       "a top-level change"
     )
@@ -712,14 +812,21 @@ test("changes stay within PRV-38 scope", async ({}, testInfo) => {
         wasSpecText,
         nowSpecText,
         [...listing, REF_DIRS[1] + "stray.txt"],
-        hashOf
+        hashOf,
+        pins
       ),
       "a stray file in an allowed directory"
     )
     .toContain(`${SETH_BOARDS[1]}: its ref/ files are not exactly its shots`);
   expect
     .soft(
-      specProblems(wasSpecText, nowSpecText, listing, () => "0".repeat(64)),
+      specProblems(
+        wasSpecText,
+        nowSpecText,
+        listing,
+        () => "0".repeat(64),
+        pins
+      ),
       "a shot that is not the recorded one"
     )
     .not.toEqual([]);
@@ -729,10 +836,26 @@ test("changes stay within PRV-38 scope", async ({}, testInfo) => {
   other.boards["pages-christine-phone.dc.html"].width = "x";
   expect
     .soft(
-      specProblems(wasSpecText, JSON.stringify(other), listing, hashOf),
+      specProblems(wasSpecText, JSON.stringify(other), listing, hashOf, pins),
       "another board's entry"
     )
     .toContain("spec.json: pages-christine-phone.dc.html changed");
+  // One board left on its base entry (its files then still match the entry,
+  // as they would after a stale regeneration) is caught.
+  for (const board of SETH_BOARDS) {
+    const stale = JSON.parse(nowSpecText) as {
+      boards: Record<string, unknown>;
+    };
+    stale.boards[board] = (JSON.parse(wasSpecText) as typeof stale).boards[
+      board
+    ];
+    expect
+      .soft(
+        specProblems(wasSpecText, JSON.stringify(stale), listing, hashOf, pins),
+        `${board} on its base entry`
+      )
+      .toContain(`${board}: its spec entry is the base's, not regenerated`);
+  }
 
   // ref/: only the two seth boards' directories change.
   const refs = changes
@@ -802,20 +925,22 @@ async function pageTexts(page: Page, served = ""): Promise<string> {
   ].join("\n");
 }
 
-/** Every path the PR changes and still has at the head, from the paths NUL-delimited. */
-function changedPaths(base: string, head: string): string[] {
-  return git(["diff", "-z", "--name-only", "--no-renames", base, head])
-    .split("\0")
-    .filter(Boolean)
-    .filter((f) => {
-      try {
-        git(["cat-file", "-e", `${head}:${f}`]);
-        return true;
-      } catch {
-        return false; // deleted: nothing left to read
-      }
-    });
+/**
+ * The paths a diff's `--name-status -z` output says are changed and not
+ * deleted. A path is left out only when its status is D; every other path,
+ * whatever its type, is returned to be read.
+ */
+function notDeleted(nameStatusZ: string): string[] {
+  const t = nameStatusZ.split("\0").filter(Boolean);
+  const out: string[] = [];
+  for (let i = 0; i + 1 < t.length; i += 2)
+    if (t[i] !== "D") out.push(t[i + 1]);
+  return out;
 }
+
+/** Every path the PR changes and does not delete. */
+const changedPaths = (base: string, head: string): string[] =>
+  notDeleted(git(["diff", "-z", "--name-status", "--no-renames", base, head]));
 
 /** Reads each path at the head; a path that cannot be read is reported, never skipped. */
 function readAll(
@@ -862,6 +987,9 @@ test("CV contact check finds a planted number and address", async ({
     leaks([{ name: "markup only", text: await page.content() }], phone, email),
     "the markup alone misses it"
   ).toEqual([]);
+
+  // Only a D status drops a path: a type change or an addition is still read.
+  expect(notDeleted("D\0gone\0M\0a\0T\0b\0A\0c\0")).toEqual(["a", "b", "c"]);
 
   // A path that cannot be read is reported by name, not scanned as empty.
   const failing = readAll("HEAD", ["a", "b"], (_sha, name) => {
