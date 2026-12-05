@@ -781,6 +781,7 @@ test.describe("twelve wide photos", () => {
   for (const [width, scale, expected] of [
     [390, 1, 800],
     [390, 2, 800],
+    [390, 2.15, 800],
     [390, 3, 1600],
     [320, 2, 800],
     [320, 3, 1600],
