@@ -152,7 +152,11 @@ export default function Gallery({
             </svg>
           </button>
         </div>
-        <div className="mt-3 flex basis-full gap-1.5 md:mt-0 md:basis-auto md:gap-2">
+        <div
+          className={`mt-3 flex basis-full gap-1.5 md:mt-0 md:basis-auto md:gap-2${
+            post ? " max-w-full flex-wrap" : ""
+          }`}
+        >
           {photos.map(({ thumb }, index) => (
             <button
               key={thumb.src}
