@@ -35,7 +35,7 @@ interface Post {
 const PIXELS = /^[1-9]\d{0,5}$/;
 
 /** What `npm run photos` prints in place of the alt text and the caption. */
-const PLACEHOLDER = /^\s*TODO\b/i;
+const PLACEHOLDER = /^\s*TODO/i;
 
 function failIn(slug: string, what: string): never {
   throw new Error(`Invalid <Gallery> in content/blog/${slug}.mdx: ${what}`);
@@ -102,18 +102,24 @@ export function postGallery(post: Post) {
       );
       // The photo is its own widest variant, as the command prints it; the
       // manifest must list it, or the build fails here.
-      variantsOf(src);
-      const resolve = (sizes: string) =>
-        photoProps({
+      const variants = variantsOf(src);
+      // Next labels each candidate with the width it was asked for; the
+      // browser must be told the width each file really has, or a phone
+      // fetches the 1600 px file as if it were 828 px wide.
+      const srcSet = variants.map((v) => `${v.src} ${v.width}w`).join(", ");
+      const resolve = (sizes: string) => ({
+        ...photoProps({
           src,
           alt: "",
           width,
           height,
           sizes,
           style: { color: "inherit" },
-        });
+        }),
+        srcSet,
+      });
       photos.push({
-        image: resolve("(min-width: 768px) 56rem, 100vw"),
+        image: resolve("(min-width: 768px) 56rem, calc(100vw - 2rem)"),
         thumb: resolve("(min-width: 768px) 4.5rem, 3rem"),
         alt,
         caption,
