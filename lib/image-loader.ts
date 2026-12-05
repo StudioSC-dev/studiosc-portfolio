@@ -53,7 +53,14 @@ interface PostManifest {
  */
 export function postVariantsOf(src: string, root = process.cwd()): Variant[] {
   const slug = /^\/blog\/([a-z0-9]+(?:-[a-z0-9]+)*)\/[^/]+$/.exec(src)?.[1];
-  const file = slug && path.join(root, "public/blog", slug, "photos.json");
+  const file =
+    slug &&
+    path.join(
+      /*turbopackIgnore: true*/ root,
+      "public/blog",
+      slug,
+      "photos.json"
+    );
   if (!file || !existsSync(file)) unsupported(src);
   const { photos } = JSON.parse(readFileSync(file, "utf8")) as PostManifest;
   const entry = Object.values(photos).find((p) =>
