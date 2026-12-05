@@ -180,7 +180,11 @@ export async function siteContext(
   await ctx.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin === origin && FONT_FILE.test(url.pathname)) {
-      const response = await route.fetch();
+      // On a socket of its own: a kept-alive one the server closed while the
+      // runner was busy is reused and hangs up (PRV-39).
+      const response = await route.fetch({
+        headers: { ...route.request().headers(), connection: "close" },
+      });
       const body = await response.body();
       if (response.ok()) fonts.set(url.href, sha256(body));
       return route.fulfill({ response, body });
