@@ -88,3 +88,14 @@ PRV-16
      the visual look only: layout, spacing, type, colour, copy, image frames, section order, visible motion and
      both themes. It does not cover demo behaviour or exact easing. A width that no board draws is skipped and
      listed in the PR for QA. T: `photos.spec.ts › PRV-16 fidelity rows`.
+
+## Amendment (orchestrator, 2026-12-05)
+
+- **Scope test.** `photos.spec.ts › changes stay within PRV-16 scope` also allows `docs/tickets/PRV-16.md`, plus every path named under "Corrections" below.
+- **Corrections (orchestrator-approved, mechanical; found by checking this ticket, written 2026-11-24, against main at 8467e44).**
+  1. The MDX component registry is the inline `components` object in `app/blog/[slug]/page.tsx`; there is no separate registry file. That file is in scope, limited to registering `Gallery` and `Photo`, dropping `SocialPost`, and the life-post layout in correction 6.
+  2. Dropping `SocialPost` also changes `components/blog/ClientComponents.tsx`, the only other file that mentions it, limited to that export.
+  3. Removing PRV-1's `marathon post embeds as links` scenario also removes what only it used in `e2e/guards.spec.ts` (the `marathonCard` import and any import no other test needs), and deletes `e2e/fixtures/marathon-card.json`.
+  4. PRV-10's Gallery draws the profile frame (40 rem wide, 1.25 rem above). `pages-post-life-*` draws 56 rem wide and 2.5 rem above, labelled "Gallery", with `data-board-section`. `components/gallery/Gallery.tsx` takes optional props for those, and the profile output stays byte-identical. The server wrapper that reads `<Gallery>`/`<Photo>` is `components/gallery/PostGallery.tsx`.
+  5. PRV-8's `scripts/photos/core.ts` enlarges a narrow source to each width. This ticket never makes a variant wider than its source, so `writeVariants` gains an opt-in `enlarge: false`; site photos keep enlarging. The post variant manifest is `public/blog/<slug>/photos.json`, and `lib/image-loader.ts` reads it for `/blog/<slug>/...` sources only.
+  6. The board draws a life post's article at the full 75 rem measure (text 46 rem, gallery 56 rem, no rail), and its text at 1.125 rem/1.875 rem from 768 px, with the "Valentines date idea" list as drawn (struck-through "Steak night?" and a bold "Run a full marathon", each with an icon and a visually hidden No/Yes). The post's emoji lines and "(Swipe right to see her enjoying the cold plunge)" line, which only made sense for the Instagram carousel, change to match the board; the board wins.
