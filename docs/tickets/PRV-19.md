@@ -63,3 +63,20 @@ Orchestrator-approved corrections (mechanical, none changes what the ticket deli
 - **Node.** CI runs Node 20, so `pdfjs-dist` is pinned to 4.10.38 (`engines` node >=20), not the 6.x line.
 - **Local-only scenarios.** AC1's comparison with the owner's inputs and AC3's private-list check read local files (`PREFLIGHT_PRIVATE_LIST` and the two input PDFs, named by `CV_SOURCE_SETH` and `CV_SOURCE_CHRISTINE`). They run where `CI` is unset and fail there if an input is missing. In CI the same checks run against synthetic inputs, as AC3 says.
 - **Seth's CV input (owner, 2026-12-05):** the downloadable CV is the 2026-12-05 general CV (Info cleaned to Title only per AC4; content unchanged). It replaces the 2026-11-20 file as `CV_SOURCE_SETH`; AC1's title, page count and per-page text comparison runs against the original file.
+
+## Plants (2026-12-05)
+
+Each new check was shown failing against broken code, then the code was restored and the check passed.
+
+- A preflight that never matches: `no street address` fails on `a matching literal fails` and `a literal split across a line break`.
+- A cleaner that returns its input: `no PDF metadata` fails on the Author and Producer, orphaned Info and XMP cases.
+- The raw 2026-12-05 input published as `seth.pdf` and Seth's CV as `christine.pdf`: `no PDF metadata` fails for `seth.pdf`, and `CVs served` fails for `christine.pdf` (text differs from her input).
+- A private list naming "Makati City": `passes the owner's private list` fails for both PDFs.
+- Christine's `ready` flag off: `CV links appear` (both routes, her profile, the people file), `changes stay within PRV-19 scope` and `PRV-19 fidelity rows` all fail.
+- A stray file and a third PDF: `changes stay within PRV-19 scope` fails.
+- `PRV-19` missing from `merged.json`: `changes stay within PRV-19 scope` and `PRV-19 fidelity rows` fail.
+
+## Known gaps
+
+- The owner's private list is not in the repo and was not available to the writer. The local scenarios (`CVs served` input comparison, `passes the owner's private list`) ran with a stand-in list of address fragments; the owner runs them against the real list.
+- Fidelity covers 1440 and 390 only; a width no board draws is skipped and listed as `undrawn (QA)` in the run's annotations.
