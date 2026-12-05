@@ -26,6 +26,7 @@ import { describe as describeFailure } from "../scripts/boards/compare";
 import { stateName, type Sections } from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
 import { checkImage } from "../scripts/image-metadata";
+import siteLoader from "../lib/image-loader";
 import { parsePhoto } from "../components/gallery/PostGallery";
 import { runPhotos } from "../scripts/photos/cli";
 import {
@@ -599,7 +600,7 @@ async function fixtureRepo(label: string) {
 function writeFixturePost(repo: string, gallery: string) {
   writeFileSync(
     path.join(repo, "content/blog", `${FIXTURE_SLUG}.mdx`),
-    read(FIXTURE_POST).replace("__GALLERY__", gallery)
+    read(FIXTURE_POST).replace("GALLERY-HERE", gallery)
   );
 }
 
@@ -1284,10 +1285,10 @@ test.describe("gallery as drawn", () => {
         `const [src, ...widths] = process.argv.slice(2);\n` +
         `console.log(JSON.stringify(widths.map((w) => imageLoader({ src, width: Number(w) }))));\n`
     );
-    const request = (src: string, widths: number[]) =>
+    const request = (src: string, widths: number[], cwd = work) =>
       JSON.parse(
         spawnSync(TSX, [script, src, ...widths.map(String)], {
-          cwd: work,
+          cwd,
           encoding: "utf8",
           env: cleanEnv({ NODE_NO_WARNINGS: "1" }),
         }).stdout
@@ -1303,7 +1304,7 @@ test.describe("gallery as drawn", () => {
     const chair = marathonManifest().photos["holly-chair"].variants;
     expect(chair.map((v) => v.width)).toEqual([800, 1200]);
     expect(
-      request("/blog/first-marathon/holly-chair-1600.webp", [800, 1200])
+      request("/blog/first-marathon/holly-chair-1600.webp", [800, 1200], ROOT)
     ).toEqual(chair.map((v) => v.src));
     // A source that is not a listed variant is not served.
     const unknown = spawnSync(
@@ -1594,13 +1595,12 @@ test("changes stay within PRV-16 scope", async ({
   const baseManifest = showJson<{
     images: Record<string, { variants: { src: string; width: number }[] }>;
   }>(base, "scripts/photos/manifest.json");
-  const { default: imageLoader } = await import("../lib/image-loader");
   for (const [key, entry] of Object.entries(baseManifest.images))
     for (const width of [16, 64, 400, 401, 800, 801, 1200, 3840]) {
       const expected =
         entry.variants.find((v) => v.width >= width) ??
         entry.variants[entry.variants.length - 1];
-      expect(imageLoader({ src: key, width }), `${key} at ${width}`).toBe(
+      expect(siteLoader({ src: key, width }), `${key} at ${width}`).toBe(
         expected.src
       );
     }
