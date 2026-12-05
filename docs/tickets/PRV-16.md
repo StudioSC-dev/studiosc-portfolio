@@ -122,3 +122,18 @@ Each new check was shown failing against broken code, then the code was reverted
 - `photos.spec › changes stay within PRV-16 scope`: a stray `README.md` commit.
 - `fidelity.spec` rows `post-life/more`: the empty cells in `PostMore.tsx` removed (box height 190, expected 210).
 - `writing.spec › still, and old specs pass`: `opacity-0` on the gallery caption.
+
+## Audit fixes (Sol, diff audit at fbc1902) and their plants
+
+Each new check failed against broken code and passed on the fix.
+
+- Wide photo offered at its real width (`PostGallery` srcset and sizes): `twelve wide photos › a 390 px screen at 2.15x loads the 800 px file` and the other width and density cases. Plant: the srcset override removed.
+- Symbolic links on the output path refused: `clear refusals › a symbolic link at the …` (3 cases). Plant: the check off.
+- Atomic publish and lock: `a failed publish leaves the folder and manifest as they were`, `a failed first publish leaves nothing behind`, `a run refuses while another is publishing the same post`, `overlapping runs never drop each other's photos`. Plants: the restore of the old folder removed; the lock off.
+- `TODO` prefix: `gallery props checked` cases for alt and caption (joined to a word, underscore, lower case, after spaces) and the control `TODO away from the start of a value passes`. Plant: the word boundary restored.
+- Thumbnails fit narrow screens: `twelve wide photos › the gallery fits a … px screen` and `the marathon gallery fits a … px screen`. Plant: wrapping removed. A first version put a Tailwind class against a `${`, which dropped `md:gap-2`; the strip now builds its classes with an array join.
+- Real CLI checker: `the real checker rejects a generated photo that carries metadata`. Plant: the default checker replaced by an empty one.
+- Each photo shows its own file: `snippet renders`. Plant: every photo given the first photo's srcset.
+- Both sides of the crossfade: `gallery as drawn › … with standard motion`. Plant: the fade on the active layer only.
+- Scope fixtures: `changes stay within PRV-16 scope`. Plant: a stray `e2e/fixtures/perf-baseline.json` edit.
+- Merge base: `changes stay within PRV-16 scope` with main's tip as the PR base. Plant: comparing with the tip.
