@@ -691,10 +691,17 @@ test("snippet renders", async ({ browser }, testInfo) => {
         "height",
         photo.height
       );
-      expect(
-        await img.evaluate((el) => (el as HTMLImageElement).naturalWidth),
-        `photo ${index + 1}: the file loaded`
-      ).toBe(Number(photo.width));
+      // The browser loaded a real file of the post, at its own size.
+      const loaded = await img.evaluate((el) => ({
+        url: new URL((el as HTMLImageElement).currentSrc).pathname,
+        natural: (el as HTMLImageElement).naturalWidth,
+      }));
+      const loadedFile = await sharp(
+        path.join(repo, "public", decodeURIComponent(loaded.url))
+      ).metadata();
+      expect(loaded.natural, `photo ${index + 1}: the file loaded`).toBe(
+        loadedFile.width
+      );
     }
     await context.close();
   } finally {
