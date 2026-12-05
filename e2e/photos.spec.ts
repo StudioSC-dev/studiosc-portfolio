@@ -691,17 +691,19 @@ test("snippet renders", async ({ browser }, testInfo) => {
         "height",
         photo.height
       );
-      // The browser loaded a real file of the post, at its own size.
+      // The browser loaded a real file of the post (naturalWidth follows the
+      // srcset density, so it is not compared with the file's own width).
       const loaded = await img.evaluate((el) => ({
         url: new URL((el as HTMLImageElement).currentSrc).pathname,
+        decoded: (el as HTMLImageElement).complete,
         natural: (el as HTMLImageElement).naturalWidth,
       }));
-      const loadedFile = await sharp(
-        path.join(repo, "public", decodeURIComponent(loaded.url))
-      ).metadata();
-      expect(loaded.natural, `photo ${index + 1}: the file loaded`).toBe(
-        loadedFile.width
-      );
+      expect(loaded.decoded, `photo ${index + 1}: complete`).toBe(true);
+      expect(loaded.natural, `photo ${index + 1}: decoded`).toBeGreaterThan(0);
+      expect(
+        existsSync(path.join(repo, "public", decodeURIComponent(loaded.url))),
+        `photo ${index + 1}: ${loaded.url}`
+      ).toBe(true);
     }
     await context.close();
   } finally {
