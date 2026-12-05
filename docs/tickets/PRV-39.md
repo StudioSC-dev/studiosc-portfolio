@@ -23,3 +23,21 @@ PRV-39
 - **Known gaps (ticket audit, 2 rounds, final fix pass 2026-12-05):**
   - Round 2's first point, that Evidence doesn't name the four tests, is refuted. Evidence items 1–4 give each test's file and full title. The AC now point at them explicitly.
   - AC1's load is the shared machine as it actually runs, not a synthetic load generator. A pass under lighter load than a later ui-verify run is possible.
+
+## Amendment (orchestrator, 2026-12-05)
+
+- **Scope.** One app change is allowed: `components/range/fragments/turntable/Demo.tsx` records the turntable's held angle once its pause has taken hold, not at the click. The pause takes hold a frame after the click, so a reopened plate drew the cube one frame (16.67 ms, about 0.43°) behind where it had visibly stopped. That is a real defect, and fixing it makes visitors see what they should. Nothing else in the app changes.
+- **AC4.** The PR base and head builds are identical except for the chunk(s) and server HTML that contain the turntable, and `guards.spec › JS within baseline` passes.
+
+## Root causes
+
+One row per failure of each test named in Evidence, in the PRV-9 ui-verify run and the clean `8467e44` run. On a quiet host (1-minute load about 2.5) all four pass at `e612936` when run on their own, so each failure depends on the host's load.
+
+| Test | Run | Root cause | Fix |
+| --- | --- | --- | --- |
+| `e2e/fidelity-harness.spec.ts › fidelity harness › runs from an empty cache, regenerates exactly, refuses a mismatched runtime` | PRV-9 | The nested fixture run's `fx/gallery` motion. Motion is taken while the photo's 300 ms fade-in has not yet begun (still pending, or at its first instant), so the photo is at opacity 0, is no key, and its fade goes to `frame:0`. Taken straight after the click, a probe gives exactly that pair every time; with the capture's waits on a quiet host the fade is 50 to 117 ms in and keyed right. | `8d94f62` |
+| `e2e/fidelity-harness.spec.ts › fidelity harness › runs from an empty cache, regenerates exactly, refuses a mismatched runtime` | 8467e44 | The fixture regen's click on "Two" passed every actionability check and its input was then not acknowledged within the capture's 5 s click timeout. | left alone: the renderer was starved (that run was about 27 times slower than a quiet host: the rows test took 124 s against 4.5 s); no defect in the capture or the board was found, and a longer click timeout would be a bigger tolerance with no measured reason. |
+| `e2e/fidelity-harness.spec.ts › fidelity harness › a rows row still reports each kind of drift` | both | The synthetic list's capture (`listCapture`) took motion and measured 50 ms after `animate()`. When no frame was drawn in those 50 ms the fade was still at its first instant, so the animated title sat at opacity 0: it dropped out of the copy, keys and rows, and its fade went to the row. Which page lost its title varied run to run. | `8d94f62`, `56b820c` |
+| `e2e/lab.spec.ts › turntable` | both | An app defect. The Pause handler stored the cube's angle at the click, but the CSS pause takes hold a frame later, so a reopened plate drew the cube 16.67 ms (about 0.43°) behind where it had stopped; a probe saw that in 10 of 10 runs. The test passed only when it read the stopped angle before the pause took hold. | `3015907`, `65de4b0` |
+| `e2e/profiles.spec.ts › PRV-10 fidelity rows` | PRV-9 | The same as the first row: the gallery's 200 ms fade-in had not begun when motion was taken, so `image:1`'s fade went to `frame:0`. | `8d94f62` |
+| `e2e/profiles.spec.ts › PRV-10 fidelity rows` | 8467e44 | `route.fetch: socket hang up` on a font. The capture fetched fonts through Playwright's kept-alive agent, and `next start` closes an idle socket after 5 s: a socket the server had closed while the runner was busy was reused. | `d39a9be` |
