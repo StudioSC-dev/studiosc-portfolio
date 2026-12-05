@@ -18,17 +18,60 @@ const contactFormSchema = z.object({
   website: z.string().optional(),
 });
 
+/** What a native form post carried, kept only to put back in the retry form. */
+interface Submitted {
+  name: string;
+  email: string;
+  need: string;
+  message: string;
+}
+
+const escapeHtml = (value: string) =>
+  value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const NEEDS = [
+  ["full-stack", "Build something new"],
+  ["qa", "Test something you already have"],
+  ["full-cycle", "Both"],
+] as const;
+
+/** The form again, with what the visitor typed (escaped), posting to the same place. */
+function retryForm(values: Submitted) {
+  const radios = NEEDS.map(
+    ([value, label]) =>
+      `<p><label><input type="radio" name="need" value="${value}"${
+        values.need === value ? " checked" : ""
+      }> ${label}</label></p>`
+  ).join("");
+  return (
+    '<form method="post" action="/api/contact">' +
+    `<p><label>Your name<br><input type="text" name="name" value="${escapeHtml(values.name)}"></label></p>` +
+    `<p><label>Email<br><input type="text" name="email" value="${escapeHtml(values.email)}"></label></p>` +
+    `<fieldset><legend>What do you need?</legend>${radios}</fieldset>` +
+    `<p><label>The project or idea<br><textarea name="message" rows="6">${escapeHtml(values.message)}</textarea></label></p>` +
+    '<p><button type="submit">Send message</button></p></form>'
+  );
+}
+
 /**
  * A form that is submitted before the page's script has attached (or with
  * script off) posts form-encoded fields. Those get a small plain page back,
- * never a redirect that could carry the enquiry in a URL.
+ * never a redirect, and never the enquiry in a URL. A failure page carries
+ * the form again with the visitor's own words in it.
  */
-function plainPage(text: string, status: number) {
+function plainPage(text: string, status: number, retry?: Submitted) {
   const html =
     '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
     "<title>StudioSC</title></head><body><main>" +
-    `<p>${text}</p><p><a href="/contact">Back to the contact page</a></p>` +
+    `<p>${text}</p>` +
+    (retry ? retryForm(retry) : "") +
+    '<p><a href="/contact">Back to the contact page</a></p>' +
     "</main></body></html>";
   return new Response(html, {
     status,
@@ -38,7 +81,7 @@ function plainPage(text: string, status: number) {
 
 const formField = (data: FormData, key: string) => {
   const value = data.get(key);
-  return typeof value === "string" && value !== "" ? value : undefined;
+  return typeof value === "string" ? value : "";
 };
 
 export async function POST(request: Request) {
@@ -46,12 +89,28 @@ export async function POST(request: Request) {
   const isForm =
     contentType.includes("application/x-www-form-urlencoded") ||
     contentType.includes("multipart/form-data");
+  let submitted: Submitted | undefined;
+  let honeypot = "";
   const reply = (
     json: Record<string, unknown>,
     status: number,
     text: string
-  ) => (isForm ? plainPage(text, status) : NextResponse.json(json, { status }));
+  ) =>
+    isForm
+      ? plainPage(text, status, status === 200 ? undefined : submitted)
+      : NextResponse.json(json, { status });
   try {
+    if (isForm) {
+      const data = await request.formData();
+      submitted = {
+        name: formField(data, "name"),
+        email: formField(data, "email"),
+        need: formField(data, "need"),
+        message: formField(data, "message"),
+      };
+      honeypot = formField(data, "website");
+    }
+
     const ip = request.headers.get("x-forwarded-for")?.split(",")[0].trim();
     if (await isRateLimited(ip ?? "unknown")) {
       return reply(
@@ -62,14 +121,14 @@ export async function POST(request: Request) {
     }
 
     let body: unknown;
-    if (isForm) {
-      const data = await request.formData();
+    if (isForm && submitted) {
+      const blank = (value: string) => (value === "" ? undefined : value);
       body = {
-        name: formField(data, "name"),
-        email: formField(data, "email"),
-        service: formField(data, "need"),
-        projectGoals: formField(data, "message"),
-        website: formField(data, "website"),
+        name: blank(submitted.name),
+        email: blank(submitted.email),
+        service: blank(submitted.need),
+        projectGoals: blank(submitted.message),
+        website: blank(honeypot),
       };
     } else {
       body = await request.json();
@@ -125,7 +184,8 @@ export async function POST(request: Request) {
     });
 
     if (error) {
-      console.error("Resend error:", error);
+      // Nothing the visitor sent goes in a log: the provider's message can echo it.
+      console.error("Resend error:", error.name);
       return reply(
         { error: "Failed to send email" },
         500,
@@ -147,7 +207,10 @@ export async function POST(request: Request) {
       );
     }
 
-    console.error("Contact form error:", error);
+    console.error(
+      "Contact form error:",
+      error instanceof Error ? error.name : typeof error
+    );
     return reply(
       { error: "Internal server error" },
       500,
