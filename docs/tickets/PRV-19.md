@@ -64,6 +64,17 @@ Orchestrator-approved corrections (mechanical, none changes what the ticket deli
 - **Local-only scenarios.** AC1's comparison with the owner's inputs and AC3's private-list check read local files (`PREFLIGHT_PRIVATE_LIST` and the two input PDFs, named by `CV_SOURCE_SETH` and `CV_SOURCE_CHRISTINE`). They run where `CI` is unset and fail there if an input is missing. In CI the same checks run against synthetic inputs, as AC3 says.
 - **Seth's CV input (owner, 2026-12-05):** the downloadable CV is the 2026-12-05 general CV (Info cleaned to Title only per AC4; content unchanged). It replaces the 2026-11-20 file as `CV_SOURCE_SETH`; AC1's title, page count and per-page text comparison runs against the original file.
 
+## Amendment (writer, after the Sol diff audit, 2026-12-05)
+
+Mechanical corrections from the audit, none changing what the ticket delivers:
+
+- **Pin.** `pdfjs-dist` is `4.10.38` exactly in `package.json` and the lockfile root (the amendment above already named that version; the caret range allowed a newer 4.x on a regenerated lock). `changes stay within PRV-19 scope` and the always-run `pdfjs-dist is pinned to the approved version` both check it.
+- **Inspector.** AC4's inspection now scans the file's bytes, not the parser's latest view: every revision, every object-stream member, the decoded bytes of every stream. It also fails a file that stores superseded or unreachable objects (a bare number such as an old indirect `/Length` excepted, since it holds nothing to read) and a stream it cannot decode. `cleanPdf` drops every object the catalog and the new Info do not reach.
+- **Preflight.** Text is extracted strictly (an object PDF.js cannot read fails the file), and the private list is also matched against every string stored in the file: the title, annotation text and link targets. A private list in UTF-16, with a byte-order mark or with a NUL byte is refused, as `scripts/privacy-scan.ts` refuses it.
+- **Output.** The command and the AC1 comparison print file names and fixed messages only: never a source path, a title, extracted text or a library's error text.
+- **AC5.** The lockfile check also compares everything outside `packages`. `e2e/profiles.spec.ts` is compared line for line with the amendment's allowed edits. Shared navigation is compared on every HTML page in the URL fixture, and a 308 is followed to a 200.
+- **AC6.** The fidelity test checks that `PRV-19` is in `merged.json` (the scope test pins that it is appended last), and lets the harness list a width no board draws as undrawn.
+
 ## Plants (2026-12-05)
 
 Each new check was shown failing against broken code, then the code was restored and the check passed.
@@ -79,4 +90,5 @@ Each new check was shown failing against broken code, then the code was restored
 ## Known gaps
 
 - The owner's private list is not in the repo and was not available to the writer. The local scenarios (`CVs served` input comparison, `passes the owner's private list`) ran with a stand-in list of address fragments; the owner runs them against the real list.
+- The orchestrator ran the local-only scenarios against the real private list on 2026-12-05 at 38acacd, with 14/14 passing. The audit-fix commits after that change the code those scenarios run (`scripts/pdf-clean.ts` and the AC1 and AC3 local tests), so they are rerun on the final head.
 - Fidelity covers 1440 and 390 only; a width no board draws is skipped and listed as `undrawn (QA)` in the run's annotations.
