@@ -64,8 +64,10 @@ export function postVariantsOf(
       slug,
       "photos.json"
     );
-  if (!file || !existsSync(file)) unsupported(src);
-  const { photos } = JSON.parse(readFileSync(file, "utf8")) as PostManifest;
+  if (!file || !existsSync(/*turbopackIgnore: true*/ file)) unsupported(src);
+  const { photos } = JSON.parse(
+    readFileSync(/*turbopackIgnore: true*/ file, "utf8")
+  ) as PostManifest;
   const entry = Object.values(photos).find((p) =>
     p.variants.some((v) => v.src === src)
   );
