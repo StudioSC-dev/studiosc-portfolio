@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -135,7 +136,8 @@ function tree(dir: string): Record<string, string> {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const full = path.join(current, entry.name);
       const key = path.relative(dir, full);
-      if (entry.isDirectory()) {
+      if (entry.isSymbolicLink()) found[key] = `link ${readlinkSync(full)}`;
+      else if (entry.isDirectory()) {
         found[key] = "dir";
         walk(full);
       } else found[key] = sha(full);
