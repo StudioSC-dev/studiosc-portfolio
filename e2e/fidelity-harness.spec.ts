@@ -8242,6 +8242,50 @@ test.describe("fidelity harness", () => {
     ]);
   });
 
+  test("D18b is the owner's signed rows-capped row", () => {
+    const boards = loadBoards(BOARDS);
+    const d18b = boards.deviations.find((d) => d.id === "D18b");
+    expect(d18b, "D18b in the committed register").toBeDefined();
+    expect(d18b).toEqual({
+      id: "D18b",
+      section: ["case/posts"],
+      state: ["default", "default-rm"],
+      width: ["1440", "390"],
+      theme: ["light", "dark"],
+      property: "rows-capped",
+      board: "ol > li",
+      built: "ol > li",
+      from: "case-study posts panels hold posts published after the boards were drawn; the count follows the real posts and each shown post must look like a board row (owner, 2026-12-05)",
+      accepted: "owner, 2026-12-05",
+      expires: null,
+    });
+    expect(isAccepted(d18b!)).toBe(true);
+    // In force for the case panel in each state, width and theme it names,
+    // and only there; D18 is still the blog lists' one rows row.
+    const active = activeDeviations(boards.deviations, boards.merged);
+    for (const state of ["default", "default-rm"])
+      for (const width of ["1440", "390"])
+        for (const theme of ["light", "dark"]) {
+          const where = { state, width, theme };
+          expect(
+            listRowsFor(active, "case/posts", where).map((d) => d.id)
+          ).toEqual(["D18b"]);
+          expect(
+            listRowsFor(active, "blog-work/list", where).map((d) => d.id)
+          ).toEqual(["D18"]);
+        }
+    expect(
+      listRowsFor(active, "case/posts", {
+        state: "default",
+        width: "768",
+        theme: "light",
+      })
+    ).toEqual([]);
+    expect(boards.deviations.find((d) => d.id === "D18")?.property).toBe(
+      "rows"
+    );
+  });
+
   test("a rows-capped row holds a panel's newest posts in the board's rows", async ({
     browser,
   }) => {
