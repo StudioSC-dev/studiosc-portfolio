@@ -10233,6 +10233,7 @@ async function listCapture(
           window as unknown as {
             __fidelity: {
               motionStart(): void;
+              motionBegun(): Promise<void>;
               motionTake(s: unknown): Motion[];
               measure(s: unknown): Capture;
             };
@@ -10254,6 +10255,10 @@ async function listCapture(
               id: "fade",
             });
         await new Promise((r) => setTimeout(r, 50));
+        // A fade not yet begun holds its element at opacity 0, out of the
+        // keys, the copy and the rows: on a starved host 50 ms can pass
+        // without a frame (PRV-39).
+        await f.motionBegun();
         const motion = f.motionTake(spec);
         const cap = f.measure(spec);
         cap.rows.n = { ...cap.rows.n!, order: 1 };
