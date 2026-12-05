@@ -1,25 +1,28 @@
 import {
-  mkdtempSync,
   cpSync,
-  rmSync,
+  existsSync,
+  mkdtempSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, test, type Browser, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Browser,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import { PEOPLE } from "../content/people";
+import { regen } from "../scripts/boards-regen";
 import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
-import {
-  packSpec,
-  readSpec,
-  sha256,
-  unpackSpec,
-  type Manifest,
-} from "../scripts/boards/model";
-import { git, prRange, ROOT, type PrRange } from "./support/git";
+import { sha256, unpackSpec, type Manifest } from "../scripts/boards/model";
+import { git, gitBuffer, prRange, ROOT, type PrRange } from "./support/git";
 
 /**
  * PRV-38: /seth follows the owner's CV of 2026-12-05. The text on the page
@@ -126,15 +129,33 @@ test.describe("copy follows the CV", () => {
         await page.setViewportSize(SIZES[width]);
         await page.emulateMedia({ colorScheme: theme });
         await page.goto("/seth");
+        // The theme really applied: the page's own attribute, and the
+        // browser's scheme, both match the case.
+        await expect(page.locator("html"), "the applied theme").toHaveAttribute(
+          "data-theme",
+          theme
+        );
+        expect(
+          await page.evaluate(
+            () => matchMedia("(prefers-color-scheme: dark)").matches
+          ),
+          "the emulated scheme"
+        ).toBe(theme === "dark");
 
-        await expect(
+        // Each text is the whole text of its element and is on screen.
+        const shown = async (locator: Locator, text: string, label: string) => {
+          await expect(locator, label).toHaveText(text);
+          await expect(locator, `${label} is visible`).toBeVisible();
+        };
+        await shown(
           page.getByText(HEADLINE, { exact: true }),
+          HEADLINE,
           "the headline"
-        ).toHaveCount(1);
+        );
         await expect(
           page.getByText(HEADLINE, { exact: true }),
-          "the headline is visible"
-        ).toBeVisible();
+          "one headline"
+        ).toHaveCount(1);
         await expect(
           page.getByText(OLD_HEADLINE),
           "the old headline"
@@ -146,16 +167,9 @@ test.describe("copy follows the CV", () => {
         await expect(jobs, "three jobs").toHaveCount(JOBS.length);
         for (const [i, job] of JOBS.entries()) {
           const row = jobs.nth(i);
-          await expect(row.locator("h3"), `${job.title} title`).toHaveText(
-            job.title
-          );
-          await expect(row.locator("div > p"), `${job.title} dates`).toHaveText(
-            job.dates
-          );
-          await expect(
-            row.locator(":scope > p"),
-            `${job.title} text`
-          ).toHaveText(job.text);
+          await shown(row.locator("h3"), job.title, `${job.title} title`);
+          await shown(row.locator("div > p"), job.dates, `${job.title} dates`);
+          await shown(row.locator(":scope > p"), job.text, `${job.title} text`);
         }
 
         const cards = page.locator(
@@ -164,15 +178,16 @@ test.describe("copy follows the CV", () => {
         await expect(cards, "four client cards").toHaveCount(CLIENTS.length);
         for (const [i, name] of CLIENTS.entries()) {
           const card = cards.nth(i);
-          await expect(card.locator("h3"), `${name} card`).toHaveText(name);
+          await shown(card.locator("h3"), name, `${name} card`);
           await expect(
             card.locator("dt", { hasText: /^Role$/ }),
             `${name} has one Role`
           ).toHaveCount(1);
-          await expect(
+          await shown(
             card.locator("dt:text-is('Role') + dd"),
+            ROLE,
             `${name} role`
-          ).toHaveText(ROLE);
+          );
         }
       });
 });
@@ -180,15 +195,22 @@ test.describe("copy follows the CV", () => {
 // ---------------------------------------------------------------------------
 // AC2: the numbers.
 
-/** A numeric expression: "1K+", "99.9%", "$300K", "24/7", "5 minutes". */
+/**
+ * A whole numeric expression: "1K+", "99.9%", "$300K", "24/7", "5 minutes",
+ * with any sign in front. It never starts or ends inside a longer word or
+ * number, so "11K+", "-5 minutes" and "5 minutesx" are read as themselves.
+ */
 const NUMBER =
-  /\$?\d+(?:\.\d+)?(?:[KM]\+|[KM]\b|\+|%|\/\d+)?(?: (?:minutes?|seconds?))?/g;
+  /(?<![A-Za-z0-9])[-+\u2212\u2013]?\$?\d+(?:[.,]\d+)*(?:[KMB]?\+|[KMB]\b|%|\/\d+)?(?: (?:minutes?|seconds?))?(?![A-Za-z0-9])/g;
 
 interface Metrics {
   strings: string[];
 }
 const metrics = JSON.parse(read(FIXTURE)) as Metrics;
 const numbersIn = (text: string) => text.match(NUMBER) ?? [];
+/** Digits left over once every expression is taken out: a number the pattern could not read. */
+const strayDigits = (text: string) =>
+  text.replace(NUMBER, "").match(/\d+/g) ?? [];
 
 test.describe("numbers come from the CV", () => {
   test("the fixture holds exactly the CV strings", () => {
@@ -214,12 +236,35 @@ test.describe("numbers come from the CV", () => {
     ).toEqual(["5 minutes", "3 seconds", "$300K", "99.9%", "24/7", "1K+"]);
   });
 
+  // Controls: a changed expression is read whole, so it is not an approved one.
+  const CONTROLS: [string, string[]][] = [
+    ["cut from -5 minutes", ["-5 minutes"]],
+    ["cut from 15 minutes", ["15 minutes"]],
+    ["serving 11K+ agents", ["11K+"]],
+    ["serving 21K+ agents", ["21K+"]],
+    ["saving $3000K", ["$3000K"]],
+    ["after 5 minutesx", ["5"]],
+  ];
+  for (const [sentence, wanted] of CONTROLS)
+    test(`control: "${sentence}" is read as ${wanted.join(" and ")}`, () => {
+      expect(numbersIn(sentence)).toEqual(wanted);
+      for (const w of wanted) expect(metrics.strings).not.toContain(w);
+    });
+
+  test("control: a number the pattern cannot read is reported", () => {
+    expect(strayDigits("about x5 minutes")).toEqual(["5"]);
+  });
+
   // The numbers in the sentences the page is built from.
   const seth = PEOPLE.find((p) => p.id === "seth")!;
   const all = seth.profile.highlights.flatMap((h) => numbersIn(h.text));
   for (const expression of all)
     test(`"${expression}" is a CV string`, () => {
       expect(metrics.strings).toContain(expression);
+    });
+  for (const h of seth.profile.highlights)
+    test(`${h.title}: no number is left unread`, () => {
+      expect(strayDigits(h.text)).toEqual([]);
     });
 
   test("every CV string is used, and the page carries the same sentences", async ({
@@ -324,53 +369,79 @@ test("PRV-38 fidelity rows", async ({ browser }, testInfo) => {
         description: describeFailure(hit[0]),
       });
     }
+});
 
-  // Plant 2, in a board: the same key's reference colour changed in a copy.
+// Plant 2, in a board: the board's own HTML changes, its pin follows, and the
+// board is regenerated (in a scratch copy of docs/boards) before the site is
+// compared with it. It needs the pinned canvas runtime, which CI does not have.
+const RUNTIME_CACHE = path.join(
+  ROOT,
+  process.env.BOARDS_CACHE || ".cache/boards"
+);
+const PLANT_BOARD = "pages-seth-phone.dc.html";
+const PLANT_TITLE = "Tech Lead, First Mate Technologies";
+
+test("PRV-38 fidelity rows, board plant regenerated", async ({
+  browser,
+}, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(3_600_000);
+  test.skip(
+    !existsSync(path.join(RUNTIME_CACHE, "support.js")),
+    "regenerating a board needs the pinned canvas runtime in the boards cache"
+  );
+  const baseURL = String(testInfo.project.use.baseURL);
   const copy = mkdtempSync(path.join(tmpdir(), "prv-38-boards-"));
   try {
     cpSync(path.join(ROOT, BOARDS), copy, { recursive: true });
-    const spec = readSpec(path.join(copy, "spec.json"));
-    // Every undrawn-in-motion state of the row: "default", and "default"
-    // before a deviation expires ("default+pre-D5"), in both themes.
-    let planted = 0;
-    for (const name of SETH_BOARDS)
-      for (const [captureKey, capture] of Object.entries(
-        spec.boards[name].captures
-      )) {
-        if (!/^(light|dark)\/default(\+[^/]*)?$/.test(captureKey)) continue;
-        const key = capture.rows[PLANT_ROW]?.keys.find(
-          (k) => k.key === PLANT_KEY
-        );
-        if (!key) continue;
-        key.color = PLANT_COLOR;
-        planted++;
-      }
-    expect(planted, "captures planted").toBeGreaterThanOrEqual(4);
-    writeFileSync(path.join(copy, "spec.json"), packSpec(spec));
+    const file = path.join(copy, PLANT_BOARD);
+    const html = readFileSync(file, "utf8");
+    const heading = new RegExp(`(<h3 style="[^"]*)(">${PLANT_TITLE}</h3>)`);
+    expect(heading.test(html), "the job title's heading is in the board").toBe(
+      true
+    );
+    const planted = html.replace(heading, "$1 color: #c80000;$2");
+    expect(planted, "the board changed").not.toBe(html);
+    writeFileSync(file, planted);
+    const manifestFile = path.join(copy, "manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestFile, "utf8")) as Manifest;
+    manifest.boards[PLANT_BOARD].sha256 = sha256(Buffer.from(planted));
+    writeFileSync(manifestFile, JSON.stringify(manifest, null, 2) + "\n");
+    await regen({
+      dir: copy,
+      boards: [PLANT_BOARD],
+      cache: RUNTIME_CACHE,
+      log: () => {},
+    });
+
     const boarded = await checkSite({
       dir: copy,
       baseURL,
       browser,
-      only: { ...only, rows: [PLANT_ROW] },
+      only: {
+        rows: [PLANT_ROW],
+        states: ["default"],
+        rm: false,
+        widths: ["390"],
+      },
     });
-    for (const width of WIDTHS)
-      for (const theme of THEMES) {
-        const hit = boarded.failures.filter(
-          (f) =>
-            f.section === PLANT_ROW &&
-            f.property === `key ${PLANT_KEY} color` &&
-            f.width === String(width) &&
-            f.theme === theme
-        );
-        expect(hit, `the board plant at ${width} ${theme}`).toHaveLength(1);
-        expect(hit[0].expected, `the board plant at ${width} ${theme}`).toBe(
-          PLANT_COLOR
-        );
-        testInfo.annotations.push({
-          type: "board plant",
-          description: describeFailure(hit[0]),
-        });
-      }
+    for (const theme of THEMES) {
+      const hit = boarded.failures.filter(
+        (f) =>
+          f.section === PLANT_ROW &&
+          f.property === `key ${PLANT_KEY} color` &&
+          f.width === "390" &&
+          f.theme === theme
+      );
+      expect(hit, `the board plant at 390 ${theme}`).toHaveLength(1);
+      expect(hit[0].expected, `the board plant at 390 ${theme}`).toBe(
+        PLANT_COLOR
+      );
+      testInfo.annotations.push({
+        type: "board plant",
+        description: describeFailure(hit[0]),
+      });
+    }
   } finally {
     rmSync(copy, { recursive: true, force: true });
   }
@@ -401,23 +472,113 @@ const outsideScope = (changes: [string, string][]) =>
     )
     .map(([s, f]) => `${s} ${f}`);
 
-const squash = (s: string) => s.replace(/\s+/g, "");
-
 /** `text` with every ticket replacement applied, each found as often as expected. */
-function replaced(text: string, squashed: boolean) {
-  const out = {
-    text: squashed ? squash(text) : text,
-    problems: [] as string[],
-  };
+function replaced(text: string) {
+  const out = { text, problems: [] as string[] };
   for (const [from, to, count] of REPLACEMENTS) {
-    const a = squashed ? squash(from) : from;
-    const b = squashed ? squash(to) : to;
-    const found = out.text.split(a).length - 1;
+    const found = out.text.split(from).length - 1;
     if (found !== count)
       out.problems.push(`${from}: found ${found}, wanted ${count}`);
-    out.text = out.text.split(a).join(b);
+    out.text = out.text.split(from).join(to);
   }
   return out;
+}
+
+/**
+ * A TypeScript source as comparable pieces: each comment and string literal
+ * exactly as written, and the code between them with its whitespace (which
+ * prettier lays out) squeezed out.
+ */
+function pieces(source: string): string[] {
+  const literal =
+    /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
+  const out: string[] = [];
+  let at = 0;
+  for (const m of source.matchAll(literal)) {
+    out.push(source.slice(at, m.index).replace(/\s+/g, ""));
+    out.push(m[0]);
+    at = m.index + m[0].length;
+  }
+  out.push(source.slice(at).replace(/\s+/g, ""));
+  return out;
+}
+
+/** What differs in content/people.ts from the base beyond the ticket's replacements. */
+function peopleProblems(base: string, head: string): string[] {
+  const problems: string[] = [];
+  const was = pieces(base);
+  for (const [from, to, count] of REPLACEMENTS) {
+    const whole = `"${from}"`;
+    const found = was.filter((x) => x === whole).length;
+    if (found !== count)
+      problems.push(`${from}: a whole string ${found} times, wanted ${count}`);
+    for (let i = 0; i < was.length; i++)
+      if (was[i] === whole) was[i] = `"${to}"`;
+  }
+  const now = pieces(head);
+  if (now.length !== was.length)
+    problems.push(`${now.length} pieces, wanted ${was.length}`);
+  for (let i = 0; i < Math.min(now.length, was.length); i++)
+    if (now[i] !== was[i]) {
+      problems.push(`piece ${i} differs: ${now[i].slice(0, 80)}`);
+      break;
+    }
+  return problems;
+}
+
+/** The PR's own changes: the head against where it left the base. */
+const forkOf = (base: string, head: string) =>
+  git(["merge-base", base, head]).trim();
+
+const sha256File = (sha: string, file: string) =>
+  sha256(gitBuffer(["cat-file", "blob", `${sha}:${file}`]));
+
+/** What differs in spec.json and ref/ beyond the two seth boards' regenerated entries. */
+function specProblems(
+  was: string,
+  now: string,
+  listing: string[],
+  blobSha: (file: string) => string | null
+): string[] {
+  const problems: string[] = [];
+  const a = JSON.parse(was) as Record<string, unknown>;
+  const b = JSON.parse(now) as Record<string, unknown>;
+  const boardsA = (a.boards ?? {}) as Record<string, unknown>;
+  const boardsB = (b.boards ?? {}) as Record<string, unknown>;
+  const restA = { ...a };
+  const restB = { ...b };
+  delete restA.boards;
+  delete restB.boards;
+  if (JSON.stringify(restA) !== JSON.stringify(restB))
+    problems.push("spec.json: a top-level field changed");
+  if (
+    JSON.stringify(Object.keys(boardsA)) !==
+    JSON.stringify(Object.keys(boardsB))
+  )
+    problems.push("spec.json: the set of boards changed");
+  for (const name of Object.keys(boardsB))
+    if (
+      !(SETH_BOARDS as readonly string[]).includes(name) &&
+      JSON.stringify(boardsA[name]) !== JSON.stringify(boardsB[name])
+    )
+      problems.push(`spec.json: ${name} changed`);
+  // Each regenerated board: its shots are exactly the files in its ref/
+  // directory, and each file is the shot's recorded hash.
+  const spec = unpackSpec(now);
+  for (const name of SETH_BOARDS) {
+    const dir = `${BOARDS}/ref/${name.replace(/\.dc\.html$/, "")}/`;
+    const shots = new Map<string, string>();
+    for (const capture of Object.values(spec.boards[name].captures))
+      for (const row of Object.values(capture.rows))
+        if (row?.shot) shots.set(`${BOARDS}/${row.shot}`, row.shotSha ?? "");
+    const files = listing.filter((f) => f.startsWith(dir)).sort();
+    if (JSON.stringify(files) !== JSON.stringify([...shots.keys()].sort()))
+      problems.push(`${name}: its ref/ files are not exactly its shots`);
+    for (const [file, want] of shots)
+      if (blobSha(file) !== want)
+        problems.push(`${name}: ${file} is not the recorded shot`);
+  }
+  return problems;
 }
 
 test("changes stay within PRV-38 scope", async ({}, testInfo) => {
@@ -427,7 +588,9 @@ test("changes stay within PRV-38 scope", async ({}, testInfo) => {
     "skip" in own,
     `${"skip" in own ? own.skip : ""}: PRV-38's scope is checked on its own PR.`
   );
-  const { base, head } = (own as { range: PrRange }).range;
+  const { base: tip, head } = (own as { range: PrRange }).range;
+  // Only this PR's own changes count: a base that has moved on is not its doing.
+  const base = forkOf(tip, head);
   const changes = git(["diff", "--name-status", "--no-renames", base, head])
     .split("\n")
     .filter(Boolean)
@@ -455,21 +618,41 @@ test("changes stay within PRV-38 scope", async ({}, testInfo) => {
     "M docs/boards/stickies.json",
   ]);
 
-  // The seth entry: the file differs from the base by the replacements, and
-  // nothing else (whitespace, which prettier lays out, aside).
-  const people = replaced(showAt(base, PEOPLE_FILE), true);
-  expect(people.problems).toEqual([]);
-  expect(squash(showAt(head, PEOPLE_FILE))).toBe(people.text);
-  expect(showAt(head, PEOPLE_FILE)).not.toBe(showAt(base, PEOPLE_FILE));
-  // Control: one more change in the head is caught.
-  expect(squash(showAt(head, PEOPLE_FILE).replace("Migo", "Mig0"))).not.toBe(
-    people.text
-  );
+  // The seth entry: the file is the base with the replacements, string for
+  // string, and nothing else; prettier's layout between them aside.
+  const wasPeople = showAt(base, PEOPLE_FILE);
+  const nowPeople = showAt(head, PEOPLE_FILE);
+  expect(peopleProblems(wasPeople, nowPeople)).toEqual([]);
+  expect(nowPeople).not.toBe(wasPeople);
+  // Controls: an edit inside a string, a new field and a whitespace edit in
+  // a string are each caught.
+  expect(
+    peopleProblems(
+      wasPeople,
+      nowPeople.replace("production systems", "productionsystems")
+    ),
+    "a whitespace edit inside a string"
+  ).not.toEqual([]);
+  expect(
+    peopleProblems(wasPeople, nowPeople.replace("Migo", "Mig0")),
+    "a word changed"
+  ).not.toEqual([]);
+  expect(
+    peopleProblems(wasPeople, nowPeople.replace('role: "Lead', 'role: " Lead')),
+    "a leading space in the role"
+  ).not.toEqual([]);
+  expect(
+    peopleProblems(
+      wasPeople,
+      nowPeople.replace("  fact:", "  extra: 1,\n  fact:")
+    ),
+    "a new field"
+  ).not.toEqual([]);
 
   // The boards: the replacements only, so every element and attribute stays.
   for (const board of SETH_BOARDS) {
     const file = `${BOARDS}/${board}`;
-    const made = replaced(showAt(base, file), false);
+    const made = replaced(showAt(base, file));
     expect(made.problems).toEqual([]);
     expect(
       showAt(head, file),
@@ -488,22 +671,68 @@ test("changes stay within PRV-38 scope", async ({}, testInfo) => {
   }
   expect(manifest).toEqual(wasManifest);
 
-  // spec.json: every other board's entry is the base's, byte for byte once unpacked.
-  const spec = unpackSpec(showAt(head, SPEC_JSON));
-  const wasSpec = unpackSpec(showAt(base, SPEC_JSON));
-  expect(Object.keys(spec.boards)).toEqual(Object.keys(wasSpec.boards));
-  const changed = Object.keys(spec.boards).filter(
-    (b) => JSON.stringify(spec.boards[b]) !== JSON.stringify(wasSpec.boards[b])
-  );
-  expect(changed.sort()).toEqual([...SETH_BOARDS].sort());
-  // Control: a change to another board's entry would show.
-  expect(
-    JSON.stringify(spec.boards["pages-christine-phone.dc.html"]) ===
-      JSON.stringify({
-        ...wasSpec.boards["pages-christine-phone.dc.html"],
-        width: "x",
-      })
-  ).toBe(false);
+  // spec.json and ref/: only the two seth boards' entries and exactly their shots.
+  const listing = git([
+    "ls-tree",
+    "-r",
+    "--name-only",
+    head,
+    "--",
+    `${BOARDS}/ref/`,
+  ])
+    .split("\n")
+    .filter(Boolean);
+  const wasSpecText = showAt(base, SPEC_JSON);
+  const nowSpecText = showAt(head, SPEC_JSON);
+  const hashOf = (file: string) => {
+    try {
+      return sha256File(head, file);
+    } catch {
+      return null;
+    }
+  };
+  expect(specProblems(wasSpecText, nowSpecText, listing, hashOf)).toEqual([]);
+  // Controls: a top-level change, another board's entry, a stray file in an
+  // allowed directory and a shot that is not the recorded one are each caught.
+  const raw = JSON.parse(nowSpecText) as { version: number };
+  expect
+    .soft(
+      specProblems(
+        wasSpecText,
+        JSON.stringify({ ...raw, version: raw.version + 1 }),
+        listing,
+        hashOf
+      ),
+      "a top-level change"
+    )
+    .toContain("spec.json: a top-level field changed");
+  expect
+    .soft(
+      specProblems(
+        wasSpecText,
+        nowSpecText,
+        [...listing, REF_DIRS[1] + "stray.txt"],
+        hashOf
+      ),
+      "a stray file in an allowed directory"
+    )
+    .toContain(`${SETH_BOARDS[1]}: its ref/ files are not exactly its shots`);
+  expect
+    .soft(
+      specProblems(wasSpecText, nowSpecText, listing, () => "0".repeat(64)),
+      "a shot that is not the recorded one"
+    )
+    .not.toEqual([]);
+  const other = JSON.parse(nowSpecText) as {
+    boards: Record<string, { width?: string }>;
+  };
+  other.boards["pages-christine-phone.dc.html"].width = "x";
+  expect
+    .soft(
+      specProblems(wasSpecText, JSON.stringify(other), listing, hashOf),
+      "another board's entry"
+    )
+    .toContain("spec.json: pages-christine-phone.dc.html changed");
 
   // ref/: only the two seth boards' directories change.
   const refs = changes
@@ -552,7 +781,64 @@ function leaks(
     .map((f) => f.name);
 }
 
-test("CV contact check finds a planted number and address", () => {
+/**
+ * What a visitor can read or a crawler can see on the loaded page: the
+ * markup as served and as rendered, the rendered text as it reads, and the
+ * text with the tags dropped, so a number split across inline elements
+ * still reads as one.
+ */
+async function pageTexts(page: Page, served = ""): Promise<string> {
+  const rendered = await page.evaluate(() => ({
+    html: document.documentElement.outerHTML,
+    inner: document.body.innerText,
+    text: document.documentElement.textContent ?? "",
+  }));
+  return [
+    served,
+    rendered.html,
+    rendered.inner,
+    rendered.text,
+    rendered.html.replace(/<[^>]*>/g, ""),
+  ].join("\n");
+}
+
+/** Every path the PR changes and still has at the head, from the paths NUL-delimited. */
+function changedPaths(base: string, head: string): string[] {
+  return git(["diff", "-z", "--name-only", "--no-renames", base, head])
+    .split("\0")
+    .filter(Boolean)
+    .filter((f) => {
+      try {
+        git(["cat-file", "-e", `${head}:${f}`]);
+        return true;
+      } catch {
+        return false; // deleted: nothing left to read
+      }
+    });
+}
+
+/** Reads each path at the head; a path that cannot be read is reported, never skipped. */
+function readAll(
+  head: string,
+  names: string[],
+  read: (sha: string, name: string) => Buffer = (sha, name) =>
+    gitBuffer(["cat-file", "blob", `${sha}:${name}`])
+): { files: { name: string; text: string }[]; unreadable: string[] } {
+  const files: { name: string; text: string }[] = [];
+  const unreadable: string[] = [];
+  for (const name of names) {
+    try {
+      files.push({ name, text: read(head, name).toString("latin1") });
+    } catch {
+      unreadable.push(name);
+    }
+  }
+  return { files, unreadable };
+}
+
+test("CV contact check finds a planted number and address", async ({
+  page,
+}) => {
   // Made-up values: the check's own control.
   const phone = ["+1", "555", "010", "4477"].join(" ");
   const email = "someone.private@example.invalid";
@@ -563,6 +849,27 @@ test("CV contact check finds a planted number and address", () => {
     { name: "digits", text: "<a>call 15550104477</a>" },
   ];
   expect(leaks(files, phone, email)).toEqual(["phone", "email", "digits"]);
+
+  // A number split across inline elements reads as one on the page.
+  await page.setContent(
+    "<p>call <span>+1 555</span><span> 010 4477</span> today</p>"
+  );
+  const texts = await pageTexts(page);
+  expect(leaks([{ name: "split", text: texts }], phone, email)).toEqual([
+    "split",
+  ]);
+  expect(
+    leaks([{ name: "markup only", text: await page.content() }], phone, email),
+    "the markup alone misses it"
+  ).toEqual([]);
+
+  // A path that cannot be read is reported by name, not scanned as empty.
+  const failing = readAll("HEAD", ["a", "b"], (_sha, name) => {
+    if (name === "b") throw new Error("no such blob");
+    return Buffer.from("fine");
+  });
+  expect(failing.unreadable).toEqual(["b"]);
+  expect(failing.files.map((f) => f.name)).toEqual(["a"]);
 });
 
 test("CV contact details stay off the page", async ({ page }, testInfo) => {
@@ -574,31 +881,17 @@ test("CV contact details stay off the page", async ({ page }, testInfo) => {
     "CV_PRIVATE_PHONE and CV_PRIVATE_EMAIL are set in a local run only"
   );
   const response = await page.goto("/seth");
-  const html = (await response!.text()).concat(
-    "\n",
-    await page.evaluate(() => document.documentElement.outerHTML)
-  );
-  expect(leaks([{ name: "/seth", text: html }], phone!, email!)).toEqual([]);
+  const texts = await pageTexts(page, await response!.text());
+  expect(leaks([{ name: "/seth", text: texts }], phone!, email!)).toEqual([]);
 
   const range = prRange();
   expect(range, "a range to judge").not.toBeNull();
-  const names = git([
-    "diff",
-    "--name-only",
-    "--diff-filter=AM",
-    "--no-renames",
-    range!.base,
-    range!.head,
-  ])
-    .split("\n")
-    .filter(Boolean);
+  const base = forkOf(range!.base, range!.head);
+  const names = changedPaths(base, range!.head);
   expect(names.length).toBeGreaterThan(0);
-  const files = names.map((name) => ({
-    name,
-    text: spawnSync("git", ["show", `${range!.head}:${name}`], {
-      cwd: ROOT,
-      maxBuffer: 256 * 1024 * 1024,
-    }).stdout.toString("latin1"),
-  }));
+  // Every changed path, whatever its type, is read; one that cannot be is a failure.
+  const { files, unreadable } = readAll(range!.head, names);
+  expect(unreadable, "paths that could not be read").toEqual([]);
+  expect(files.length, "files scanned").toBe(names.length);
   expect(leaks(files, phone!, email!)).toEqual([]);
 });
