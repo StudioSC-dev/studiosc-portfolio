@@ -180,11 +180,11 @@ export async function siteContext(
   await ctx.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin === origin && FONT_FILE.test(url.pathname)) {
-      // On a socket of its own: a kept-alive one the server closed while the
-      // runner was busy is reused and hangs up (PRV-39).
-      const response = await route.fetch({
-        headers: { ...route.request().headers(), connection: "close" },
-      });
+      // A kept-alive socket the server closed while the runner was busy is
+      // reset when reused ("socket hang up"): the fetch is made again, once,
+      // on a new socket. Playwright retries a reset (ECONNRESET) only, so any
+      // other failure, and the file served, are checked as before (PRV-39).
+      const response = await route.fetch({ maxRetries: 1 });
       const body = await response.body();
       if (response.ok()) fonts.set(url.href, sha256(body));
       return route.fulfill({ response, body });
