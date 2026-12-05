@@ -11,6 +11,7 @@ import {
   PDFString,
   decodePDFRawStream,
 } from "pdf-lib";
+import { foldCase } from "./privacy-scan";
 
 /**
  * PRV-19: prepares a CV for publication. `cleanPdf` keeps the Title and drops
@@ -158,6 +159,10 @@ export async function inspectPdf(input: Uint8Array): Promise<PdfInspection> {
       dict.get(PDFName.of("Type")) === PDFName.of("Metadata")
     )
       metadataObjects++;
+    // Objects that sat inside an object stream are decoded by the parser, so
+    // read their text form too.
+    if (!(obj instanceof PDFStream) && obj.toString().includes(XMP))
+      xmpFound = true;
     if (obj instanceof PDFRawStream) {
       let decoded: Uint8Array | undefined;
       try {
@@ -227,24 +232,27 @@ export async function readPdf(
   }
 }
 
-/** The private list's literals: its non-blank lines, trimmed. */
+/**
+ * The private list's literals, read as scripts/privacy-scan.ts reads the same
+ * file: plain UTF-8, one literal per line, blank lines and `#` lines skipped.
+ */
 export function readPrivateList(file: string | undefined): string[] {
   if (!file) throw new Error("PREFLIGHT_PRIVATE_LIST is not set");
   let text: string;
   try {
-    text = readFileSync(file, "utf8");
+    text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(file));
   } catch {
     throw new Error("PREFLIGHT_PRIVATE_LIST cannot be read");
   }
   const literals = text
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter(Boolean);
+    .filter((line) => line && !line.startsWith("#"));
   if (!literals.length) throw new Error("the private list has no literals");
   return literals;
 }
 
-const compact = (s: string) => s.replace(/\s+/g, "").toLowerCase();
+const compact = (s: string) => foldCase(s).replace(/\s+/g, "");
 
 /**
  * Checks one publication file: every page must yield text, and no literal of
