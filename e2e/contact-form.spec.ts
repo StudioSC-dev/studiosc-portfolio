@@ -104,9 +104,9 @@ test("labelled fields", async ({ page }) => {
   ] as const;
   for (const width of WIDTHS) {
     await open(page, width);
-    // Every control a visitor can use is one of these, and each has a label.
+    // Every control a visitor can use is one of these, and each has a name.
     const shown = await page
-      .locator("form input, form textarea, form select")
+      .locator("form input, form textarea, form select, form button")
       .evaluateAll((els) =>
         els
           .filter((el) => {
@@ -119,13 +119,30 @@ test("labelled fields", async ({ page }) => {
           })
           .map((el) => ({
             id: el.id,
+            tag: el.tagName.toLowerCase(),
+            name: (
+              (el as HTMLInputElement).labels?.[0]?.textContent ??
+              el.getAttribute("aria-label") ??
+              el.textContent ??
+              ""
+            ).trim(),
             labels: (el as HTMLInputElement).labels?.length ?? 0,
           }))
       );
-    expect(shown.map((c) => c.id).sort(), `controls at ${width}`).toEqual(
+    for (const control of shown)
+      expect(control.name, `${control.tag}#${control.id} has a name`).not.toBe(
+        ""
+      );
+    const buttons = shown.filter((c) => c.tag === "button");
+    expect(
+      buttons.map((c) => c.name),
+      `buttons at ${width}`
+    ).toEqual(["Send message"]);
+    const fields = shown.filter((c) => c.tag !== "button");
+    expect(fields.map((c) => c.id).sort(), `controls at ${width}`).toEqual(
       controls.map(([id]) => id).sort()
     );
-    for (const control of shown)
+    for (const control of fields)
       expect(control.labels, `${control.id} at ${width}`).toBe(1);
     for (const [id, text] of controls) {
       const label = page.locator(`label[for="${id}"]`);
@@ -302,8 +319,9 @@ test("failed send can be retried", async ({ page }) => {
   await fillValid(page);
   await page.getByLabel("Both", { exact: true }).check();
   await page.getByRole("button", { name: "Send message" }).click();
-  await expect(page.locator('form [role="alert"]')).toBeVisible();
-  await expect(page.locator('form [role="alert"]')).toContainText(
+  const retry = page.locator('form [role="alert"] p');
+  await expect(retry).toBeVisible();
+  await expect(retry).toHaveText(
     "That didn't send. Check your connection and press Send message again."
   );
   await expect(page.getByLabel("Your name", { exact: true })).toHaveValue(
@@ -361,8 +379,9 @@ test("still, no framer", async ({ page, browser, baseURL, request }) => {
     await bare.close();
   }
 
-  // From the first frame through hydration, nothing animates and the form
-  // never sits at partial opacity or off its place.
+  // From the first frame, through hydration (a signal the page itself
+  // gives: the form carries React's props), and for a window after it, nothing
+  // animates and the form never sits at partial opacity or off its place.
   await page.setViewportSize(SIZES[1440]);
   await stubVercelInsights(page);
   await page.addInitScript(() => {
@@ -371,6 +390,8 @@ test("still, no framer", async ({ page, browser, baseURL, request }) => {
       events: 0,
       frames: 0,
       formFrames: 0,
+      afterHydration: 0,
+      stop: false,
       opacities: [] as string[],
       transforms: [] as string[],
       inline: [] as string[],
@@ -378,7 +399,6 @@ test("still, no framer", async ({ page, browser, baseURL, request }) => {
     (window as unknown as { __motion: typeof seen }).__motion = seen;
     for (const type of ["animationstart", "transitionrun"])
       document.addEventListener(type, () => seen.events++, true);
-    const until = performance.now() + 2500;
     const sample = () => {
       seen.frames++;
       seen.animations = Math.max(
@@ -388,6 +408,8 @@ test("still, no framer", async ({ page, browser, baseURL, request }) => {
       const form = document.querySelector("form");
       if (form?.parentElement) {
         seen.formFrames++;
+        if (Object.keys(form).some((k) => k.startsWith("__reactProps$")))
+          seen.afterHydration++;
         const style = getComputedStyle(form.parentElement);
         if (!seen.opacities.includes(style.opacity))
           seen.opacities.push(style.opacity);
@@ -401,84 +423,40 @@ test("still, no framer", async ({ page, browser, baseURL, request }) => {
     // still sampled through the whole window.
     const tick = () => {
       sample();
-      if (performance.now() < until) requestAnimationFrame(tick);
+      if (!seen.stop) requestAnimationFrame(tick);
     };
     const timer = setInterval(() => {
       sample();
-      if (performance.now() >= until) clearInterval(timer);
+      if (seen.stop) clearInterval(timer);
     }, 20);
     requestAnimationFrame(tick);
   });
   await page.goto("/contact", { waitUntil: "domcontentloaded" });
-  await page.waitForFunction(() => performance.now() > 2600);
-  const motion = await page.evaluate(
-    () => (window as unknown as { __motion: Record<string, unknown> }).__motion
+  // Hydrated, and then observed for a good while longer.
+  await page.waitForFunction(
+    () =>
+      (window as unknown as { __motion: { afterHydration: number } }).__motion
+        .afterHydration > 25
   );
+  const motion = await page.evaluate(() => {
+    const seen = (window as unknown as { __motion: Record<string, unknown> })
+      .__motion;
+    seen.stop = true;
+    return seen;
+  });
   expect(motion.frames as number, "the sampler ran").toBeGreaterThan(20);
   expect(motion.formFrames as number, "the form was sampled").toBeGreaterThan(
     5
   );
+  expect(
+    motion.afterHydration as number,
+    "and after hydration"
+  ).toBeGreaterThan(25);
   expect(motion.animations).toBe(0);
   expect(motion.events).toBe(0);
   expect(motion.opacities).toEqual(["1"]);
   expect(motion.transforms).toEqual(["none"]);
   expect(motion.inline).toEqual([""]);
-});
-
-test("a send without script keeps the enquiry out of the url", async ({
-  browser,
-  baseURL,
-}) => {
-  const bare = await browser.newContext({
-    javaScriptEnabled: false,
-    baseURL: String(baseURL),
-    viewport: SIZES[1440],
-  });
-  try {
-    const plain = await bare.newPage();
-    const posts: { method: string; url: string; body: string }[] = [];
-    await plain.route("**/api/contact", async (route) => {
-      const request = route.request();
-      posts.push({
-        method: request.method(),
-        url: request.url(),
-        body: request.postData() ?? "",
-      });
-      await route.fulfill({
-        status: 200,
-        contentType: "text/html",
-        body: "<!doctype html><title>stub</title><p>Thanks. Your message is with us.</p>",
-      });
-    });
-    await plain.goto("/contact", { waitUntil: "load" });
-    await plain.getByLabel("Your name", { exact: true }).fill(VALID.name);
-    await plain.getByLabel("Email", { exact: true }).fill(VALID.email);
-    await plain.getByLabel("The project or idea").fill(VALID.projectGoals);
-    await plain.getByLabel("Both", { exact: true }).check();
-    await Promise.all([
-      plain.waitForURL("**/api/contact"),
-      plain.getByRole("button", { name: "Send message" }).click(),
-    ]);
-    const where = decodeURIComponent(plain.url());
-    expect(where, "no query string").not.toContain("?");
-    for (const value of [
-      VALID.name,
-      VALID.email,
-      VALID.projectGoals,
-      "full-cycle",
-    ])
-      expect(where, value).not.toContain(value);
-    expect(posts).toHaveLength(1);
-    expect(posts[0].method).toBe("POST");
-    expect(posts[0].url).not.toContain("?");
-    const sent = new URLSearchParams(posts[0].body);
-    expect(sent.get("name")).toBe(VALID.name);
-    expect(sent.get("email")).toBe(VALID.email);
-    expect(sent.get("message")).toBe(VALID.projectGoals);
-    expect(sent.get("need")).toBe("full-cycle");
-  } finally {
-    await bare.close();
-  }
 });
 
 // ---------------------------------------------------------------------------
@@ -502,8 +480,15 @@ const { POST } = require(${JSON.stringify(path.join(ROOT, "app/api/contact/route
 (async () => {
   process.env.RESEND_API_KEY = "stub-key";
   const out = [];
-  for (const { body, ip, form } of JSON.parse(process.argv[1])) {
+  const util = require("node:util");
+  for (const { body, ip, form, fail } of JSON.parse(process.argv[1])) {
     const calls = [];
+    const logs = [];
+    const realConsole = {};
+    for (const level of ["log", "info", "warn", "error", "debug"]) {
+      realConsole[level] = console[level];
+      console[level] = (...args) => logs.push(args.map((a) => util.inspect(a, { depth: 6 })).join(" "));
+    }
     const realFetch = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
       calls.push({
@@ -511,6 +496,15 @@ const { POST } = require(${JSON.stringify(path.join(ROOT, "app/api/contact/route
         method: String((init && init.method) || "GET"),
         body: String((init && init.body) || ""),
       });
+      if (fail)
+        return new Response(
+          JSON.stringify({
+            name: "validation_error",
+            message: "The reply-to address " + JSON.parse(String(init.body)).reply_to + " was refused",
+            statusCode: 422,
+          }),
+          { status: 422, headers: { "content-type": "application/json" } }
+        );
       return new Response(JSON.stringify({ id: "stub-id" }), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -535,9 +529,11 @@ const { POST } = require(${JSON.stringify(path.join(ROOT, "app/api/contact/route
         location: response.headers.get("location") || "",
         text: await response.text(),
         calls,
+        logs,
       });
     } finally {
       globalThis.fetch = realFetch;
+      for (const level of Object.keys(realConsole)) console[level] = realConsole[level];
     }
   }
   process.stdout.write("RESULT" + JSON.stringify(out));
@@ -550,6 +546,7 @@ interface RouteAnswer {
   location: string;
   text: string;
   calls: { url: string; method: string; body: string }[];
+  logs: string[];
 }
 
 let ipCounter = 0;
@@ -557,12 +554,13 @@ const nextIp = () => `198.51.100.${++ipCounter}`;
 
 /** POSTs each body to the real route, in order, from the given IP (a new one by default). */
 function post(
-  bodies: { body: unknown; ip?: string; form?: boolean }[]
+  bodies: { body: unknown; ip?: string; form?: boolean; fail?: boolean }[]
 ): RouteAnswer[] {
-  const requests = bodies.map(({ body, ip, form }) => ({
+  const requests = bodies.map(({ body, ip, form, fail }) => ({
     body,
     ip: ip ?? nextIp(),
     form: form ?? false,
+    fail: fail ?? false,
   }));
   const ran = spawnSync(TSX, ["-e", ROUTE_RUNNER, JSON.stringify(requests)], {
     cwd: ROOT,
@@ -634,8 +632,13 @@ test("contact API safeguards stay in place", () => {
       body: { name: "   ", email: VALID.email, message: "            " },
       form: true,
     },
-    // Five requests an IP are served, the sixth is limited.
-    ...[1, 2, 3, 4, 5, 6].map(() => ({ body: VALID, ip })),
+    // Five requests an IP are served, the sixth is limited, whichever way
+    // each was posted: the sixth here is a form post.
+    ...[false, true, false, true, false, true].map((form) => ({
+      body: form ? FORM : VALID,
+      form,
+      ip,
+    })),
   ]);
   const [
     noName,
@@ -670,7 +673,167 @@ test("contact API safeguards stay in place", () => {
     200, 200, 200, 200, 200,
   ]);
   expect(burst[5].status).toBe(429);
+  expect(burst[5].type).toContain("text/html");
+  expect(burst[5].location).toBe("");
   expect(burst[5].calls).toHaveLength(0);
+  // A form post's delivery was counted against the same limit as a JSON post's.
+  expect(burst.slice(0, 5).map((a) => a.calls.length)).toEqual([1, 1, 1, 1, 1]);
+});
+
+const FORM = {
+  name: VALID.name,
+  email: VALID.email,
+  need: "qa",
+  message: VALID.projectGoals,
+};
+
+test("a failed form post answers in html, logs nothing typed, and keeps the words", () => {
+  const odd = {
+    name: 'Ana "Q" <b>Reyes</b> & co',
+    email: "ana+x@example.com",
+    need: "qa",
+    message: "Hello </textarea><script>alert(1)</script> there, friends",
+  };
+  const ip = nextIp();
+  const [failedForm, failedJson, invalid, limitedFirst] = post([
+    { body: odd, form: true, fail: true },
+    { body: VALID, fail: true },
+    { body: { ...odd, email: "nope" }, form: true },
+    { body: odd, form: true, ip },
+  ]);
+  // Delivery fails on a form post: HTML, a 500, no redirect.
+  expect(failedForm.status).toBe(500);
+  expect(failedForm.type).toContain("text/html");
+  expect(failedForm.location).toBe("");
+  expect(() => JSON.parse(failedForm.text)).toThrow();
+  expect(failedForm.calls).toHaveLength(1);
+  // On a JSON post it is still JSON.
+  expect(failedJson.status).toBe(500);
+  expect(failedJson.type).toContain("application/json");
+  expect(JSON.parse(failedJson.text)).toEqual({
+    error: "Failed to send email",
+  });
+  // Nothing the visitor typed reaches a log, and the log is not empty.
+  for (const [name, answer] of Object.entries({ failedForm, failedJson })) {
+    const logged = answer.logs.join("\n");
+    expect(logged, `${name} is logged`).toContain("Resend error");
+    for (const typed of [
+      "ana+x@example.com",
+      VALID.email,
+      "Reyes",
+      "friends",
+      VALID.projectGoals,
+    ])
+      expect(logged, `${name} log holds ${typed}`).not.toContain(typed);
+  }
+  // The retry form carries what was typed, escaped, and posts to the same place.
+  for (const [name, answer] of Object.entries({ failedForm, invalid })) {
+    expect(answer.type, name).toContain("text/html");
+    expect(answer.text, name).toContain(
+      '<form method="post" action="/api/contact">'
+    );
+    expect(answer.text, name).toContain(
+      'value="Ana &quot;Q&quot; &lt;b&gt;Reyes&lt;/b&gt; &amp; co"'
+    );
+    expect(answer.text, name).toContain(
+      "&lt;/textarea&gt;&lt;script&gt;alert(1)&lt;/script&gt;"
+    );
+    expect(answer.text, name).not.toContain("<script>");
+    expect(answer.text, name).toMatch(/value="qa" checked/);
+    expect(answer.text, name).not.toMatch(/(href|action)="[^"]*\?/);
+    expect(answer.location, name).toBe("");
+  }
+  expect(invalid.status).toBe(400);
+  expect(invalid.calls).toHaveLength(0);
+  expect(invalid.text).toContain('value="nope"');
+  // The page that comes back after a success carries no form and no words.
+  expect(limitedFirst.status).toBe(200);
+  expect(limitedFirst.text).not.toContain("<form");
+  expect(limitedFirst.text).not.toContain("Reyes");
+});
+
+test("a limited form post keeps the words too", () => {
+  const ip = nextIp();
+  const answers = post(
+    [1, 2, 3, 4, 5, 6].map(() => ({ body: FORM, form: true, ip }))
+  );
+  expect(answers[5].status).toBe(429);
+  expect(answers[5].text).toContain(`value="${VALID.name}"`);
+  expect(answers[5].text).toMatch(/value="qa" checked/);
+});
+
+test("a failed native send keeps what was typed and stays out of the url", async ({
+  browser,
+  baseURL,
+}) => {
+  const [failed] = post([{ body: FORM, form: true, fail: true }]);
+  expect(failed.status).toBe(500);
+  const bare = await browser.newContext({
+    javaScriptEnabled: false,
+    baseURL: String(baseURL),
+    viewport: SIZES[1440],
+  });
+  try {
+    const plain = await bare.newPage();
+    const bodies: string[] = [];
+    await plain.route("**/api/contact", async (route) => {
+      const request = route.request();
+      bodies.push(request.postData() ?? "");
+      if (bodies.length === 1)
+        return route.fulfill({
+          status: failed.status,
+          contentType: "text/html; charset=utf-8",
+          body: failed.text,
+        });
+      return route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: "<!doctype html><title>stub</title><p>Thanks. Your message is with us.</p>",
+      });
+    });
+    await plain.goto("/contact", { waitUntil: "load" });
+    await plain.getByLabel("Your name", { exact: true }).fill(VALID.name);
+    await plain.getByLabel("Email", { exact: true }).fill(VALID.email);
+    await plain.getByLabel("The project or idea").fill(VALID.projectGoals);
+    await plain
+      .getByLabel("Test something you already have", { exact: true })
+      .check();
+    await Promise.all([
+      plain.waitForURL("**/api/contact"),
+      plain.getByRole("button", { name: "Send message" }).click(),
+    ]);
+    // The failure page holds the form again, filled in.
+    await expect(plain.getByText("That didn't send.")).toBeVisible();
+    await expect(plain.getByLabel("Your name", { exact: true })).toHaveValue(
+      VALID.name
+    );
+    await expect(plain.getByLabel("Email", { exact: true })).toHaveValue(
+      VALID.email
+    );
+    await expect(plain.getByLabel("The project or idea")).toHaveValue(
+      VALID.projectGoals
+    );
+    await expect(
+      plain.getByLabel("Test something you already have", { exact: true })
+    ).toBeChecked();
+    expect(plain.url()).not.toContain("?");
+    // Sending it again posts the same words, and still leaves the url clean.
+    await plain.getByRole("button", { name: "Send message" }).click();
+    await expect(
+      plain.getByText("Thanks. Your message is with us.")
+    ).toBeVisible();
+    expect(bodies).toHaveLength(2);
+    for (const body of bodies) {
+      const sent = new URLSearchParams(body);
+      expect(sent.get("name")).toBe(VALID.name);
+      expect(sent.get("email")).toBe(VALID.email);
+      expect(sent.get("message")).toBe(VALID.projectGoals);
+      expect(sent.get("need")).toBe("qa");
+    }
+    expect(plain.url()).not.toContain("?");
+  } finally {
+    await bare.close();
+  }
 });
 
 test("a form-encoded post is answered with a page, never a redirect", () => {
