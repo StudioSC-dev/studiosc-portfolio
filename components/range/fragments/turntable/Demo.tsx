@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { LabDemoProps } from "../../LabDemoMount";
 
 /** The cube's four side faces and its top and bottom, as the boards draw them. */
@@ -28,6 +28,23 @@ export default function Turntable({ variant, active }: LabDemoProps) {
   const [held, setHeld] = useState(0);
   const [run, setRun] = useState({ active, from: 0 });
   if (run.active !== active) setRun({ active, from: paused ? held : 0 });
+  // A pause takes hold a frame after the click: the angle is read once it
+  // has, so an opened plate starts exactly where the cube stopped.
+  useEffect(() => {
+    if (!paused || !active) return;
+    const [turn] = cube.current?.getAnimations() ?? [];
+    if (!turn) return;
+    let live = true;
+    turn.ready.then(() => {
+      if (live)
+        setHeld(
+          Number(turn.currentTime) - Number(turn.effect?.getTiming().delay ?? 0)
+        );
+    });
+    return () => {
+      live = false;
+    };
+  }, [paused, active]);
   const phone = variant === "phone";
   const half = phone ? "3.5rem" : "4.5rem";
   return (
@@ -73,17 +90,7 @@ export default function Turntable({ variant, active }: LabDemoProps) {
       <button
         type="button"
         aria-pressed={paused}
-        onClick={() => {
-          if (!paused) {
-            const [turn] = cube.current?.getAnimations() ?? [];
-            if (turn)
-              setHeld(
-                Number(turn.currentTime) -
-                  Number(turn.effect?.getTiming().delay ?? 0)
-              );
-          }
-          setPaused(!paused);
-        }}
+        onClick={() => setPaused(!paused)}
         className={`absolute bottom-3 min-h-10 appearance-none rounded-[6px] border border-[var(--frag-turntable-control-line)] bg-[var(--frag-turntable-stage)] px-[0.875rem] text-[0.875rem] leading-5 font-semibold text-[var(--frag-turntable-control-ink)] ${phone ? "left-1/2 -translate-x-1/2" : "right-3"}`}
       >
         {paused ? "Play" : "Pause"}
