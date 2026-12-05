@@ -379,7 +379,7 @@ test("still, no framer", async ({ page, browser, baseURL, request }) => {
     for (const type of ["animationstart", "transitionrun"])
       document.addEventListener(type, () => seen.events++, true);
     const until = performance.now() + 2500;
-    const tick = () => {
+    const sample = () => {
       seen.frames++;
       seen.animations = Math.max(
         seen.animations,
@@ -396,8 +396,17 @@ test("still, no framer", async ({ page, browser, baseURL, request }) => {
         const inline = form.parentElement.getAttribute("style") ?? "";
         if (!seen.inline.includes(inline)) seen.inline.push(inline);
       }
+    };
+    // Every frame, and on a timer too, so a slow or throttled browser is
+    // still sampled through the whole window.
+    const tick = () => {
+      sample();
       if (performance.now() < until) requestAnimationFrame(tick);
     };
+    const timer = setInterval(() => {
+      sample();
+      if (performance.now() >= until) clearInterval(timer);
+    }, 20);
     requestAnimationFrame(tick);
   });
   await page.goto("/contact", { waitUntil: "domcontentloaded" });
