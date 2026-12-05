@@ -31,7 +31,7 @@ import { getProject, getProjects } from "../lib/mdx";
 import { STATUSES } from "../lib/statuses";
 import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
-import type { Sections } from "../scripts/boards/model";
+import { parseDeviations, type Sections } from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
 import type { BlogPost, ProjectImage, ProjectShot } from "../types";
 import {
@@ -66,6 +66,7 @@ const SPEC_FILE = "e2e/case-template.spec.ts";
 const BASELINE = "e2e/fixtures/perf-baseline.json";
 const SECTIONS = "docs/boards/sections.json";
 const MERGED = "docs/boards/merged.json";
+const DEVIATIONS = "docs/boards/deviations.md";
 const NO_PR =
   "PR_BASE_SHA and PR_HEAD_SHA are not both set, so there is no explicit PR range to judge";
 
@@ -1453,6 +1454,11 @@ const SCOPE = [
   "e2e/content-model.spec.ts",
   // The ticket carries its merge notes and Known gaps.
   "docs/tickets/PRV-12.md",
+  // The owner-signed D18b (2026-12-05, the ticket's amendment), for that
+  // alone: the rows-capped kind, its tests, its legend entry and the row.
+  "scripts/boards/compare.ts",
+  "e2e/fidelity-harness.spec.ts",
+  DEVIATIONS,
   BASELINE,
   SPEC_FILE,
   SECTIONS,
@@ -1460,6 +1466,28 @@ const SCOPE = [
 ];
 
 const FRONT_FIELDS = ["runsOn", "lead", "screenshots"];
+
+/**
+ * What changed in deviations.md beyond D18b (the amendment): every other
+ * row as it was, and D18b the one row added.
+ */
+function deviationsProblems(before: string, after: string): string[] {
+  const was = parseDeviations(before);
+  const now = parseDeviations(after);
+  const out: string[] = [];
+  for (const d of was) {
+    const n = now.find((x) => x.id === d.id);
+    if (!n) out.push(`${d.id} removed`);
+    else if (JSON.stringify(n) !== JSON.stringify(d))
+      out.push(`${d.id} changed`);
+  }
+  for (const d of now)
+    if (!was.some((x) => x.id === d.id) && d.id !== "D18b")
+      out.push(`${d.id} added`);
+  if (!now.some((d) => d.id === "D18b") || was.some((d) => d.id === "D18b"))
+    out.push("D18b not added");
+  return out;
+}
 
 const outsideScope = (files: string[]) =>
   files.filter(
@@ -1642,6 +1670,9 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
       "e2e/content-model.spec.ts",
       "e2e/fixtures/perf-baseline.json",
       "docs/boards/sections.json",
+      "scripts/boards/compare.ts",
+      "e2e/fidelity-harness.spec.ts",
+      "docs/boards/deviations.md",
     ])
   ).toEqual([]);
   expect(
@@ -1649,7 +1680,9 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
       "components/range/Plate.tsx",
       "components/work/RelatedPosts.tsx",
       "docs/tickets/PRV-13.md",
-      "docs/boards/deviations.md",
+      "scripts/boards/check.ts",
+      "scripts/boards/inpage.js",
+      "e2e/fidelity.spec.ts",
       "docs/boards/ref/x.webp",
       "e2e/fixtures/urls.json",
       "content/blog/tallyandtrace.mdx",
@@ -1659,7 +1692,9 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
     "components/range/Plate.tsx",
     "components/work/RelatedPosts.tsx",
     "docs/tickets/PRV-13.md",
-    "docs/boards/deviations.md",
+    "scripts/boards/check.ts",
+    "scripts/boards/inpage.js",
+    "e2e/fidelity.spec.ts",
     "docs/boards/ref/x.webp",
     "e2e/fixtures/urls.json",
     "content/blog/tallyandtrace.mdx",
@@ -1681,6 +1716,34 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
   expect(
     protectedChanges(plainFile, file('thumbnail: "t"\nrunsOn: ["A"]\n'))
   ).toEqual(["frontmatter thumbnail"]);
+  // deviations.md: D18b added, and no other row added, changed or removed.
+  const register = (...ids: string[]) =>
+    [
+      "| id | section | state | width | theme | property | board | built | from | accepted | expires |",
+      "|---|---|---|---|---|---|---|---|---|---|---|",
+      ...ids.map(
+        (id) =>
+          `| ${id} | s | default | 1440 | light | \`rows\` | \`a\` | \`b\` | why | owner, 2026-12-05 | - |`
+      ),
+    ].join("\n");
+  expect(deviationsProblems(register("D1"), register("D1", "D18b"))).toEqual(
+    []
+  );
+  expect(
+    deviationsProblems(register("D1"), register("D1", "D18b", "D20"))
+  ).toEqual(["D20 added"]);
+  expect(
+    deviationsProblems(register("D1", "D2"), register("D1", "D18b"))
+  ).toEqual(["D2 removed"]);
+  expect(
+    deviationsProblems(
+      register("D1"),
+      register("D1", "D18b").replace("| D1 | s |", "| D1 | t |")
+    )
+  ).toEqual(["D1 changed"]);
+  expect(deviationsProblems(register("D1"), register("D1"))).toEqual([
+    "D18b not added",
+  ]);
   // The manifests: the PRV-12 flags and nothing else.
   const current = JSON.parse(read(SECTIONS)) as Sections;
   const unbuilt: Sections = {
@@ -1792,6 +1855,14 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
       ),
       f
     ).toEqual([]);
+
+  // deviations.md: only D18b added.
+  expect(
+    deviationsProblems(
+      git(["show", `${base}:${DEVIATIONS}`]),
+      git(["show", `${head}:${DEVIATIONS}`])
+    )
+  ).toEqual([]);
 
   // Manifests: only the PRV-12 flags, and only PRV-12 in merged.json.
   expect(
