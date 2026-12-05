@@ -108,3 +108,17 @@ PRV-16
 ## Known gaps
 
 - `content/blog/portfolio-site.mdx` still mentions a `<SocialPost />` component in prose. It is outside this ticket's Files scope, so it is left for a content follow-up (orchestrator decision, 2026-12-05).
+- `fidelity.spec › built rows match the boards` does not pass in a full-row run: the `post-life/gallery` rows at 390 px show motion lines (image:0 fade-in where fade-out is expected, image:1 "does not run", `frame:0` fade-out 200ms), in a different subset of states each run. The same four post-life rows pass in isolation. A quiet trace of the post gallery at 390 px shows two real 200 ms opacity transitions on the two photos and none on the figure. This is the capture-timing problem PRV-39 is fixing in `scripts/boards/capture.ts`; rerun the full test once PRV-39 merges.
+
+## Plants
+
+Each new check was shown failing against broken code, then the code was reverted.
+
+- `photos.spec › strips, orients, sizes` (8 cases): metadata kept with `.withMetadata()`, and the `.rotate()` call removed.
+- `photos.spec › snippet renders`: variant widths 800 and 1400 instead of 800 and 1600.
+- `photos.spec › clear refusals › a generated photo the checker rejects`: `checkImage` replaced with an empty check.
+- `photos.spec › gallery props checked` (width and height zero and fractional) and `the production build fails on a planted bad photo`: the pixel pattern loosened to accept fractions.
+- `photos.spec › the loader returns the variant for each width`: loader always returns the first variant.
+- `photos.spec › changes stay within PRV-16 scope`: a stray `README.md` commit.
+- `fidelity.spec` rows `post-life/more`: the empty cells in `PostMore.tsx` removed (box height 190, expected 210).
+- `writing.spec › still, and old specs pass`: `opacity-0` on the gallery caption.
