@@ -1401,6 +1401,7 @@ const WHOLE = [
   SPEC_FILE,
   "lib/image-loader.ts",
   "e2e/guards.spec.ts",
+  "e2e/writing.spec.ts",
   "package.json",
   SECTIONS,
   MERGED,

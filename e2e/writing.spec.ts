@@ -1495,6 +1495,9 @@ main();
       ).toBe(0);
       const animated = await page.evaluate(() =>
         [...document.querySelectorAll("main *")]
+          // The gallery stacks its photos and shows one (board: gallery
+          // states), so its hidden layers are opacity 0 by design.
+          .filter((el) => !el.closest("[data-gallery]"))
           .filter((el) => {
             const css = getComputedStyle(el);
             return css.animationName !== "none" || css.opacity === "0";
