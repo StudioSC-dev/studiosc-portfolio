@@ -51,7 +51,10 @@ interface PostManifest {
  * the post's manifest under `root` (the repo, by default). A source that is
  * not a variant the manifest lists is unsupported.
  */
-export function postVariantsOf(src: string, root = process.cwd()): Variant[] {
+export function postVariantsOf(
+  src: string,
+  root = /*turbopackIgnore: true*/ process.cwd()
+): Variant[] {
   const slug = /^\/blog\/([a-z0-9]+(?:-[a-z0-9]+)*)\/[^/]+$/.exec(src)?.[1];
   const file =
     slug &&
