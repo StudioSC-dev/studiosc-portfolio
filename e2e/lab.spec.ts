@@ -595,6 +595,7 @@ test("turntable", async ({ page, browser }, testInfo) => {
             duration: Number(a.effect?.getTiming().duration),
             iterations: a.effect?.getTiming().iterations,
             time: Number(a.currentTime),
+            pending: a.pending,
           }
         : null;
     });
@@ -620,6 +621,8 @@ test("turntable", async ({ page, browser }, testInfo) => {
   await expect(button).toHaveText("Play");
   await expect(button).toHaveAttribute("aria-pressed", "true");
   await page.waitForTimeout(100);
+  // A pause takes hold at a frame after the click: read once it has.
+  await expect.poll(async () => (await turn())?.pending).toBe(false);
   const held = await turn();
   expect(held?.state).toBe("paused");
   const heldMatrix = await matrix();
@@ -643,6 +646,7 @@ test("turntable", async ({ page, browser }, testInfo) => {
   await page.waitForTimeout(700);
   await button.click();
   await expect(button).toHaveText("Play");
+  await expect.poll(async () => (await turn())?.pending).toBe(false);
   const closedAt = await matrix();
   await pick(page, 0);
   await expect(root).toBeHidden();
