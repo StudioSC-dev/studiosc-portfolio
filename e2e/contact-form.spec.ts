@@ -13,7 +13,6 @@ import {
 import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
 import { stateName, type Sections } from "../scripts/boards/model";
-import { rowStates } from "../scripts/boards/plan";
 import { TSX } from "./support/config";
 import { git, prRange, ROOT, type PrRange } from "./support/git";
 import { stubVercelInsights } from "./support/page";
@@ -95,7 +94,6 @@ async function stubApi(page: Page, status: () => number) {
 }
 
 test("labelled fields", async ({ page }) => {
-  await open(page);
   const controls = [
     ["f-name", "Your name"],
     ["f-email", "Email"],
@@ -104,19 +102,45 @@ test("labelled fields", async ({ page }) => {
     ["need-test", "Test something you already have"],
     ["need-both", "Both"],
   ] as const;
-  for (const [id, text] of controls) {
-    const label = page.locator(`label[for="${id}"]`);
-    await expect(label, id).toBeVisible();
-    await expect(label, id).toContainText(text);
-    await expect(page.locator(`#${id}`), id).toBeVisible();
-    await expect(page.getByLabel(text, { exact: true }), id).toHaveAttribute(
-      "id",
-      id
+  for (const width of WIDTHS) {
+    await open(page, width);
+    // Every control a visitor can use is one of these, and each has a label.
+    const shown = await page
+      .locator("form input, form textarea, form select")
+      .evaluateAll((els) =>
+        els
+          .filter((el) => {
+            const box = el.getBoundingClientRect();
+            return (
+              box.width > 0 &&
+              box.height > 0 &&
+              getComputedStyle(el).visibility !== "hidden"
+            );
+          })
+          .map((el) => ({
+            id: el.id,
+            labels: (el as HTMLInputElement).labels?.length ?? 0,
+          }))
+      );
+    expect(shown.map((c) => c.id).sort(), `controls at ${width}`).toEqual(
+      controls.map(([id]) => id).sort()
     );
+    for (const control of shown)
+      expect(control.labels, `${control.id} at ${width}`).toBe(1);
+    for (const [id, text] of controls) {
+      const label = page.locator(`label[for="${id}"]`);
+      await expect(label, id).toBeVisible();
+      await expect(label, id).toContainText(text);
+      await expect(page.locator(`#${id}`), id).toBeVisible();
+      await expect(page.getByLabel(text, { exact: true }), id).toHaveAttribute(
+        "id",
+        id
+      );
+    }
+    await expect(
+      page.getByRole("button", { name: "Send message" })
+    ).toBeVisible();
   }
-  await expect(
-    page.getByRole("button", { name: "Send message" })
-  ).toBeVisible();
 
   // The honeypot is hidden and sits outside the tab order.
   await expect(page.locator("#website")).toBeHidden();
@@ -140,13 +164,25 @@ test("validation guides", async ({ page }) => {
   await expect(page.locator('form [role="alert"]')).toContainText(
     "Three things need fixing before we can send this."
   );
-  await expect(page.locator("#f-name-err")).toHaveText("Enter your name");
-  await expect(page.locator("#f-email-err")).toHaveText(
-    "Enter an email address, like name@example.com"
-  );
-  await expect(page.locator("#f-msg-err")).toHaveText(
-    "Tell us a little about what you need"
-  );
+  await expect(page.locator('form [role="alert"]')).toBeVisible();
+  const owed = [
+    ["f-name", "Enter your name"],
+    ["f-email", "Enter an email address, like name@example.com"],
+    ["f-msg", "Tell us a little about what you need"],
+  ] as const;
+  for (const [id, text] of owed) {
+    // Each message shows, says the board's words, and belongs to its field.
+    await expect(page.locator(`#${id}-err`), id).toBeVisible();
+    await expect(page.locator(`#${id}-err`), id).toHaveText(text);
+    await expect(page.locator(`#${id}`), id).toHaveAttribute(
+      "aria-describedby",
+      new RegExp(`(^| )${id}-err( |$)`)
+    );
+    await expect(page.locator(`#${id}`), id).toHaveAttribute(
+      "aria-invalid",
+      "true"
+    );
+  }
   await expect(page.locator("#f-name")).toBeFocused();
   await expect(page.locator("#f-name")).toHaveAttribute("aria-invalid", "true");
 
@@ -165,10 +201,25 @@ test("validation guides", async ({ page }) => {
   await expect(page.locator('form [role="alert"]')).toContainText(
     "One thing needs fixing before we can send this."
   );
+  await expect(page.locator("#f-email-err")).toBeVisible();
   await expect(page.locator("#f-email-err")).toHaveText(
     "Enter an email address, like name@example.com"
   );
+  await expect(page.locator("#f-email")).toHaveAttribute(
+    "aria-describedby",
+    /f-email-err/
+  );
   await expect(page.locator("#f-email")).toBeFocused();
+
+  // Spaces alone are not a name or a message.
+  await page.getByLabel("Your name", { exact: true }).fill("   ");
+  await page.getByLabel("Email", { exact: true }).fill(VALID.email);
+  await page.getByLabel("The project or idea").fill("            ");
+  await send.click();
+  await expect(page.locator("#f-name-err")).toBeVisible();
+  await expect(page.locator("#f-msg-err")).toBeVisible();
+  await page.getByLabel("Your name", { exact: true }).fill(VALID.name);
+  await page.getByLabel("The project or idea").fill(VALID.projectGoals);
 
   expect(bodies, "invalid submits make no request").toHaveLength(0);
 
@@ -217,20 +268,31 @@ test("clients only", async ({ page }) => {
     "Both",
   ]);
   await expect(page.locator("body")).not.toContainText(/employment/i);
-  // One note shows at each width; the other copy is not displayed.
-  await expect(
-    page.getByRole("heading", { name: "Hiring for a role?" })
-  ).toHaveCount(1);
-  await expect(page.getByRole("link", { name: "Seth's page" })).toHaveAttribute(
-    "href",
-    "/seth"
-  );
-  await expect(
-    page.getByRole("link", { name: "Christine's page" })
-  ).toHaveAttribute("href", "/christine");
-  await expect(
-    page.getByText("We reply by email within 2 working days.")
-  ).toBeVisible();
+  // One note shows at each width, with both profile links in view.
+  for (const width of WIDTHS) {
+    await open(page, width);
+    await expect(
+      page.getByRole("heading", { name: "Hiring for a role?" }),
+      `note at ${width}`
+    ).toHaveCount(1);
+    await expect(
+      page.getByRole("heading", { name: "Hiring for a role?" })
+    ).toBeVisible();
+    const seth = page.getByRole("link", { name: "Seth's page" });
+    const christine = page.getByRole("link", { name: "Christine's page" });
+    await expect(seth, `Seth at ${width}`).toHaveCount(1);
+    await expect(seth, `Seth at ${width}`).toBeVisible();
+    await expect(seth, `Seth at ${width}`).toHaveAttribute("href", "/seth");
+    await expect(christine, `Christine at ${width}`).toHaveCount(1);
+    await expect(christine, `Christine at ${width}`).toBeVisible();
+    await expect(christine, `Christine at ${width}`).toHaveAttribute(
+      "href",
+      "/christine"
+    );
+    await expect(
+      page.getByText("We reply by email within 2 working days.")
+    ).toBeVisible();
+  }
 });
 
 test("failed send can be retried", async ({ page }) => {
@@ -240,6 +302,7 @@ test("failed send can be retried", async ({ page }) => {
   await fillValid(page);
   await page.getByLabel("Both", { exact: true }).check();
   await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.locator('form [role="alert"]')).toBeVisible();
   await expect(page.locator('form [role="alert"]')).toContainText(
     "That didn't send. Check your connection and press Send message again."
   );
@@ -265,31 +328,148 @@ test("failed send can be retried", async ({ page }) => {
   expect(bodies).toHaveLength(2);
 });
 
-test("still, no framer", async ({ page }) => {
+test("still, no framer", async ({ page, browser, baseURL, request }) => {
   for (const file of [
     "app/contact/page.tsx",
     "components/contact/ContactForm.tsx",
   ])
     expect(read(file), file).not.toMatch(/framer-motion/);
+
+  // The form is in the server's own HTML, so it shows before and without script.
+  const served = await (await request.get("/contact")).text();
+  expect(served, "the form is server-rendered").toContain("<form");
+  expect(served, "the form is server-rendered").toContain("Tell us about it");
+  const bare = await browser.newContext({
+    javaScriptEnabled: false,
+    baseURL: String(baseURL),
+    viewport: SIZES[1440],
+  });
+  try {
+    const plain = await bare.newPage();
+    await plain.goto("/contact", { waitUntil: "load" });
+    await expect(plain.locator("form")).toBeVisible();
+    await expect(plain.locator("#f-name")).toBeVisible();
+    const parent = await plain.evaluate(() => {
+      const style = getComputedStyle(
+        document.querySelector("form")!.parentElement!
+      );
+      return { opacity: style.opacity, transform: style.transform };
+    });
+    expect(parent.opacity).toBe("1");
+    expect(parent.transform).toBe("none");
+  } finally {
+    await bare.close();
+  }
+
+  // From the first frame through hydration, nothing animates and the form
+  // never sits at partial opacity or off its place.
   await page.setViewportSize(SIZES[1440]);
   await stubVercelInsights(page);
-  await page.goto("/contact", { waitUntil: "domcontentloaded" });
-  const form = page.locator("form");
-  await expect(form).toBeVisible();
-  const now = await page.evaluate(() => {
-    const f = document.querySelector("form")!;
-    const style = getComputedStyle(f.parentElement!);
-    return {
-      animations: document.getAnimations().length,
-      opacity: style.opacity,
-      transform: style.transform,
-      inline: f.parentElement!.getAttribute("style"),
+  await page.addInitScript(() => {
+    const seen = {
+      animations: 0,
+      events: 0,
+      frames: 0,
+      formFrames: 0,
+      opacities: [] as string[],
+      transforms: [] as string[],
+      inline: [] as string[],
     };
+    (window as unknown as { __motion: typeof seen }).__motion = seen;
+    for (const type of ["animationstart", "transitionrun"])
+      document.addEventListener(type, () => seen.events++, true);
+    const until = performance.now() + 2500;
+    const tick = () => {
+      seen.frames++;
+      seen.animations = Math.max(
+        seen.animations,
+        document.getAnimations().length
+      );
+      const form = document.querySelector("form");
+      if (form?.parentElement) {
+        seen.formFrames++;
+        const style = getComputedStyle(form.parentElement);
+        if (!seen.opacities.includes(style.opacity))
+          seen.opacities.push(style.opacity);
+        if (!seen.transforms.includes(style.transform))
+          seen.transforms.push(style.transform);
+        const inline = form.parentElement.getAttribute("style") ?? "";
+        if (!seen.inline.includes(inline)) seen.inline.push(inline);
+      }
+      if (performance.now() < until) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
   });
-  expect(now.animations).toBe(0);
-  expect(now.opacity).toBe("1");
-  expect(now.transform).toBe("none");
-  expect(now.inline).toBeNull();
+  await page.goto("/contact", { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => performance.now() > 2600);
+  const motion = await page.evaluate(
+    () => (window as unknown as { __motion: Record<string, unknown> }).__motion
+  );
+  expect(motion.frames as number, "the sampler ran").toBeGreaterThan(20);
+  expect(motion.formFrames as number, "the form was sampled").toBeGreaterThan(
+    5
+  );
+  expect(motion.animations).toBe(0);
+  expect(motion.events).toBe(0);
+  expect(motion.opacities).toEqual(["1"]);
+  expect(motion.transforms).toEqual(["none"]);
+  expect(motion.inline).toEqual([""]);
+});
+
+test("a send without script keeps the enquiry out of the url", async ({
+  browser,
+  baseURL,
+}) => {
+  const bare = await browser.newContext({
+    javaScriptEnabled: false,
+    baseURL: String(baseURL),
+    viewport: SIZES[1440],
+  });
+  try {
+    const plain = await bare.newPage();
+    const posts: { method: string; url: string; body: string }[] = [];
+    await plain.route("**/api/contact", async (route) => {
+      const request = route.request();
+      posts.push({
+        method: request.method(),
+        url: request.url(),
+        body: request.postData() ?? "",
+      });
+      await route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: "<!doctype html><title>stub</title><p>Thanks. Your message is with us.</p>",
+      });
+    });
+    await plain.goto("/contact", { waitUntil: "load" });
+    await plain.getByLabel("Your name", { exact: true }).fill(VALID.name);
+    await plain.getByLabel("Email", { exact: true }).fill(VALID.email);
+    await plain.getByLabel("The project or idea").fill(VALID.projectGoals);
+    await plain.getByLabel("Both", { exact: true }).check();
+    await Promise.all([
+      plain.waitForURL("**/api/contact"),
+      plain.getByRole("button", { name: "Send message" }).click(),
+    ]);
+    const where = decodeURIComponent(plain.url());
+    expect(where, "no query string").not.toContain("?");
+    for (const value of [
+      VALID.name,
+      VALID.email,
+      VALID.projectGoals,
+      "full-cycle",
+    ])
+      expect(where, value).not.toContain(value);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].method).toBe("POST");
+    expect(posts[0].url).not.toContain("?");
+    const sent = new URLSearchParams(posts[0].body);
+    expect(sent.get("name")).toBe(VALID.name);
+    expect(sent.get("email")).toBe(VALID.email);
+    expect(sent.get("message")).toBe(VALID.projectGoals);
+    expect(sent.get("need")).toBe("full-cycle");
+  } finally {
+    await bare.close();
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -313,11 +493,15 @@ const { POST } = require(${JSON.stringify(path.join(ROOT, "app/api/contact/route
 (async () => {
   process.env.RESEND_API_KEY = "stub-key";
   const out = [];
-  for (const { body, ip } of JSON.parse(process.argv[1])) {
+  for (const { body, ip, form } of JSON.parse(process.argv[1])) {
     const calls = [];
     const realFetch = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
-      calls.push({ url: String(input), body: String((init && init.body) || "") });
+      calls.push({
+        url: String(input),
+        method: String((init && init.method) || "GET"),
+        body: String((init && init.body) || ""),
+      });
       return new Response(JSON.stringify({ id: "stub-id" }), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -327,11 +511,22 @@ const { POST } = require(${JSON.stringify(path.join(ROOT, "app/api/contact/route
       const response = await POST(
         new Request("http://localhost/api/contact", {
           method: "POST",
-          headers: { "content-type": "application/json", "x-forwarded-for": ip },
-          body: JSON.stringify(body),
+          headers: {
+            "content-type": form
+              ? "application/x-www-form-urlencoded"
+              : "application/json",
+            "x-forwarded-for": ip,
+          },
+          body: form ? new URLSearchParams(body).toString() : JSON.stringify(body),
         })
       );
-      out.push({ status: response.status, text: await response.text(), calls });
+      out.push({
+        status: response.status,
+        type: response.headers.get("content-type") || "",
+        location: response.headers.get("location") || "",
+        text: await response.text(),
+        calls,
+      });
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -342,18 +537,23 @@ const { POST } = require(${JSON.stringify(path.join(ROOT, "app/api/contact/route
 
 interface RouteAnswer {
   status: number;
+  type: string;
+  location: string;
   text: string;
-  calls: { url: string; body: string }[];
+  calls: { url: string; method: string; body: string }[];
 }
 
 let ipCounter = 0;
 const nextIp = () => `198.51.100.${++ipCounter}`;
 
 /** POSTs each body to the real route, in order, from the given IP (a new one by default). */
-function post(bodies: { body: unknown; ip?: string }[]): RouteAnswer[] {
-  const requests = bodies.map(({ body, ip }) => ({
+function post(
+  bodies: { body: unknown; ip?: string; form?: boolean }[]
+): RouteAnswer[] {
+  const requests = bodies.map(({ body, ip, form }) => ({
     body,
     ip: ip ?? nextIp(),
+    form: form ?? false,
   }));
   const ran = spawnSync(TSX, ["-e", ROUTE_RUNNER, JSON.stringify(requests)], {
     cwd: ROOT,
@@ -382,6 +582,10 @@ test("client enquiry API and email", () => {
     const sent = answers[i];
     expect(sent.status, String(service)).toBe(200);
     expect(sent.calls, String(service)).toHaveLength(1);
+    expect(sent.calls[0].url, String(service)).toBe(
+      "https://api.resend.com/emails"
+    );
+    expect(sent.calls[0].method, String(service)).toBe("POST");
     const email = (JSON.parse(sent.calls[0].body) as { html: string }).html;
     expect(email, String(service)).toContain(VALID.name);
     expect(email, String(service)).toContain(VALID.email);
@@ -395,7 +599,13 @@ test("client enquiry API and email", () => {
 
   const employment = answers[4];
   expect(employment.status).toBe(400);
-  expect(employment.text).toContain("service");
+  const refusal = JSON.parse(employment.text) as {
+    error: string;
+    details: { path: (string | number)[]; code: string }[];
+  };
+  expect(refusal.error).toBe("Invalid form data");
+  expect(refusal.details.map((d) => d.path)).toEqual([["service"]]);
+  expect(refusal.details[0].code).toBe("invalid_value");
   expect(employment.calls).toHaveLength(0);
 });
 
@@ -407,15 +617,40 @@ test("contact API safeguards stay in place", () => {
     { body: { ...VALID, projectGoals: undefined } },
     { body: { ...VALID, email: "not-an-email" } },
     { body: { ...VALID, website: "https://spam.example" } },
+    { body: { ...VALID, name: "   " } },
+    { body: { ...VALID, projectGoals: "              " } },
+    { body: { ...VALID, name: " a " } },
+    { body: { ...VALID, projectGoals: "  too short  " } },
+    {
+      body: { name: "   ", email: VALID.email, message: "            " },
+      form: true,
+    },
     // Five requests an IP are served, the sixth is limited.
     ...[1, 2, 3, 4, 5, 6].map(() => ({ body: VALID, ip })),
   ]);
-  const [noName, noEmail, noGoals, badEmail, trapped, ...burst] = answers;
+  const [
+    noName,
+    noEmail,
+    noGoals,
+    badEmail,
+    trapped,
+    blankName,
+    blankGoals,
+    paddedName,
+    paddedGoals,
+    blankForm,
+    ...burst
+  ] = answers;
   for (const [name, answer] of Object.entries({
     noName,
     noEmail,
     noGoals,
     badEmail,
+    blankName,
+    blankGoals,
+    paddedName,
+    paddedGoals,
+    blankForm,
   })) {
     expect(answer.status, name).toBe(400);
     expect(answer.calls, name).toHaveLength(0);
@@ -427,6 +662,39 @@ test("contact API safeguards stay in place", () => {
   ]);
   expect(burst[5].status).toBe(429);
   expect(burst[5].calls).toHaveLength(0);
+});
+
+test("a form-encoded post is answered with a page, never a redirect", () => {
+  const form = {
+    name: VALID.name,
+    email: VALID.email,
+    need: "qa",
+    message: VALID.projectGoals,
+    website: "",
+  };
+  const [sent, invalid, wrongNeed, trapped] = post([
+    { body: form, form: true },
+    { body: { ...form, email: "nope" }, form: true },
+    { body: { ...form, need: "employment" }, form: true },
+    { body: { ...form, website: "https://spam.example" }, form: true },
+  ]);
+  expect(sent.status).toBe(200);
+  expect(sent.type).toContain("text/html");
+  expect(sent.location, "no redirect, so nothing is put in a URL").toBe("");
+  expect(sent.text).toContain("Thanks. Your message is with us.");
+  expect(sent.calls).toHaveLength(1);
+  expect(sent.calls[0].url).toBe("https://api.resend.com/emails");
+  const email = (JSON.parse(sent.calls[0].body) as { html: string }).html;
+  expect(email).toContain(VALID.projectGoals);
+  expect(email).toContain(SERVICE_LABELS.qa);
+  for (const refused of [invalid, wrongNeed]) {
+    expect(refused.status).toBe(400);
+    expect(refused.type).toContain("text/html");
+    expect(refused.location).toBe("");
+    expect(refused.calls).toHaveLength(0);
+  }
+  expect(trapped.status).toBe(200);
+  expect(trapped.calls).toHaveLength(0);
 });
 
 // ---------------------------------------------------------------------------
@@ -470,6 +738,7 @@ function serviceOf(source: string) {
   const body = /export interface ContactFormData \{[^}]*\}/.exec(source)![0];
   const line = /^ *service\??: [^;]*;$/m.exec(body)![0];
   return {
+    line: line.trim(),
     members: [...line.matchAll(/"([^"]+)"/g)].map((m) => m[1]),
     rest: source.replace(line, "  service: <blank>;"),
   };
@@ -553,34 +822,45 @@ async function serveCommit(
   return { url, stop };
 }
 
-/** The header's and footer's links, in order, at one width. */
-async function chromeLinks(browser: Browser, origin: string, width: Width) {
+/** The header's and footer's links, in order, on each route, at one width. */
+async function chromeLinks(
+  browser: Browser,
+  origin: string,
+  width: Width,
+  routes: string[]
+) {
   const context = await browser.newContext({
     viewport: SIZES[width],
     baseURL: origin,
   });
+  const found: Record<
+    string,
+    { header: [string, string][]; footer: [string, string][] }
+  > = {};
   try {
     const page = await context.newPage();
     await stubVercelInsights(page);
-    await page.goto("/work", { waitUntil: "load" });
-    await page.locator("header a[href]").first().waitFor({ state: "visible" });
-    await page.locator("footer a[href]").first().waitFor({ state: "attached" });
-    return await page.evaluate(() => {
-      const list = (root: string) =>
-        [
-          ...document.querySelectorAll<HTMLAnchorElement>(`${root} a[href]`),
-        ].map(
-          (a) =>
-            [
-              (a.textContent ?? "").replace(/\s+/g, " ").trim(),
-              a.getAttribute("href") ?? "",
-            ] as [string, string]
-        );
-      return {
-        header: list('[data-board-section="chrome/header"]'),
-        footer: list('[data-board-section="chrome/footer"]'),
-      };
-    });
+    for (const route of routes) {
+      await page.goto(route, { waitUntil: "load" });
+      await page.locator("main").first().waitFor({ state: "attached" });
+      found[route] = await page.evaluate(() => {
+        const list = (root: string) =>
+          [
+            ...document.querySelectorAll<HTMLAnchorElement>(`${root} a[href]`),
+          ].map(
+            (a) =>
+              [
+                (a.textContent ?? "").replace(/\s+/g, " ").trim(),
+                a.getAttribute("href") ?? "",
+              ] as [string, string]
+          );
+        return {
+          header: list('[data-board-section="chrome/header"]'),
+          footer: list('[data-board-section="chrome/footer"]'),
+        };
+      });
+    }
+    return found;
   } finally {
     await context.close();
   }
@@ -641,15 +921,20 @@ test("changes stay within PRV-15 scope", async ({
   const after = serviceOf(git(["show", `${head}:types/index.ts`]));
   expect(after.rest).toBe(before.rest);
   expect(after.members).toEqual(["full-stack", "qa", "full-cycle"]);
-  expect(
-    serviceOf(
-      git(["show", `${head}:types/index.ts`]).replace(
-        '"full-cycle";',
-        '"full-cycle" | "employment";'
-      )
-    ).members,
-    "the check sees an extra member"
-  ).not.toEqual(["full-stack", "qa", "full-cycle"]);
+  // The whole declaration, so a widened union or a lost `?` shows too.
+  const SERVICE_LINE = 'service?: "full-stack" | "qa" | "full-cycle";';
+  expect(after.line).toBe(SERVICE_LINE);
+  for (const [name, edit] of [
+    ["an extra member", ['"full-cycle";', '"full-cycle" | "employment";']],
+    ["a widened type", ['"full-cycle";', '"full-cycle" | number;']],
+    ["a required field", ["service?:", "service:"]],
+  ] as const)
+    expect(
+      serviceOf(
+        git(["show", `${head}:types/index.ts`]).replace(edit[0], edit[1])
+      ).line,
+      `the check sees ${name}`
+    ).not.toBe(SERVICE_LINE);
 
   // sections.json changes only the contact rows' built flags.
   const sBefore = showJson<Sections>(base, SECTIONS);
@@ -679,20 +964,66 @@ test("changes stay within PRV-15 scope", async ({
   expect(showJson<{ urls: string[] }>(head, URLS_FILE).urls).toEqual(urls);
   const served = await serveCommit(base);
   try {
+    const resolved: string[] = [];
     for (const route of urls) {
       const was = await answer(served.url, route);
       const now = await answer(String(baseURL), route);
       expect(now, route).toEqual(was);
+      if (was.final === 200) resolved.push(route);
     }
+    expect(resolved, "routes with a page to compare").toContain("/contact");
     for (const width of WIDTHS) {
-      const was = await chromeLinks(browser, served.url, width);
-      const now = await chromeLinks(browser, String(baseURL), width);
-      expect(now.header, `header at ${width}`).toEqual(was.header);
-      expect(now.footer, `footer at ${width}`).toEqual(was.footer);
+      const was = await chromeLinks(browser, served.url, width, resolved);
+      const now = await chromeLinks(browser, String(baseURL), width, resolved);
+      for (const route of resolved) {
+        expect(now[route].header, `header on ${route} at ${width}`).toEqual(
+          was[route].header
+        );
+        expect(now[route].footer, `footer on ${route} at ${width}`).toEqual(
+          was[route].footer
+        );
+      }
+      expect(
+        was["/contact"].header.length,
+        "the header has links"
+      ).toBeGreaterThan(0);
     }
   } finally {
     served.stop();
   }
+});
+
+test("PRV-15 refreshes the JS baseline", () => {
+  const own = ownPr();
+  test.skip(
+    "skip" in own,
+    `${"skip" in own ? own.skip : ""}: PRV-15's baseline is checked on its own PR.`
+  );
+  const { base, head } = (own as { range: PrRange }).range;
+  type Baseline = {
+    measured_sha: string;
+    original: Record<string, number>;
+    current: Record<string, number>;
+  };
+  const was = showJson<Baseline>(base, BASELINE);
+  const now = showJson<Baseline>(head, BASELINE);
+  // This PR drops Framer Motion from the contact page, so it must remeasure:
+  // a new measured_sha, `original` as it was, and no route's ceiling higher
+  // (`people.spec › JS baseline records measured bytes` then holds each one
+  // to the bytes measured, and guards.spec › JS within baseline to the rules).
+  expect(now.measured_sha, "the baseline was remeasured").not.toBe(
+    was.measured_sha
+  );
+  expect(now.original).toEqual(was.original);
+  expect(Object.keys(now.current).sort()).toEqual(
+    Object.keys(was.current).sort()
+  );
+  const lower: string[] = [];
+  for (const route of Object.keys(was.current)) {
+    expect(now.current[route], route).toBeLessThanOrEqual(was.current[route]);
+    if (now.current[route] < was.current[route]) lower.push(route);
+  }
+  expect(lower.length, "at least one route measures lower").toBeGreaterThan(0);
 });
 
 test("PRV-15 fidelity rows", async ({ browser }, testInfo) => {
@@ -704,21 +1035,20 @@ test("PRV-15 fidelity rows", async ({ browser }, testInfo) => {
   for (const row of mine) expect(row.built, row.id).toBe(true);
   const merged = JSON.parse(read(MERGED)) as string[];
   expect(merged).toContain("PRV-15");
-  // Every comparison the harness owes these rows: each state the row draws
-  // at a width, in both themes, with motion and again with reduced motion.
-  const owed = (state: string) => {
-    const ticket = sections.states[state]?.ticket;
-    return !ticket || merged.includes(ticket);
-  };
+  // Every comparison the harness owes these rows, named here and not read
+  // back from the manifest: each state the boards draw, at both widths, in
+  // both themes, with motion and again with reduced motion.
+  const STATES = ["default", "contact-error", "contact-sent"];
+  for (const row of mine) expect(row.states, row.id).toEqual(STATES);
+  for (const state of STATES.slice(1))
+    expect(sections.states[state], state).toBeDefined();
   const wanted: string[] = [];
   for (const id of PRV15_ROWS) {
     const row = sections.rows.find((r) => r.id === id)!;
     for (const width of ["1440", "390"] as const) {
       expect(row.sources[width], `${id} is drawn at ${width}`).toBeDefined();
-      const states = rowStates(sections, row, width).filter(owed);
-      expect(states.length, `${id} at ${width}`).toBeGreaterThan(0);
       for (const theme of ["light", "dark"])
-        for (const state of states)
+        for (const state of STATES)
           for (const rm of [false, true])
             wanted.push(`${id} ${stateName(state, { rm })} ${width} ${theme}`);
     }
