@@ -34,6 +34,7 @@ import {
   TOLERANCE,
   applyToReference,
   boardTitles,
+  cappedContent,
   compareFrames,
   compareLayout,
   compareMotion,
@@ -8241,6 +8242,258 @@ test.describe("fidelity harness", () => {
     ]);
   });
 
+  test("a rows-capped row holds a panel's newest posts in the board's rows", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    const B = ["a", "b", "c"].map((n) => cappedPost(n));
+    const board = { posts: B, count: "All 9 posts" };
+    // A newer post first: every title its own width, the count one digit
+    // wider.
+    const N = [
+      cappedPost("z", { title: "A newer post with a longer title than any" }),
+      B[0],
+      B[1],
+    ];
+    expect(
+      await cappedLines(browser, board, { posts: N, count: "All 10 posts" })
+    ).toEqual([]);
+    // The count on its own line at its left, as the phone panel draws it.
+    const left = ".h{display:block}";
+    expect(
+      await cappedLines(
+        browser,
+        { ...board, css: left },
+        { posts: N, count: "All 10 posts", css: left }
+      )
+    ).toEqual([]);
+    // A narrower count, and the board's own posts.
+    expect(
+      await cappedLines(
+        browser,
+        { posts: B, count: "All 10 posts" },
+        { posts: N, count: "All 9 posts" }
+      )
+    ).toEqual([]);
+    expect(await cappedLines(browser, board, board)).toEqual([]);
+    // The committed board's boxes need not be the reference's (a runtime
+    // colour's border is missing there): every box compared is the
+    // reference's. Its labels must be the reference's.
+    const site = { posts: N, count: "All 10 posts" };
+    const lower = (m: RowMeasure): RowMeasure => ({
+      ...m,
+      keys: m.keys.map((k, i) => ({
+        ...k,
+        box: [k.box[0], k.box[1] + i, k.box[2], k.box[3]] as Box4,
+      })),
+    });
+    expect(await cappedLines(browser, board, site, { still: lower })).toEqual(
+      []
+    );
+    const relabel = (m: RowMeasure): RowMeasure => ({
+      ...m,
+      keys: m.keys.map((k) =>
+        k.key === "control:3" ? { ...k, label: "Another title" } : k
+      ),
+    });
+    const relabelled = await cappedLines(browser, board, site, {
+      still: relabel,
+    });
+    expect(relabelled[0]).toBe(
+      "s [default, 1440, light] rows R2 board: expected the committed board's copy and keys, as the reference's, got control:3 differ"
+    );
+    expect(relabelled.length).toBeGreaterThan(1);
+    // Unsigned, the same panel fails.
+    expect(
+      (
+        await cappedLines(
+          browser,
+          board,
+          { posts: N, count: "All 10 posts" },
+          { rows: [] }
+        )
+      ).length
+    ).toBeGreaterThan(0);
+  });
+
+  test("a rows-capped row still reports a row's changed look", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    const B = ["a", "b", "c"].map((n) => cappedPost(n));
+    const board = { posts: B, count: "All 9 posts" };
+    const N = (change: (p: CappedPost, i: number) => CappedPost) =>
+      [
+        cappedPost("z", { title: "A newer post with a longer title" }),
+        B[0],
+        B[1],
+      ].map(change);
+    const lines = (posts: CappedPost[]) =>
+      cappedLines(browser, board, { posts, count: "All 10 posts" });
+    // Colour: the second row's date.
+    expect(
+      await lines(N((p, i) => (i === 1 ? { ...p, d: "color:#a00" } : p)))
+    ).toEqual(PLANT_COLOUR);
+    // Size: the first row's title.
+    expect(
+      await lines(N((p, i) => (i === 0 ? { ...p, a: "font-size:20px" } : p)))
+    ).toEqual(PLANT_SIZE);
+    // Spacing: the second row's own padding.
+    expect(
+      await lines(N((p, i) => (i === 1 ? { ...p, li: "padding-top:24px" } : p)))
+    ).toEqual(PLANT_SPACING);
+    // Spacing inside a title: wider than its text.
+    expect(
+      await lines(
+        N((p, i) => (i === 2 ? { ...p, a: "padding-right:12px" } : p))
+      )
+    ).toEqual(PLANT_PADDING);
+  });
+
+  test("a rows-capped row reports a row more or less", async ({ browser }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    const B = ["a", "b", "c"].map((n) => cappedPost(n));
+    const board = { posts: B, count: "All 9 posts" };
+    const four = [cappedPost("z"), ...B];
+    expect(
+      await cappedLines(browser, board, { posts: four, count: "All 10 posts" })
+    ).toEqual(PLANT_FOURTH);
+    expect(
+      await cappedLines(browser, board, {
+        posts: B.slice(0, 2),
+        count: "All 9 posts",
+      })
+    ).toEqual(PLANT_SECOND);
+  });
+
+  test("a rows-capped panel shows its newest posts and their real count", () => {
+    const board = { rows: 3, count: "All 9 posts" };
+    const newest = [..."zabcdefghi"].map((n) => `/blog/${n}`);
+    const shown = newest.slice(0, 3);
+    expect(cappedContent(shown, "All 10 posts", board, newest)).toEqual([]);
+    // Wrong order, and a stale list missing the newest post.
+    expect(
+      cappedContent(
+        ["/blog/a", "/blog/z", "/blog/b"],
+        "All 10 posts",
+        board,
+        newest
+      )
+    ).toEqual([
+      "rows: expected /blog/z, /blog/a, /blog/b, got /blog/a, /blog/z, /blog/b",
+    ]);
+    expect(
+      cappedContent(
+        ["/blog/a", "/blog/b", "/blog/c"],
+        "All 10 posts",
+        board,
+        newest
+      )
+    ).toEqual([
+      "rows: expected /blog/z, /blog/a, /blog/b, got /blog/a, /blog/b, /blog/c",
+    ]);
+    // A wrong N: the board's, or one off.
+    expect(cappedContent(shown, "All 9 posts", board, newest)).toEqual([
+      'count: expected "All 10 posts", got "All 9 posts"',
+    ]);
+    expect(cappedContent(shown, "All 11 posts", board, newest)).toEqual([
+      'count: expected "All 10 posts", got "All 11 posts"',
+    ]);
+    // Fewer posts than the board draws: all of them.
+    expect(
+      cappedContent(
+        newest.slice(0, 2),
+        "All 2 posts",
+        board,
+        newest.slice(0, 2)
+      )
+    ).toEqual([]);
+    // A board label without exactly one number.
+    expect(
+      cappedContent(
+        shown,
+        "All 10 posts",
+        { rows: 3, count: "All posts" },
+        newest
+      )
+    ).toEqual(['board count: expected one number in "All posts"']);
+  });
+
+  test("a rows-capped count may change only its number", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    const B = ["a", "b", "c"].map((n) => cappedPost(n));
+    const board = { posts: B, count: "All 9 posts" };
+    const N = [cappedPost("z"), B[0], B[1]];
+    const site = (count: string, css = "") =>
+      cappedLines(browser, board, { posts: N, count, css });
+    expect(await site("All 10 articles")).toEqual(PLANT_LABEL_WORD);
+    expect(await site("Every 10 posts")).toEqual(PLANT_LABEL_LEAD);
+    expect(await site("All 10 posts.")).toEqual(PLANT_LABEL_STOP);
+    // Its geometry follows its text only: padding is not the label's width.
+    expect(await site("All 10 posts", ".h a{padding-left:6px}")).toEqual(
+      PLANT_LABEL_PADDING
+    );
+    // Its look is compared as ever.
+    expect(await site("All 10 posts", ".h a{letter-spacing:0.05em}")).toEqual(
+      PLANT_LABEL_TRACKING
+    );
+    expect(await site("All 10 posts", ".h a{color:#a00}")).toEqual(
+      PLANT_LABEL_COLOUR
+    );
+  });
+
+  test("a rows-capped row leaves every other difference reported", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    const B = ["a", "b", "c"].map((n) => cappedPost(n));
+    const board = { posts: B, count: "All 9 posts" };
+    const N = [cappedPost("z"), B[0], B[1]];
+    const site = (css: string) =>
+      cappedLines(browser, board, { posts: N, count: "All 10 posts", css });
+    // The next section, which no row names.
+    expect(await site("#n h2{color:#a00}")).toEqual(PLANT_NEXT);
+    // The panel's heading, outside its rows.
+    expect(await site("#s h1{color:#a00}")).toEqual(PLANT_HEADING);
+    // The space between the heading line and the list.
+    expect(await site("ol{margin-top:24px}")).toEqual(PLANT_GAP);
+  });
+
+  test("D18 stays as it was beside rows-capped", async ({ browser }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    // A case panel under a plain rows row: the board's rows are no
+    // template (no sc-for), so D18's rules refuse it.
+    const B = ["a", "b", "c"].map((n) => cappedPost(n));
+    expect(
+      await cappedLines(
+        browser,
+        { posts: B, count: "All 9 posts" },
+        { posts: [cappedPost("z"), B[0], B[1]], count: "All 10 posts" },
+        { rows: [{ ...CAPPED_ROW, property: "rows" }] }
+      )
+    ).toEqual(PLANT_D18_PANEL);
+    // A blog list under D18's rules, extra row planted: reported as before.
+    const L = ["a", "b", "c"].map((n) => listPost(n));
+    expect(
+      await listLines(
+        browser,
+        { posts: L, count: "3 posts" },
+        {
+          posts: [listPost("x", { h2: "font-size:28px" }), ...L],
+          count: "4 posts",
+        }
+      )
+    ).toEqual(PLANT_D18_LIST);
+  });
+
   test("PRV-35 changes only scoped paths", () => {
     chromiumOnly();
     const range = prRange();
@@ -10367,6 +10620,289 @@ async function listLines(
     )
   );
   failures.push(
+    ...compareLayout(
+      where,
+      ["s", "n"],
+      new Set(["s", "n"]),
+      ref,
+      foldCapture(
+        cap,
+        listed ? [{ row: "s", folds: listed.folds, holders: ["s"] }] : []
+      )
+    )
+  );
+  return failures.map(describeFailure);
+}
+
+// What each rows-capped plant reports (each shown failing once before it passed).
+/** The second row's date in another colour. */
+const PLANT_COLOUR = [
+  "s [default, 1440, light] key text:2 color: expected rgba(85, 85, 85, 1), got rgba(170, 0, 0, 1)",
+];
+/** The first row's title a size larger: its width follows its text, its size does not. */
+const PLANT_SIZE = [
+  "s [default, 1440, light] key control:1 font-size: expected 18, got 20",
+];
+/** The second row 8px taller above: every edge below its top. */
+const PLANT_SPACING = [
+  "s [default, 1440, light] box height: expected 301, got 309",
+  "s [default, 1440, light] key control:2 y: expected 163, got 171",
+  "s [default, 1440, light] key control:3 y: expected 222, got 230",
+  "s [default, 1440, light] key text:2 y: expected 160, got 168",
+  "s [default, 1440, light] key text:3 y: expected 160, got 168",
+  "s [default, 1440, light] key text:4 y: expected 219, got 227",
+  "s [default, 1440, light] key text:5 y: expected 219, got 227",
+  "s [default, 1440, light] gap control:1 to text:2: expected 36, got 44",
+];
+/** The third row's title 12px wider than its text. */
+const PLANT_PADDING = [
+  "s [default, 1440, light] rows R2 row 3 control:3 width: expected 50.5, plus its text's 154.34, got 216.84",
+  "s [default, 1440, light] key control:3 width: expected 50.5, got 216.84",
+];
+/** A fourth row: the panel is compared as if unsigned. */
+const PLANT_FOURTH = [
+  "s [default, 1440, light] rows R2 count: expected 3 rows, as the board draws, got 4",
+  "s [default, 1440, light] box height: expected 301, got 360",
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 10 posts z Nov 2026 Post Z and more and more a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C"',
+  "s [default, 1440, light] key control:0 x: expected 744.14, got 735.8",
+  "s [default, 1440, light] key control:0 width: expected 75.86, got 84.2",
+  "s [default, 1440, light] key control:1 width: expected 126.19, got 204.84",
+  "s [default, 1440, light] key control:2 width: expected 204.84, got 126.19",
+  "s [default, 1440, light] key control:3 width: expected 50.5, got 204.84",
+  "s [default, 1440, light] key control:4: expected none, got Post C",
+  "s [default, 1440, light] key text:6: expected none, got c Nov 2026",
+  "s [default, 1440, light] key text:7: expected none, got Post C",
+];
+/** Two rows: the panel is compared as if unsigned. */
+const PLANT_SECOND = [
+  "s [default, 1440, light] rows R2 count: expected 3 rows, as the board draws, got 2",
+  "s [default, 1440, light] box height: expected 301, got 242",
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more"',
+  "s [default, 1440, light] key control:3: expected Post C, got missing",
+  "s [default, 1440, light] key text:4: expected c Nov 2026, got missing",
+  "s [default, 1440, light] key text:5: expected Post C, got missing",
+];
+/** The count's last word changed. */
+const PLANT_LABEL_WORD = [
+  's [default, 1440, light] rows R2 count: expected "All <n> posts", got "All 10 articles"',
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 10 articles a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C"',
+  "s [default, 1440, light] key control:0 x: expected 744.14, got 723.27",
+  "s [default, 1440, light] key control:0 width: expected 75.86, got 96.73",
+];
+/** The count's first word changed. */
+const PLANT_LABEL_LEAD = [
+  's [default, 1440, light] rows R2 count: expected "All <n> posts", got "Every 10 posts"',
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing Every 10 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C"',
+  "s [default, 1440, light] key control:0 x: expected 744.14, got 714.09",
+  "s [default, 1440, light] key control:0 width: expected 75.86, got 105.91",
+];
+/** The count with a full stop. */
+const PLANT_LABEL_STOP = [
+  's [default, 1440, light] rows R2 count: expected "All <n> posts", got "All 10 posts."',
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 10 posts. a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C"',
+  "s [default, 1440, light] key control:0 x: expected 744.14, got 731.64",
+  "s [default, 1440, light] key control:0 width: expected 75.86, got 88.36",
+];
+/** The count 6px wider than its text. */
+const PLANT_LABEL_PADDING = [
+  "s [default, 1440, light] rows R2 count width: expected 75.86, plus its text's 8.34, got 90.2",
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 10 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C"',
+  "s [default, 1440, light] key control:0 x: expected 744.14, got 729.8",
+  "s [default, 1440, light] key control:0 width: expected 75.86, got 90.2",
+];
+/** The count's letter-spacing: its geometry follows its text, its tracking does not. */
+const PLANT_LABEL_TRACKING = [
+  "s [default, 1440, light] key control:0 letter-spacing: expected 0em, got 0.05em",
+];
+/** The count in another colour. */
+const PLANT_LABEL_COLOUR = [
+  "s [default, 1440, light] key control:0 color: expected rgba(17, 34, 51, 1), got rgba(170, 0, 0, 1)",
+];
+/** The next section's heading in another colour. */
+const PLANT_NEXT = [
+  "n [default, 1440, light] key heading:0 color: expected rgba(0, 0, 0, 1), got rgba(170, 0, 0, 1)",
+];
+/** The panel's heading in another colour. */
+const PLANT_HEADING = [
+  "s [default, 1440, light] key heading:0 color: expected rgba(0, 0, 0, 1), got rgba(170, 0, 0, 1)",
+];
+/** 8px more between the heading line and the list. */
+const PLANT_GAP = [
+  "s [default, 1440, light] box height: expected 301, got 309",
+  "s [default, 1440, light] key control:1 y: expected 104, got 112",
+  "s [default, 1440, light] key control:2 y: expected 163, got 171",
+  "s [default, 1440, light] key control:3 y: expected 222, got 230",
+  "s [default, 1440, light] key text:0 y: expected 101, got 109",
+  "s [default, 1440, light] key text:1 y: expected 101, got 109",
+  "s [default, 1440, light] key text:2 y: expected 160, got 168",
+  "s [default, 1440, light] key text:3 y: expected 160, got 168",
+  "s [default, 1440, light] key text:4 y: expected 219, got 227",
+  "s [default, 1440, light] key text:5 y: expected 219, got 227",
+  "s [default, 1440, light] gap control:0 to text:0: expected 37, got 45",
+];
+/** A case panel under a plain rows row: D18's own refusals. */
+const PLANT_D18_PANEL = [
+  "s [default, 1440, light] rows R2 board: expected post rows matching ol > li, each one the board repeats, got match 1 is not repeated",
+  "s [default, 1440, light] rows R2 board: expected post rows matching ol > li, each one the board repeats, got match 2 is not repeated",
+  "s [default, 1440, light] rows R2 board: expected post rows matching ol > li, each one the board repeats, got match 3 is not repeated",
+  "s [default, 1440, light] rows R2 board: expected post rows (title links) in the reference, got none",
+  "s [default, 1440, light] rows R2 built: expected one title link on every row, got row 1 links nothing",
+  "s [default, 1440, light] rows R2 built: expected one title link on every row, got row 2 links nothing",
+  "s [default, 1440, light] rows R2 built: expected one title link on every row, got row 3 links nothing",
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 10 posts z Nov 2026 Post Z and more and more a Nov 2026 Post A and more b Nov 2026 Post B and more and more"',
+  "s [default, 1440, light] key control:0 x: expected 744.14, got 735.8",
+  "s [default, 1440, light] key control:0 width: expected 75.86, got 84.2",
+  "s [default, 1440, light] key control:1 width: expected 126.19, got 204.84",
+  "s [default, 1440, light] key control:2 width: expected 204.84, got 126.19",
+  "s [default, 1440, light] key control:3 width: expected 50.5, got 204.84",
+];
+/** A blog list's extra row a size larger, under D18: as before rows-capped. */
+const PLANT_D18_LIST = [
+  "s [default, 1440, light] rows R1 extra /blog/x heading 1 font-size: expected 24, got 28",
+  "s [default, 1440, light] rows R1 extra /blog/x control 1 font-size: expected 24, got 28",
+  "s [default, 1440, light] rows R1 extra /blog/x control 1 spacing: expected 3 below the row's top, got 0",
+];
+// --- D18b: rows-capped rows (PRV-12 amendment) -------------------------------
+
+/** A post row on a synthetic case-study posts panel, with optional styles. */
+interface CappedPost {
+  href: string;
+  title: string;
+  date: string;
+  /** Inline styles of the row, its date, its title link. */
+  li?: string;
+  d?: string;
+  a?: string;
+}
+const cappedPost = (n: string, more: Partial<CappedPost> = {}): CappedPost => ({
+  href: `/blog/${n}`,
+  title: `Post ${n.toUpperCase()}${" and more".repeat(n.charCodeAt(0) % 3)}`,
+  date: `${n} Nov 2026`,
+  ...more,
+});
+/** A signed rows-capped row for the synthetic panel. */
+const CAPPED_ROW: Deviation = {
+  id: "R2",
+  section: ["s"],
+  state: ["default"],
+  width: ["1440"],
+  theme: ["light"],
+  property: "rows-capped",
+  board: "ol > li",
+  built: "ol > li",
+  from: "harness",
+  accepted: "owner, 2026-12-05",
+  expires: null,
+};
+/**
+ * A synthetic case-study posts panel, as the case boards draw it: section
+ * `s` (a heading and an "All N posts" link on one line, the count at its
+ * right, then the posts as grid rows of date and title link, none in an
+ * sc-for) and section `n` after it. `css` is added to the page's styles.
+ */
+function cappedHtml(posts: CappedPost[], count: string, css = ""): string {
+  const rows = posts
+    .map(
+      (p) =>
+        `<li style="${p.li ?? ""}"><p class="d" style="${p.d ?? ""}">${p.date}</p>` +
+        `<p><a href="${p.href}" style="${p.a ?? ""}">${p.title}</a></p></li>`
+    )
+    .join("");
+  return (
+    "<style>body{margin:0;font:16px/24px sans-serif}" +
+    "#s{width:800px;padding:20px 20px 40px}" +
+    ".h{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px 32px}" +
+    "#s h1{margin:0;font:700 40px/48px serif}.h a{font:600 15px/24px sans-serif;color:#123}" +
+    "ol{list-style:none;margin:16px 0 0;padding:0}" +
+    "li{display:grid;grid-template-columns:120px minmax(0,1fr);column-gap:32px;padding:16px 0;border-top:1px solid #ccc}" +
+    "li p{margin:0}.d{color:#555;font-size:15px}li a{font:600 18px/26px serif;color:#123;text-decoration:none}" +
+    `#n{padding:20px}#n h2{margin:0;font:600 20px/28px serif}${css}</style>` +
+    `<section id="s"><div class="h"><h1>Writing</h1><a href="/blog/work?project=p">${count}</a></div>` +
+    `<ol>${rows}</ol></section><section id="n"><h2>Next</h2></section>`
+  );
+}
+/**
+ * A synthetic posts panel compared as the check compares it: the rows rows
+ * in force (`rows`, through activeDeviations and listRowsFor), each
+ * resolved against the board's own markup, then sections `s` and `n`
+ * (copy, boxes, keys), their motion and the gap line between them.
+ */
+async function cappedLines(
+  browser: Browser,
+  board: { posts: CappedPost[]; count: string; css?: string },
+  site: { posts: CappedPost[]; count: string; css?: string },
+  opts: {
+    rows?: Deviation[];
+    /** The committed board's measure, from the board page's own. */
+    still?: (m: RowMeasure) => RowMeasure;
+  } = {}
+): Promise<string[]> {
+  const where = LIST_WHERE;
+  const active = listRowsFor(
+    activeDeviations(opts.rows ?? [CAPPED_ROW], []),
+    "s",
+    where
+  );
+  const ref = await listCapture(
+    browser,
+    cappedHtml(board.posts, board.count, board.css),
+    active.map((d) => ({ id: d.id, selector: d.board }))
+  );
+  const cap = await listCapture(
+    browser,
+    cappedHtml(site.posts, site.count, site.css),
+    active.map((d) => ({ id: d.id, selector: d.built }))
+  );
+  // The reference as spec.json holds it: no check-only measures.
+  const bare = (m: RowMeasure) => {
+    const out = { ...m };
+    delete out.lists;
+    delete out.listCounts;
+    delete out.keyText;
+    delete out.listCopy;
+    delete out.keyEls;
+    return out;
+  };
+  const failures: Failure[] = [];
+  let listed: Listed | null = null;
+  for (const d of active) {
+    const r = resolveRows(
+      "s",
+      where,
+      d,
+      bare(ref.rows.s!),
+      new Map(),
+      opts.still ? opts.still(ref.rows.s!) : ref.rows.s!,
+      cap.rows.s!,
+      site.posts.length,
+      LIST_POSTS
+    );
+    failures.push(...r.failures);
+    listed = r.listed;
+  }
+  failures.push(
+    ...compareRow("s", where, bare(ref.rows.s!), listed?.site ?? cap.rows.s!),
+    ...compareRow("n", where, bare(ref.rows.n!), cap.rows.n!)
+  );
+  const row = { id: "s" } as Row;
+  const bound = listed
+    ? boundMotion(
+        "s",
+        where,
+        rowMotion(cap.motion, row),
+        listed.siteNames,
+        listed.held,
+        cap.rows.s!.keyEls ?? {}
+      )
+    : null;
+  failures.push(
+    ...(bound?.failures ?? []),
+    ...compareMotion(
+      "s",
+      where,
+      rowMotion(ref.motion, row),
+      bound?.motion ?? rowMotion(cap.motion, row)
+    ),
     ...compareLayout(
       where,
       ["s", "n"],

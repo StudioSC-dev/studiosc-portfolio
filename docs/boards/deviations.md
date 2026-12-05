@@ -61,6 +61,23 @@ the board's value, within the usual tolerance, is then required.
   run; its box and its text must keep the board's right edge within a key's tolerance, its type and colour are
   compared as the board's, and it then reads as the board's. Any other failure leaves the section compared as if
   unsigned. A `rows` row suppresses no failure of its own.
+- `rows-capped` rows let a list show the newest posts in the board's rows, under a count of all of them. The board
+  value is a row selector on the board and the built value a row selector on the site, each scoped to the row's
+  section. The committed board's copy and key element labels must be the reference's (every box compared is the
+  reference's), and on it the board selector must match at least one row, all holding the key elements of one template
+  and together every key between them; no script data or `sc-for` is needed. The site must show exactly as many rows,
+  each holding the key elements the board's row at its place holds, and each is compared with that row but for its own
+  text: a key element whose left and right edges the board's rows all hold, as it is; any other key element's width
+  may differ by exactly its rendered text's, with its text at the same place in its box, and a right edge the board's
+  rows hold stays held; its top, height, colours, type and the gaps around it as ever, so a title that wraps onto
+  another line still fails. Outside the rows, one key element's label may differ from the board's, the count: the
+  board's label holds one number and the site's reads the same but for it. Its width may differ by exactly its text's,
+  its left edge stays or moves by that width, and a key element on its line may move by that width and nothing else.
+  The rows' copy then reads as the board's rows', and the count's as the board's. Which posts the rows show, their
+  order and the count's number are checked against the content by the test that owns the list (`cappedContent`): the
+  newest posts, newest first, and the count of all of them. Any other difference, in the section or any other, is
+  compared as if unsigned, and a failure of the board's rows, the row count or a row's key elements leaves the whole
+  section so compared. A `rows-capped` row suppresses no failure of its own.
 - Any other property suppresses the failure that names exactly that property, board value and built value.
 
 The dark desktop home board is a still frame: the site plays the opening animation in dark as it does in light
