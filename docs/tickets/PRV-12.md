@@ -99,6 +99,9 @@ PRV-12
   `case-template.spec.ts › changes stay within PRV-12 scope` allows these paths and checks that `deviations.md`
   changes no row and adds only D18b. `case-template.spec.ts › PRV-12 fidelity rows` also checks the panel's
   rows and count against the content.
+  Sol's audit found `rows-capped` looser than that. The fixes need what a row's container and a key's text style
+  look like, which the page measures only in `scripts/boards/inpage.js` and `scripts/boards/model.ts`. They join
+  the scope for this alone, as added check-only measures. `capture.ts` and `check.ts` stay out.
 - **AC10 does not apply:** this ticket adds 0 bytes of first-load JS. Every budget route measures exactly what
   `main` measures, so no `current` value changes, and `current` may only go down.
 - **Known gap:** a case whose lead is a local photo renders it on the server with a priority preload. The page's

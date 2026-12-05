@@ -1498,6 +1498,9 @@ const SCOPE = [
   // The owner-signed D18b (2026-12-05, the ticket's amendment), for that
   // alone: the rows-capped kind, its tests, its legend entry and the row.
   "scripts/boards/compare.ts",
+  // Its row-look and text-style measures (the audit's fixes to rows-capped).
+  "scripts/boards/inpage.js",
+  "scripts/boards/model.ts",
   "e2e/fidelity-harness.spec.ts",
   DEVIATIONS,
   BASELINE,
@@ -1712,6 +1715,8 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
       "e2e/fixtures/perf-baseline.json",
       "docs/boards/sections.json",
       "scripts/boards/compare.ts",
+      "scripts/boards/inpage.js",
+      "scripts/boards/model.ts",
       "e2e/fidelity-harness.spec.ts",
       "docs/boards/deviations.md",
     ])
@@ -1722,7 +1727,7 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
       "components/work/RelatedPosts.tsx",
       "docs/tickets/PRV-13.md",
       "scripts/boards/check.ts",
-      "scripts/boards/inpage.js",
+      "scripts/boards/capture.ts",
       "e2e/fidelity.spec.ts",
       "docs/boards/ref/x.webp",
       "e2e/fixtures/urls.json",
@@ -1734,7 +1739,7 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
     "components/work/RelatedPosts.tsx",
     "docs/tickets/PRV-13.md",
     "scripts/boards/check.ts",
-    "scripts/boards/inpage.js",
+    "scripts/boards/capture.ts",
     "e2e/fidelity.spec.ts",
     "docs/boards/ref/x.webp",
     "e2e/fixtures/urls.json",
