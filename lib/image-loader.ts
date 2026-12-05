@@ -5,8 +5,6 @@ import {
   type ImgProps,
 } from "next/dist/shared/lib/get-img-props";
 import type { ImageConfigComplete } from "next/dist/shared/lib/image-config";
-import { existsSync, readFileSync } from "node:fs";
-import path from "node:path";
 import manifestJson from "../scripts/photos/manifest.json";
 import cloudinaryLoader, { unsupported } from "./cloudinary-loader";
 
@@ -56,17 +54,13 @@ export function postVariantsOf(
   root = /*turbopackIgnore: true*/ process.cwd()
 ): Variant[] {
   const slug = /^\/blog\/([a-z0-9]+(?:-[a-z0-9]+)*)\/[^/]+$/.exec(src)?.[1];
-  const file =
-    slug &&
-    path.join(
-      /*turbopackIgnore: true*/ root,
-      "public/blog",
-      slug,
-      "photos.json"
-    );
-  if (!file || !existsSync(/*turbopackIgnore: true*/ file)) unsupported(src);
+  // Loaded at call time, not imported, so a client bundle that pulls this
+  // file in still builds (and photo-bundle's planted bundles stay buildable).
+  const fs = process.getBuiltinModule("node:fs");
+  const file = slug && `${root}/public/blog/${slug}/photos.json`;
+  if (!file || !fs.existsSync(/*turbopackIgnore: true*/ file)) unsupported(src);
   const { photos } = JSON.parse(
-    readFileSync(/*turbopackIgnore: true*/ file, "utf8")
+    fs.readFileSync(/*turbopackIgnore: true*/ file, "utf8")
   ) as PostManifest;
   const entry = Object.values(photos).find((p) =>
     p.variants.some((v) => v.src === src)
