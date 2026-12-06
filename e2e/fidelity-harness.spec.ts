@@ -1121,11 +1121,23 @@ test.describe("fidelity harness", () => {
    * ended. With `twice`, a first swap settles before the second, as
    * runStepsAtRest does.
    */
+  /**
+   * A swap's fades run by the page with `animate()` rather than by a CSS
+   * transition: each photo's opacity between `values` (shown, hidden), on
+   * `easing`, changed to `retime` before the first frame if given.
+   */
+  interface Animated {
+    values: [number, number];
+    easing: string;
+    retime?: string;
+  }
+
   async function swapMotion(
     browser: Browser,
     transition: string,
     wait: "none" | "frames" | "end",
-    twice: boolean
+    twice: boolean,
+    animated?: Animated
   ): Promise<string[]> {
     const img = (id: string, off: boolean) =>
       `<img id="${id}"${off ? ' class="off"' : ""} alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">`;
@@ -1136,7 +1148,7 @@ test.describe("fidelity harness", () => {
     );
     try {
       const motion = await page.evaluate(
-        async ({ row, keys, wait, twice }) => {
+        async ({ row, keys, wait, twice, animated }) => {
           const f = (
             window as unknown as {
               __fidelity: {
@@ -1151,6 +1163,21 @@ test.describe("fidelity harness", () => {
           const swap = (from: string, to: string) => {
             document.getElementById(from)!.classList.add("off");
             document.getElementById(to)!.classList.remove("off");
+            if (!animated) return;
+            const [shown, hidden] = animated.values;
+            for (const [id, a, b] of [
+              [from, shown, hidden],
+              [to, hidden, shown],
+            ] as const) {
+              const anim = document
+                .getElementById(id)!
+                .animate([{ opacity: a }, { opacity: b }], {
+                  duration: 200,
+                  easing: animated.easing,
+                });
+              if (animated.retime)
+                anim.effect!.updateTiming({ easing: animated.retime });
+            }
           };
           f.motionStart();
           swap("a", "b");
@@ -1172,6 +1199,7 @@ test.describe("fidelity harness", () => {
           keys: FRAME_KEYS,
           wait,
           twice,
+          animated,
         }
       );
       return motion.map((m) => `${m.key} ${m.direction} ${m.duration}`);
@@ -1259,6 +1287,48 @@ test.describe("fidelity harness", () => {
               : fades.map((f) => f.replace("fade", "cut"))
           );
         });
+
+  for (const [what, animated, kind] of [
+    ["a fade run by the page", { values: [1, 0], easing: "linear" }, "fade"],
+    [
+      "a fade the page makes a step before its first frame",
+      { values: [1, 0], easing: "linear", retime: "steps(1, end)" },
+      "cut",
+    ],
+    [
+      "a step from 1 to 0.3",
+      { values: [1, 0.3], easing: "steps(1, start)" },
+      "cut",
+    ],
+    [
+      "a step from 0.21 to 0.05",
+      { values: [0.21, 0.05], easing: "steps(1, start)" },
+      "cut",
+    ],
+  ] as const)
+    for (const [when, wait] of [
+      ["before the swap begins", "none"],
+      ["while it runs", "frames"],
+      ["once it has ended", "end"],
+    ] as const)
+      test(`a page's own swap is told as it plays, ${what}, taken ${when}`, async ({
+        browser,
+      }) => {
+        chromiumOnly();
+        // PRV-39: the page runs each photo's opacity change itself. A
+        // linear change fades. One retimed to a step before it is drawn,
+        // or stepped between fractional opacities whose difference does
+        // not round back exactly, only jumps: a cut, never a fade.
+        const got = await swapMotion(browser, "none", wait, false, {
+          values: [...animated.values],
+          easing: animated.easing,
+          ...("retime" in animated ? { retime: animated.retime } : {}),
+        });
+        expect(got).toEqual([
+          `image:0 ${kind}-out 200`,
+          `image:1 ${kind}-in 200`,
+        ]);
+      });
 
   test("a frame's copy is left out, root or not", async ({ browser }) => {
     chromiumOnly();

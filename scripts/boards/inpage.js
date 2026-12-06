@@ -169,9 +169,13 @@
 
   /**
    * Whether an animation that changes opacity fades: its opacity, eased as
-   * it plays, passes between its first and last values, as a crossfade
-   * does. One that holds its first opacity and then snaps to its last (a
-   * stepped easing) is a cut, whatever its duration (PRV-39).
+   * it plays, comes visibly between its first and last values, as a
+   * crossfade does. One that holds its first opacity and then snaps to its
+   * last (a stepped easing) is a cut, whatever its duration (PRV-39). Where
+   * the easing lands on a keyframe its value is taken as written, not
+   * interpolated, and a value within one 8-bit alpha level of either end
+   * draws as that end, so neither rounding error nor a near-step easing
+   * passes for a fade.
    */
   const fadesSmoothly = (anim) => {
     const frames = anim.effect
@@ -181,6 +185,7 @@
     const values = frames.map((k) => parseFloat(k.opacity));
     const lo = Math.min(values[0], values[values.length - 1]);
     const hi = Math.max(values[0], values[values.length - 1]);
+    const level = 1 / 255;
     const easing = anim.effect.getTiming().easing;
     for (let i = 1; i < 100; i++) {
       const p = eased(easing, i / 100);
@@ -188,19 +193,23 @@
       while (k < frames.length - 2 && frames[k + 1].computedOffset < p) k++;
       const [a, b] = [frames[k].computedOffset, frames[k + 1].computedOffset];
       const local = Math.min(1, Math.max(0, b > a ? (p - a) / (b - a) : 1));
+      const e = eased(frames[k].easing, local);
       const at =
-        values[k] +
-        (values[k + 1] - values[k]) * eased(frames[k].easing, local);
-      if (at > lo && at < hi) return true;
+        e === 0
+          ? values[k]
+          : e === 1
+            ? values[k + 1]
+            : values[k] + (values[k + 1] - values[k]) * e;
+      if (at > lo + level && at < hi - level) return true;
     }
     return false;
   };
 
   /**
-   * Where an animation moves its element, from its keyframes as played.
-   * An opacity change that does not fade is a cut.
+   * Where an animation moves its element, from its keyframes as played,
+   * its opacity aside.
    */
-  const direction = (frames, smooth = true) => {
+  const moves = (frames) => {
     const parts = [];
     const clips = frames.filter((k) => k.clipPath && k.clipPath !== "none");
     if (clips.length) {
@@ -247,18 +256,35 @@
         else if (frames.some((k) => /rotate|scale/.test(k.transform || "")))
           parts.push("turn");
       }
-      const o0 = first.opacity === undefined ? null : parseFloat(first.opacity);
-      const o1 = last.opacity === undefined ? null : parseFloat(last.opacity);
-      if (o0 !== null && o1 !== null && o0 !== o1)
-        parts.push(`${smooth ? "fade" : "cut"}-${o0 < o1 ? "in" : "out"}`);
     }
-    return parts.join(" ") || "none";
+    return parts;
   };
 
   /**
-   * Notes one animation, once. Its direction is read as it starts and read
+   * How an animation changes its element's opacity, from its keyframes as
+   * played: a fade or, if it does not fade, a cut, in or out; or nothing.
+   */
+  const opacityOf = (frames, smooth) => {
+    const first = frames[0];
+    const last = frames[frames.length - 1];
+    if (!first || !last) return null;
+    const o0 = first.opacity === undefined ? null : parseFloat(first.opacity);
+    const o1 = last.opacity === undefined ? null : parseFloat(last.opacity);
+    if (o0 === null || o1 === null || o0 === o1) return null;
+    return `${smooth ? "fade" : "cut"}-${o0 < o1 ? "in" : "out"}`;
+  };
+
+  /** Where an animation moves its element and how it changes its opacity. */
+  const direction = (parts, frames, smooth) =>
+    [...parts, opacityOf(frames, smooth)].filter(Boolean).join(" ") || "none";
+
+  /**
+   * Notes one animation, once. Where it moves is read as it starts and read
    * again when the record is taken if the page has turned it round since
    * (reverse() or a negative rate straight after animate() or play()).
+   * Whether it fades or cuts is read when the record is taken, from its
+   * timing and keyframes as they then stand: a page can change an easing
+   * after the animation starts.
    */
   const record = (anim, el, pseudo, name, provisional = false) => {
     if (!anim || !anim.effect || seen.has(anim)) return;
@@ -271,7 +297,7 @@
       anim,
       provisional,
       backwards: backwardsOf(anim),
-      direction: direction(played(anim), fadesSmoothly(anim)),
+      moves: moves(played(anim)),
       fades: anim.effect.getKeyframes().some((k) => k.opacity !== undefined),
     });
   };
@@ -279,12 +305,14 @@
   /** A record's duration and direction as the animation now stands. */
   const asPlayed = (rec) => {
     const timing = rec.anim.effect.getComputedTiming();
+    const frames = played(rec.anim);
     return {
       duration: round(Number(timing.duration) || 0, 1),
-      direction:
-        backwardsOf(rec.anim) === rec.backwards
-          ? rec.direction
-          : direction(played(rec.anim), fadesSmoothly(rec.anim)),
+      direction: direction(
+        backwardsOf(rec.anim) === rec.backwards ? rec.moves : moves(frames),
+        frames,
+        fadesSmoothly(rec.anim)
+      ),
     };
   };
 
