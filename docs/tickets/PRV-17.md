@@ -90,3 +90,28 @@ PRV-17
      shared navigation links; routes that later tickets build may still answer 404. T: `post-preflight.spec.ts ›
      changes stay within PRV-17 scope`.
 - **No ui-verify:** no page changes.
+
+## Amendment (writer, 2026-12-06)
+
+1. **Stacked on PRV-16.** PRV-16 (`npm run photos`, `<Photo>`, the variant manifest) is not on main, so this branch sits on PRV-16's head `37d708c` by the orchestrator's ruling. Local PR runs use `PR_BASE_SHA=37d708cf83205c3e1082f7a35a9dad9f4d5d74ce`. AC10 reads the base from `PR_BASE_SHA` and the merge base, never a fixed commit. The branch is rebased onto main after PRV-16 merges; the orchestrator does that.
+2. **The hand-off is part of the script.** `npm run preflight -- <slug>` without `--dry-run` runs pre-flight and then the hand-off (branch `seth/post-<slug>`, one-line commit `add the <slug> post`, push, `gh pr create --body-file -`). A script is the only way a test can prove "failed pre-flight stops before hand-off" and "zero merge commands". It refuses when something else is already staged or the branch exists. SKILL.md step 5 documents it.
+3. **How the tests drive the flow.** The model-driven steps (asking once, drafting) cannot be run deterministically. The tests run the documented commands in the documented order against fixture drafts (`e2e/fixtures/post-skill/`) in a throwaway git checkout with the build stubbed, and assert the wording of `SKILL.md` and `voice-guide.md` for the steps no script performs. AC9 pushes to a real local bare repository, which proves the push and is stronger than a stub, and puts a `gh` shim first on `PATH` that records its arguments and body.
+4. **AC10 scope.** `docs/tickets/PRV-17.md` (this record) is allowed. `e2e/fixtures/` may gain files but not change one, so `urls.json` and every earlier fixture are untouched. The URL and navigation comparison builds the PR base and serves it on a port in 4900-4999, as PRV-16's scope test does.
+5. **Placeholder check.** Pre-flight rejects `TODO` anywhere in an alt text or caption (PRV-16's build rejects it at the start of one). Stricter on purpose: the owner can edit a drafted value, never ship a half-filled one.
+6. **Scanned files.** The denylist and the private list scan the post and every text file in `public/blog/<slug>/` (the manifest); the private list also scans binary photos. Output names the rule and line, never the matched text.
+7. **Output format.** One line per failure: `<file>:<line>: <rule>: <message>`, with rules `frontmatter`, `image-metadata`, `alt`, `denylist`, `private-list`, `currency`. A failure of the build prints `build step failed: <command> exited <n>` and exits with that code.
+
+## Plants
+
+Each check was shown failing against broken code, then the code was restored (logs in the writer's scratch folder, run with the build-less config; the passing run is the full PR-mode run).
+
+- AC1 `dry run strips and passes`: the `--dry-run` stop disabled (the flow reaches the hand-off); the "Colon lists" ban removed from `voice-guide.md`; the `voice-guide.md` reference removed from step 3b of `SKILL.md`.
+- AC2 `incomplete input and failed steps stop the flow`: pre-flight failures no longer stop the run (the build runs and the missing post passes); "ask once" changed to "ask twice" in `SKILL.md`.
+- AC3 `private path fails clearly`: the denylist scan removed from the script.
+- AC4 `missing alt fails clearly`: blank alt text accepted.
+- AC5 `dirty images fail`: the scan of `public/blog/<slug>/` removed; separately, the check of referenced images removed.
+- AC6 `bad category fails`: the list of allowed categories dropped from the message.
+- AC7 `build gate`: the default build command replaced with `true`.
+- AC8 `private list and figures`: an unset `PREFLIGHT_PRIVATE_LIST` treated as a skip; separately, the currency check turned off.
+- AC9 `hand-off never merges`: `--auto` added to the `gh pr create` call.
+- AC10 `changes stay within PRV-17 scope`: a stray `app/plant.txt` commit; separately, a `package.json` version bump commit.
