@@ -2,13 +2,16 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -435,6 +438,40 @@ test("incomplete input and failed steps stop the flow", async ({}, testInfo) => 
   expect(noSlug.status).not.toBe(0);
   expect(noSlug.output).toContain("usage: npm run preflight -- <slug>");
   expect(buildRan(missing)).toBe(false);
+
+  // A linked or unreadable file is a plain diagnostic, never a raw error or a read through the link.
+  const linked = workDraft();
+  linked.t.write("elsewhere.mdx", fixture("work-post.mdx"));
+  rmSync(path.join(linked.dir, postFile(WORK)));
+  symlinkSync(
+    path.join(linked.dir, "elsewhere.mdx"),
+    path.join(linked.dir, postFile(WORK))
+  );
+  const viaLink = npm(linked, "preflight", [WORK, "--dry-run"]);
+  expect(viaLink.status).not.toBe(0);
+  expect(viaLink.output).toContain(
+    `${postFile(WORK)}:1: file-access: the post file is, or sits inside, a symbolic link`
+  );
+  const dirLink = lifeDraft();
+  const real = path.join(dirLink.dir, "public/blog", LIFE);
+  const moved = path.join(dirLink.dir, "moved-photos");
+  renameSync(real, moved);
+  symlinkSync(moved, real);
+  const viaDir = npm(dirLink, "preflight", [LIFE, "--dry-run"]);
+  expect(viaDir.status).not.toBe(0);
+  expect(viaDir.output).toContain(
+    `public/blog/${LIFE}:0: file-access: the photo folder is, or sits inside, a symbolic link`
+  );
+  expect(buildRan(dirLink)).toBe(false);
+  const locked = workDraft();
+  chmodSync(path.join(locked.dir, postFile(WORK)), 0o000);
+  const unreadable = npm(locked, "preflight", [WORK, "--dry-run"]);
+  chmodSync(path.join(locked.dir, postFile(WORK)), 0o644);
+  expect(unreadable.status).not.toBe(0);
+  expect(unreadable.output).toContain(
+    `${postFile(WORK)}:1: file-access: the post file cannot be read`
+  );
+  expect(unreadable.output).not.toMatch(/EACCES|at .*node:|\/tmp\//);
 
   // A failed pre-flight stops before the hand-off: no branch, commit, push or PR.
   const failed = workDraft((t) =>
@@ -1511,7 +1548,9 @@ test("changes stay within PRV-17 scope", async ({
   expect(built.status, `${built.stdout}\n${built.stderr}`.slice(-2000)).toBe(0);
   const served = await start(dir);
   try {
-    for (const route of urls) {
+    // A route that does not exist renders the 404 page, with the same navigation.
+    let notFound = 0;
+    for (const route of [...urls, "/no-such-page-prv17"]) {
       const [was, now] = await Promise.all([
         fetch(`${served.url}${route}`, { redirect: "manual" }),
         fetch(`${baseURL}${route}`, { redirect: "manual" }),
@@ -1534,8 +1573,10 @@ test("changes stay within PRV-17 scope", async ({
         const a = await chromeLinks(browser, served.url, route);
         const b = await chromeLinks(browser, String(baseURL), route);
         expect(b, `${route}: shared navigation`).toEqual(a);
+        if (was.status === 404) notFound++;
       }
     }
+    expect(notFound, "a 404 page's navigation was compared").toBeGreaterThan(0);
   } finally {
     served.stop();
   }
