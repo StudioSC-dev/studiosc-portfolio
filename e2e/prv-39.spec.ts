@@ -57,11 +57,16 @@ function causeRows(ticket: string): string[][] {
 
 const LEFT_ALONE = /^left alone: \S.{9,}/;
 const SHAS = /^`[0-9a-f]{7,40}`(?:, `[0-9a-f]{7,40}`)*$/;
+/** The two runs Evidence names; every Evidence test failed in both. */
+const RUNS = ["PRV-9", "8467e44"];
+/** The failure PRV-39 leaves unfixed (Known gaps): its row stays, left alone. */
+const UNFIXED = { title: EVIDENCE[0], run: "8467e44" };
 
 /**
- * What the table lacks: an Evidence test with no row, a row whose test is
- * not in Evidence, a row with no cause, and a fix that is neither commits
- * `isCommit` accepts nor "left alone" with a reason.
+ * What the table lacks: an Evidence test with no row for one of the runs
+ * ("both" covers the two), a row whose test or run is not in Evidence, a
+ * row with no cause, a fix that is neither commits `isCommit` accepts nor
+ * "left alone" with a reason, and the unfixed failure recorded as fixed.
  */
 function causeProblems(
   ticket: string,
@@ -70,17 +75,36 @@ function causeProblems(
   const rows = causeRows(ticket);
   const problems: string[] = [];
   const named = rows.map((r) => (r[0] ?? "").replace(/^`|`$/g, ""));
-  for (const title of EVIDENCE)
+  const runsOf = (run: string) =>
+    run === "both" ? RUNS : RUNS.includes(run) ? [run] : [];
+  for (const title of EVIDENCE) {
+    const runs = rows.flatMap((r, i) =>
+      named[i] === title ? runsOf(r[1] ?? "") : []
+    );
     if (!named.includes(title)) problems.push(`${title}: no row`);
+    else
+      for (const run of RUNS)
+        if (!runs.includes(run)) problems.push(`${title}: no row for ${run}`);
+  }
   rows.forEach((row, i) => {
     const title = named[i];
     if (row.length !== 4) {
       problems.push(`row ${i + 1}: ${row.length} cells, not 4`);
       return;
     }
-    const [, , cause, fix] = row;
+    const [, run, cause, fix] = row;
     if (!EVIDENCE.includes(title)) problems.push(`${title}: not in Evidence`);
+    if (!runsOf(run).length)
+      problems.push(`${title}: run ${run} is not in Evidence`);
     if (cause.length < 20) problems.push(`${title}: no root cause`);
+    if (
+      title === UNFIXED.title &&
+      runsOf(run).includes(UNFIXED.run) &&
+      !fix.startsWith("left alone")
+    )
+      problems.push(
+        `${title}: ${UNFIXED.run} is unfixed, so it stays left alone`
+      );
     if (LEFT_ALONE.test(fix)) return;
     if (!SHAS.test(fix)) {
       problems.push(`${title}: no fix commit and not left alone with a reason`);
@@ -278,9 +302,10 @@ test.describe("prv-39", () => {
   });
 
   // Planted, one at a time: each kind of gap in the table is reported.
-  const ROW = (title: string, cause: string, fix: string) =>
-    `| \`${title}\` | both | ${cause} | ${fix} |`;
+  const ROW = (title: string, run: string, cause: string, fix: string) =>
+    `| \`${title}\` | ${run} | ${cause} | ${fix} |`;
   const CAUSE = "A cause long enough to read as one.";
+  const ALONE = "left alone: the host was starved";
   const table = (rows: string[]) =>
     [
       "# PRV-39",
@@ -294,18 +319,55 @@ test.describe("prv-39", () => {
       "## After",
       "",
     ].join("\n");
-  const full = EVIDENCE.map((t) => ROW(t, CAUSE, "`abcdef1`"));
+  // The first test's two runs have their own rows; the second is unfixed.
+  const full = [
+    ROW(EVIDENCE[0], "PRV-9", CAUSE, "`abcdef1`"),
+    ROW(EVIDENCE[0], "8467e44", CAUSE, ALONE),
+    ...EVIDENCE.slice(1).map((t) => ROW(t, "both", CAUSE, "`abcdef1`")),
+  ];
   const planted: [string, string, (sha: string) => boolean, string[]][] = [
     ["a complete table", table(full), () => true, []],
     [
       "a test with no row",
-      table(full.slice(1)),
+      table(full.slice(2)),
       () => true,
       [`${EVIDENCE[0]}: no row`],
     ],
     [
+      "a test with no row for one run",
+      table([
+        ...full.slice(0, 2),
+        ROW(EVIDENCE[1], "PRV-9", CAUSE, "`abcdef1`"),
+        ...full.slice(3),
+      ]),
+      () => true,
+      [`${EVIDENCE[1]}: no row for 8467e44`],
+    ],
+    [
+      "the unfixed failure's row deleted",
+      table([full[0], ...full.slice(2)]),
+      () => true,
+      [`${EVIDENCE[0]}: no row for 8467e44`],
+    ],
+    [
+      "the unfixed failure recorded as fixed",
+      table([
+        full[0],
+        ROW(EVIDENCE[0], "8467e44", CAUSE, "`abcdef1`"),
+        ...full.slice(2),
+      ]),
+      () => true,
+      [`${EVIDENCE[0]}: 8467e44 is unfixed, so it stays left alone`],
+    ],
+    [
+      "a run not in Evidence",
+      table([...full, ROW(EVIDENCE[2], "PRV-1", CAUSE, "`abcdef1`")]),
+      () => true,
+      [`${EVIDENCE[2]}: run PRV-1 is not in Evidence`],
+    ],
+    [
       "a row with no cause",
-      table([ROW(EVIDENCE[0], "", "`abcdef1`"), ...full.slice(1)]),
+      table([ROW(EVIDENCE[0], "PRV-9", "", "`abcdef1`"), ...full.slice(1)]),
       () => true,
       [`${EVIDENCE[0]}: no root cause`],
     ],
@@ -317,22 +379,27 @@ test.describe("prv-39", () => {
     ],
     [
       "left alone with no reason",
-      table([ROW(EVIDENCE[0], CAUSE, "left alone"), ...full.slice(1)]),
+      table([
+        full[0],
+        ROW(EVIDENCE[0], "8467e44", CAUSE, "left alone"),
+        ...full.slice(2),
+      ]),
       () => true,
       [`${EVIDENCE[0]}: no fix commit and not left alone with a reason`],
     ],
     [
       "left alone with a reason",
       table([
-        ROW(EVIDENCE[0], CAUSE, "left alone: the host was starved"),
-        ...full.slice(1),
+        ...full.slice(0, 2),
+        ROW(EVIDENCE[1], "both", CAUSE, ALONE),
+        ...full.slice(3),
       ]),
       () => true,
       [],
     ],
     [
       "a row for a test not in Evidence",
-      table([...full, ROW("e2e/x.spec.ts › x", CAUSE, "`abcdef1`")]),
+      table([...full, ROW("e2e/x.spec.ts › x", "both", CAUSE, "`abcdef1`")]),
       () => true,
       ["e2e/x.spec.ts › x: not in Evidence"],
     ],
