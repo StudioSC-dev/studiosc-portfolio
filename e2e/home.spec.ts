@@ -656,6 +656,9 @@ const SCOPE = [
   "e2e/range.spec.ts",
   "e2e/lab.spec.ts",
   "e2e/outcomes.spec.ts",
+  "e2e/real-plates.spec.ts",
+  "e2e/people.spec.ts",
+  "e2e/photo-bundle.spec.ts",
   SECTIONS,
   MERGED,
 ];
@@ -724,11 +727,14 @@ test("changes stay within PRV-11 scope", async ({ browser }, testInfo) => {
       "app/preview/home/page.tsx",
       "app/blog/page.tsx",
       "docs/boards/spec.json",
+      "e2e/real-plates.spec.ts",
+      "e2e/cv.spec.ts",
     ])
   ).toEqual([
     "components/range/Plate.tsx",
     "app/blog/page.tsx",
     "docs/boards/spec.json",
+    "e2e/cv.spec.ts",
   ]);
 
   const range = prRange();
