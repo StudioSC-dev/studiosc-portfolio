@@ -257,17 +257,18 @@ async function frames(page: Page, n = 2) {
     );
 }
 
-/** How long a step's target may take to be found and ready to click. */
-const READY_TIMEOUT = 5000;
+/** How long a step's target may take to be found on the page, visible. */
+const FIND_TIMEOUT = 5000;
 
 /**
- * How long a click on a ready target may take (PRV-39): its own checks, the
- * input's dispatch and the renderer acknowledging it once the page's handler
- * has run. A starved host has taken over 5 s with the target ready, and up
- * to 10.5 s held to 1% of a core. 15 s is the capture's bound for its other
- * waits on the page.
+ * How long a found target may take to be ready, and a click on it to land
+ * (PRV-39). Both are paced by the page's frames and the renderer's replies,
+ * which a starved host slows: a target stable for two frames, the input's
+ * dispatch, and the renderer acknowledging it once the page's handler has
+ * run. Each has taken over 5 s on a starved host with the target found.
+ * 15 s is the capture's bound for its other waits on the page.
  */
-const CLICK_TIMEOUT = 15_000;
+const PAGE_TIMEOUT = 15_000;
 
 export async function runSteps(page: Page, steps: Step[]) {
   for (const step of steps) {
@@ -284,15 +285,16 @@ export async function runSteps(page: Page, steps: Step[]) {
     if (step.fill) await locate(page, step.fill.target).fill(step.fill.value);
     if (step.click) {
       const target = locate(page, step.click);
-      // Ready: in view, visible, stable and enabled, and the page drawing
-      // frames since. A step whose target never gets there fails fast.
-      await target.scrollIntoViewIfNeeded({ timeout: READY_TIMEOUT });
-      const el = await target.elementHandle({ timeout: READY_TIMEOUT });
+      // Found: a step whose target is not on the page fails fast.
+      await target.waitFor({ state: "visible", timeout: FIND_TIMEOUT });
+      // Ready: in view, stable and enabled, and the page drawing frames since.
+      await target.scrollIntoViewIfNeeded({ timeout: PAGE_TIMEOUT });
+      const el = await target.elementHandle({ timeout: PAGE_TIMEOUT });
       if (!el) throw new Error(`${step.click.name}: no element to click`);
-      await el.waitForElementState("enabled", { timeout: READY_TIMEOUT });
+      await el.waitForElementState("enabled", { timeout: PAGE_TIMEOUT });
       await el.dispose();
       await frames(page, 2);
-      await target.click({ timeout: CLICK_TIMEOUT });
+      await target.click({ timeout: PAGE_TIMEOUT });
     }
     if (step.press) await page.keyboard.press(step.press);
   }
