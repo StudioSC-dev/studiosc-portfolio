@@ -9,6 +9,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
+import { transformSync } from "esbuild";
 import { addsFile, cleanEnv, git, gitOk, prRange, ROOT } from "./support/git";
 
 /**
@@ -157,17 +158,35 @@ interface Build {
 
 /** The text the turntable's code alone carries in a chunk. */
 const TURNTABLE_MARK = "data-cube";
-/** The text the Range client (RangeSwitch, which loads the turntable) alone carries. */
+/** The text the Range client alone carries (RangeSwitch, which loads the turntable). */
 const RANGE_MARK = "Range controls must sit inside RangeSwitch";
+
+/**
+ * Whether two chunks are the same code, local names aside: each is minified
+ * again with esbuild, which picks every local name afresh by its own rule
+ * and leaves strings, properties and module ids as they are.
+ */
+function sameCode(a: string, b: string): boolean {
+  if (a === b) return true;
+  const names = (code: string) =>
+    transformSync(code, { minifyIdentifiers: true, charset: "utf8" }).code;
+  try {
+    return names(a) === names(b);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * How the head's build differs from the base's beyond the turntable. The
  * one chunk that carries the turntable may change, and with it its
  * content-hashed name. The one chunk that carries the Range client may
  * change only by naming the turntable's new chunk, and with it its own
- * name. Every other chunk is the same, byte for byte, under the same name,
- * and every server HTML page is the same once those two renames are
- * undone. `renamed` collects the renames, base name to head name.
+ * name. The new name can move the minifier's choice of local names, so
+ * the two are compared with every local name chosen afresh (`sameCode`).
+ * Every other chunk is the same, byte for byte, under the same name, and
+ * every server HTML page is the same once those two renames are undone.
+ * `renamed` collects the renames, base name to head name.
  */
 function buildProblems(
   base: Build,
@@ -202,7 +221,7 @@ function buildProblems(
     renamed.set(name(turntable[0]), name(turntable[1]));
   const range = pin("the Range client", RANGE_MARK);
   if (range) {
-    if (undo(head.chunks.get(range[1])!) !== base.chunks.get(range[0]))
+    if (!sameCode(base.chunks.get(range[0])!, undo(head.chunks.get(range[1])!)))
       problems.push(
         `chunk ${range[0]}: changed besides naming the turntable's chunk`
       );
@@ -457,7 +476,8 @@ test.describe("prv-39", () => {
     chunks: new Map(Object.entries(chunks)),
     html: new Map(Object.entries(html)),
   });
-  const R = (load: string) => `${RANGE_MARK} load("${load}")`;
+  const R = (load: string, name = "a") =>
+    `function f(${name}){if(!${name})throw Error("${RANGE_MARK}");return load("${load}")}`;
   const base = B(
     {
       "a.js": "shared",
@@ -494,6 +514,35 @@ test.describe("prv-39", () => {
         { "index.html": '<script src="r1.js"></script>' }
       ),
       ["chunk a.js: changed"],
+    ],
+    [
+      "the turntable changed, with the Range client's local names moved",
+      B(
+        {
+          "a.js": "shared",
+          "t2.js": "turn data-cube 2",
+          "r2.js": R("t2.js", "b"),
+          "u1.js": "other",
+        },
+        { "index.html": '<script src="r2.js"></script>' }
+      ),
+      [],
+    ],
+    [
+      "a Range client that calls another function",
+      B(
+        {
+          "a.js": "shared",
+          "t2.js": "turn data-cube 2",
+          "r2.js": R("t2.js").replace("return load", "return fetch"),
+          "u1.js": "other",
+        },
+        { "index.html": '<script src="r2.js"></script>' }
+      ),
+      [
+        "chunk r1.js: changed besides naming the turntable's chunk",
+        "html index.html: changed",
+      ],
     ],
     [
       "a Range client that changed besides the name",
