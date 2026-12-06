@@ -180,7 +180,11 @@ export async function siteContext(
   await ctx.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin === origin && FONT_FILE.test(url.pathname)) {
-      const response = await route.fetch();
+      // A kept-alive socket the server closed while the runner was busy is
+      // reset when reused ("socket hang up"): the fetch is made again, once,
+      // on a new socket. Playwright retries a reset (ECONNRESET) only, so any
+      // other failure, and the file served, are checked as before (PRV-39).
+      const response = await route.fetch({ maxRetries: 1 });
       const body = await response.body();
       if (response.ok()) fonts.set(url.href, sha256(body));
       return route.fulfill({ response, body });
@@ -253,6 +257,16 @@ async function frames(page: Page, n = 2) {
     );
 }
 
+/**
+ * How long a step's target may take to be ready, and the click on it to land
+ * (PRV-39). Both are paced by the page's frames and the renderer's replies,
+ * which a starved host slows: the target stable over two frames, then the
+ * click's own checks, the input's dispatch, and the renderer acknowledging it
+ * once the page's handler has run. Each has taken over 5 s on a starved host.
+ * 15 s is the capture's bound for its other waits on the page.
+ */
+const STEP_TIMEOUT = 15_000;
+
 export async function runSteps(page: Page, steps: Step[]) {
   for (const step of steps) {
     if (step.mock) {
@@ -268,8 +282,11 @@ export async function runSteps(page: Page, steps: Step[]) {
     if (step.fill) await locate(page, step.fill.target).fill(step.fill.value);
     if (step.click) {
       const target = locate(page, step.click);
-      await target.scrollIntoViewIfNeeded({ timeout: 5000 });
-      await target.click({ timeout: 5000 });
+      // Ready: on the page, visible, stable and in view, and the page drawing
+      // frames since, before the click is timed.
+      await target.scrollIntoViewIfNeeded({ timeout: STEP_TIMEOUT });
+      await frames(page, 2);
+      await target.click({ timeout: STEP_TIMEOUT });
     }
     if (step.press) await page.keyboard.press(step.press);
   }
@@ -336,7 +353,8 @@ export async function load(page: Page, url: string, clock: string) {
 
 /**
  * Lets the motions a step started begin, then takes them. A view transition
- * the step started is waited for until it is ready, however long that takes.
+ * the step started is waited for until it is ready, and every animation
+ * until it has begun (motionBegun), however long that takes.
  */
 async function takeMotion(page: Page, rows: RowQuery[], sections: Sections) {
   await frames(page, 3);
@@ -347,11 +365,13 @@ async function takeMotion(page: Page, rows: RowQuery[], sections: Sections) {
         window as unknown as {
           __fidelity: {
             transitionReady(): Promise<void>;
+            motionBegun(): Promise<void>;
             motionTake(s: unknown): unknown;
           };
         }
       ).__fidelity;
       await f.transitionReady();
+      await f.motionBegun();
       return f.motionTake(spec);
     },
     { rows, keys: sections.keys }
