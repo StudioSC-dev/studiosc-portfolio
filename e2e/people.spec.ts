@@ -405,7 +405,7 @@ test("CV hidden until ready", async ({ page, request }, testInfo) => {
   try {
     const result = build(present);
     expect(result.status, result.output.slice(-3000)).toBe(0);
-    for (const route of ["about", "preview/home"]) {
+    for (const route of ["about", "index"]) {
       const html = builtHtml(present, route);
       const seth = panelHtml(html, "seth");
       const christine = panelHtml(html, "christine");
