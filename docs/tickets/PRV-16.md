@@ -137,3 +137,9 @@ Each new check failed against broken code and passed on the fix.
 - Both sides of the crossfade: `gallery as drawn › … with standard motion`. Plant: the fade on the active layer only.
 - Scope fixtures: `changes stay within PRV-16 scope`. Plant: a stray `e2e/fixtures/perf-baseline.json` edit.
 - Merge base: `changes stay within PRV-16 scope` with main's tip as the PR base. Plant: comparing with the tip.
+
+### Final fix pass (Sol recheck at 37d708c)
+
+- `npm run photos` now takes one lock file, `public/blog/.<slug>.photos-lock`, created exclusively beside the post folder, stages into a uniquely named `.<slug>.new-…` folder in the same parent, re-checks that the output path is plain right before staging and before the swap, swaps with renames, removes only paths it created, and keeps the previous folder (printing where) when it cannot be put back.
+- Each equal-width pair of variants offers one `srcset` candidate per width.
+- **Addition (orchestrator-approved).** `.gitignore` lists `/public/blog/.*.photos-lock` and `/public/blog/.*.new-*`, so what a crashed run leaves is never committed. `.gitignore` is allowed in the scope test. `photos.spec › leftovers of a crashed run` asserts `git check-ignore` matches the lock, a staging folder and a backup folder (and not a post's own photos), and that a production build with those files present copies none of them under `.next` and serves none of them (404). Plant: the two `.gitignore` lines removed.
