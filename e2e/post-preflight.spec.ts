@@ -1581,7 +1581,9 @@ test("hand-off never merges", async ({}, testInfo) => {
   );
   const extraRun = npm(hooked, "preflight", [WORK], withBin(hooked));
   expect(extraRun.status).not.toBe(0);
-  expect(extraRun.output).toContain("differ from the validated files");
+  expect(extraRun.output).toContain(
+    "the commit differs from the validated files"
+  );
   expect(remoteRefs(hooked)).toBe("");
   expect(branches(hooked)).toBe("main");
   expect(ghCalls(hooked)).toBe("");
