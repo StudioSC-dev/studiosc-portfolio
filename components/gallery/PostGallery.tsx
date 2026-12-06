@@ -106,7 +106,14 @@ export function postGallery(post: Post) {
       // Next labels each candidate with the width it was asked for; the
       // browser must be told the width each file really has, or a phone
       // fetches the 1600 px file as if it were 828 px wide.
-      const srcSet = variants.map((v) => `${v.src} ${v.width}w`).join(", ");
+      // One candidate per width: equal-width variants (a source no wider than
+      // the narrowest size) would repeat a descriptor.
+      const byWidth = new Map<number, string>();
+      for (const v of variants)
+        if (!byWidth.has(v.width)) byWidth.set(v.width, v.src);
+      const srcSet = [...byWidth]
+        .map(([width, file]) => `${file} ${width}w`)
+        .join(", ");
       const resolve = (sizes: string) => ({
         ...photoProps({
           src,
