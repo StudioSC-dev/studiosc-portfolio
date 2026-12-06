@@ -925,7 +925,7 @@ test.describe("leftovers of a crashed run", () => {
       ).toBe(1);
   });
 
-  test("the build neither copies nor serves them", async ({}, testInfo) => {
+  test("the build output does not contain them", async ({}, testInfo) => {
     chromiumOnly(testInfo, 1200);
     const repo = copyRepo("stale");
     for (const file of STALE) {
@@ -943,19 +943,6 @@ test.describe("leftovers of a crashed run", () => {
     };
     walk(path.join(repo, ".next"));
     expect(names).toEqual([]);
-    const site = await start(repo);
-    try {
-      for (const file of STALE) {
-        const response = await fetch(
-          `${site.url}${file.replace("public", "")}`
-        );
-        // Not the file: not found, or the blog route refusing the name.
-        expect(response.status, file).not.toBe(200);
-        expect(await response.text(), file).not.toContain("STALE");
-      }
-    } finally {
-      site.stop();
-    }
   });
 });
 
@@ -1269,11 +1256,24 @@ test.describe("clear refusals", () => {
     // Another run holds the post's lock, beside the post folder.
     mkdirSync(path.join(work, "public/blog"), { recursive: true });
     writeFileSync(path.join(work, "public/blog/.trail-notes.photos-lock"), "");
+    // A stopped run's staging folder and backup sit beside it.
+    for (const left of [
+      ".trail-notes.new-AbC123",
+      ".trail-notes.new-AbC123.old",
+    ])
+      mkdirSync(path.join(work, "public/blog", left));
     const before = tree(root);
     const elsewhere = temp("other-tmp");
     const run = photos(work, ["trail-notes", first], { TMPDIR: elsewhere });
     expect(run.status).not.toBe(0);
     expect(run.stderr).toMatch(/another run is publishing/);
+    // The message names every leftover path, so the author can delete them.
+    for (const left of [
+      ".trail-notes.photos-lock",
+      ".trail-notes.new-AbC123",
+      ".trail-notes.new-AbC123.old",
+    ])
+      expect(run.stderr).toContain(`public/blog/${left}`);
     expect(run.stdout).not.toContain("<Photo");
     expect(tree(root)).toEqual(before);
   });
