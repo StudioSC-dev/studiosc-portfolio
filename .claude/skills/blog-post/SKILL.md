@@ -17,6 +17,25 @@ Two kinds of post:
 Run everything from the repo root. The slug is lowercase words and dashes, never `work` or `life`, and it
 names `content/blog/<slug>.mdx` and `public/blog/<slug>/`.
 
+## Privacy first
+
+The repo is public, and a pushed branch publishes everything in it. Decide what may go in before any photo is
+processed or any sentence is drafted. Metadata stripping and the pre-flight scan only catch what they can
+match; they cannot see what a photo shows or what a note means.
+
+- **Photos.** Look at every original first. Do not use a photo that shows an address or house number, a
+  screen with account or financial details, a document, a licence plate, a private message, a client's
+  material or a person who has not agreed to appear. Say which photo and why, in your own words, and ask for
+  another.
+- **Notes, epics and tickets.** Take only what the post needs. Leave out private paths, hostnames, internal
+  addresses, secrets and keys, home addresses, finances, and anything from another org's tracker, repos or
+  chat.
+- **Client facts.** CV-level facts about a client project listed on the owner's CV may appear: the client's
+  name, the role, the stack and what was done, as on the `/seth` page. Nothing beyond that level: no keys,
+  trackers, repos, internal docs or client data.
+
+If a fact might be private and the notes do not settle it, leave it out and mention that in the pull request.
+
 ## 1. Input
 
 Gather these before anything is written:
@@ -46,11 +65,15 @@ npm run photos -- <slug> <photo-path>...
 It reads the originals where they are, turns them upright, strips all metadata and writes the variants and a
 manifest under `public/blog/<slug>/`. It prints a `<Gallery>` to paste. The originals never enter the repo.
 
+A case screenshot for a work post goes through this step too: give its file to the command as a photo, so it
+becomes a variant of the post, and embed it as a `<Photo>` in a `<Gallery>`. The site renders `<Photo>` only
+from the post's own variants. Apply the privacy rules above to the screenshot as well.
+
 Draft alt text and a caption for each photo by looking at it. Describe what is in the photo, in plain words.
 The owner can edit them in the pull request. Never leave the `TODO` placeholders in.
 
-If the command fails, stop before the draft is written. Report its message and the file it names. Do not work
-around it.
+If the command fails, stop before the draft is written. Say in your own words which step failed and why. Do
+not paste the command's output or the paths of the originals, and do not work around the failure.
 
 ## 3a. Draft a life post
 
@@ -63,7 +86,8 @@ Write `content/blog/<slug>.mdx`. Apply `voice-guide.md` in this directory to eve
 - Put every processed photo in a `<Gallery>` of `<Photo src width height alt caption />`, as the photo command
   printed it, with the drafted alt text and captions filled in. Props are quoted strings.
 - Use only facts from the notes. Invent nothing: no names, places, dates, prices or quotes the owner did not
-  give.
+  give. Follow the privacy rules above for what the notes and the photos may show.
+- Keep a supplied publication date and `projectSlug` exactly as given.
 
 ## 3b. Draft a work post
 
@@ -73,10 +97,11 @@ Write `content/blog/<slug>.mdx`. Apply `voice-guide.md` in this directory to eve
   A work post has no cover.
 - Use only facts from the epic or ticket, and from the notes if any. Invent nothing: no numbers, outcomes or
   decisions that are not written there.
-- If photos were given, they were processed in step 2. Put them in a `<Gallery>` the same way as a life post.
-  A case screenshot already in `public/` is embedded as a `<Photo>` or a Markdown image with real alt text.
-- Leave out private paths, hostnames, secrets and anything from another org. Pre-flight checks for these, but
-  do not rely on it.
+- If photos or case screenshots were given, they were processed in step 2. Put them in a `<Gallery>` the same
+  way as a life post. A Markdown image `![alt](url)` is only for an image the owner has already put on the
+  studio's Cloudinary account, with real alt text; the site renders no other Markdown image.
+- Follow the privacy rules above. Pre-flight checks for what it can match, but do not rely on it.
+- Keep a supplied publication date and `projectSlug` exactly as given.
 
 If a currency amount is unavoidable and made up, set `madeUpFigures: true` in the frontmatter. Otherwise write
 no amounts.
@@ -89,8 +114,9 @@ npm run preflight -- <slug> --dry-run
 
 This is a script, never a judgment call. It prints one line per failure as `file:line: rule: message`. It
 checks the frontmatter, the images, the alt text, the committed denylist, the owner's private list
-(`PREFLIGHT_PRIVATE_LIST`, a file outside the repo; `--no-private-list` is the explicit CI mode and skips only
-that check), currency amounts, and finally `npm run build`.
+(`PREFLIGHT_PRIVATE_LIST`, a file outside the repo), currency amounts, and finally `npm run build`. A line
+never repeats text from the draft. `--no-private-list` is the explicit CI mode: it skips only the private list
+check and never hands off, so only a run with the private list can publish.
 
 If pre-flight fails, stop before the hand-off. Fix the draft the lines point at, then run it again. Do not
 edit a check, the denylist or the private list to make it pass. If two rounds do not converge, report the
@@ -107,9 +133,12 @@ After pre-flight passes on a normal run, run the same command without `--dry-run
 npm run preflight -- <slug>
 ```
 
-It repeats pre-flight, then stages only the draft and its photos, makes the branch `seth/post-<slug>`, makes
-a one-line lowercase commit with no body and no attribution, pushes it, and runs `gh pr create` asking for the
-owner's read. When `madeUpFigures` is true, the pull request body lists every amount.
+It repeats pre-flight, fetches `origin/main`, makes the fresh branch `seth/post-<slug>` from it, stages only
+the exact files pre-flight listed (the draft, `photos.json` and the variants it names), makes a one-line
+lowercase commit with no body and no attribution, checks that the branch holds that one commit and those
+files, pushes it (never forced) and runs `gh pr create` asking for the owner's read. When `madeUpFigures` is
+true, the pull request body lists every amount. It refuses if tracked files are changed, or the branch
+already exists here or on origin.
 
-The skill never merges, auto-merges or approves the pull request. Give the owner the pull request link and
-stop.
+The skill never merges, auto-merges or approves the pull request. The script prints the pull request link;
+give it to the owner and stop.
