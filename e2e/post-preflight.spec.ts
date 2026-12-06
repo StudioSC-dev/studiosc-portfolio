@@ -1571,8 +1571,11 @@ test("hand-off never merges", async ({}, testInfo) => {
 
   // A commit that carries more than the validated files (a hook adds one) is refused before the push.
   const hooked = workDraft();
+  const hooks = path.join(hooked.root, "hooks");
+  mkdirSync(hooks);
+  hooked.t.git(["config", "core.hooksPath", hooks]);
   writeFileSync(
-    path.join(hooked.dir, ".git/hooks/pre-commit"),
+    path.join(hooks, "pre-commit"),
     "#!/bin/sh\necho extra > hook-extra.txt\ngit add hook-extra.txt\n",
     { mode: 0o755 }
   );
