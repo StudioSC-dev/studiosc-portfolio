@@ -1,6 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -15,6 +16,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Browser, type TestInfo } from "@playwright/test";
 import { checkImage } from "../scripts/image-metadata";
+import { findAmounts } from "../scripts/post-preflight";
 import { DENYLIST, rulesFor } from "./support/denylist";
 import { DENYLIST_FIXTURES } from "./support/denylist.fixtures";
 import {
@@ -109,7 +111,9 @@ const GH_SHIM = `#!/bin/sh
 dir="$(dirname "$0")"
 printf '%s\\n' "$*" >> "$dir/gh-calls.log"
 cat > "$dir/gh-body.txt"
+echo "https://example.test/pull/17"
 `;
+const PR_URL = "https://example.test/pull/17";
 
 function checkout(): Checkout {
   const t = throwawayRepo(COPIED, "prv17-");
@@ -150,6 +154,7 @@ function checkout(): Checkout {
   t.git(["commit", "-q", "-m", "fixture site"]);
   spawnSync("git", ["init", "-q", "--bare", remote]);
   t.git(["remote", "add", "origin", remote]);
+  t.git(["push", "-q", "origin", "main"]);
   return { t, dir: t.dir, root, originals, privateList, remote, bin };
 }
 
@@ -172,6 +177,7 @@ function npm(
 ) {
   return c.t.run("npm", ["run", "--silent", script, "--", ...args], {
     env: {
+      PATH: `${c.bin}:${process.env.PATH ?? ""}`,
       PREFLIGHT_PRIVATE_LIST: c.privateList,
       PREFLIGHT_BUILD_CMD: "node build.js",
       ...env,
@@ -219,10 +225,14 @@ const branches = (c: Checkout) =>
   c.t.git(["branch", "--format=%(refname:short)"]).trim();
 const commits = (c: Checkout) =>
   c.t.git(["rev-list", "--count", "HEAD"]).trim();
+/** The remote's refs other than main, which the checkout pushes when it is made. */
 const remoteRefs = (c: Checkout) =>
   spawnSync("git", ["--git-dir", c.remote, "for-each-ref"], {
     encoding: "utf8",
-  }).stdout.trim();
+  })
+    .stdout.split("\n")
+    .filter((l) => l && !l.endsWith("refs/heads/main"))
+    .join("\n");
 const ghCalls = (c: Checkout) =>
   existsSync(path.join(c.bin, "gh-calls.log"))
     ? readFileSync(path.join(c.bin, "gh-calls.log"), "utf8")
@@ -306,8 +316,14 @@ test("dry run strips and passes", async ({}, testInfo) => {
     expect(problems, name).toEqual([]);
   }
   expect(sha(readFileSync(original))).toBe(before);
-  const tracked = life.t.git(["ls-files"]).split("\n");
-  expect(tracked.some((f) => f.endsWith("lantern.jpg"))).toBe(false);
+  // The original is nowhere in the checkout, tracked or not.
+  const everything = life.t
+    .git(["ls-files", "--cached", "--others", "--exclude-standard"])
+    .split("\n");
+  expect(everything.some((f) => f.endsWith("lantern.jpg"))).toBe(false);
+  expect(
+    life.t.git(["status", "--porcelain", "--untracked-files=all"])
+  ).not.toContain("lantern.jpg");
   const manifest = JSON.parse(
     readFileSync(path.join(folder, "photos.json"), "utf8")
   ) as {
@@ -327,6 +343,12 @@ test("dry run strips and passes", async ({}, testInfo) => {
     "--dry-run: stopped before the branch, commit, push"
   );
   expect(buildRan(life)).toBe(true);
+  // The skill tells the drafter to keep a supplied date and projectSlug as given.
+  for (const heading of ["3a. Draft a life post", "3b. Draft a work post"]) {
+    expect(section(doc, heading)).toMatch(
+      /keep a supplied publication date and `projectSlug` exactly as given/i
+    );
+  }
   // The supplied backdated date is kept; the cover and the Gallery use the processed variant.
   expect(draft).toContain('date: "2026-03-14"');
   expect(draft).toContain(`src: "${widest.src}"`);
@@ -348,13 +370,16 @@ test("dry run strips and passes", async ({}, testInfo) => {
 
   // A work post from a ticket: no photos, and the photo command is skipped.
   const work = workDraft();
-  const needsPhotos = npm(work, "photos", [WORK]);
-  expect(needsPhotos.status).not.toBe(0);
+  // The documented work flow skips the photo command when there are no photos,
+  // so nothing in its sequence creates a photo folder.
+  expect(section(doc, "2. Photos")).toMatch(
+    /work post[^.]*no photos[^.]*skip/i
+  );
   expect(existsSync(path.join(work.dir, "public/blog", WORK))).toBe(false);
   const workHead = work.t.git(["rev-parse", "HEAD"]);
   const workDry = npm(work, "preflight", [WORK, "--dry-run"]);
   expect(workDry.status, workDry.output).toBe(0);
-  expect(flat(skill())).toMatch(/work post[^.]*no photos[^.]*skip/i);
+  expect(existsSync(path.join(work.dir, "public/blog", WORK))).toBe(false);
   expect(fixture("work-post.mdx").toString()).toContain(
     'projectSlug: "fixture-project"'
   );
@@ -381,6 +406,9 @@ test("incomplete input and failed steps stop the flow", async ({}, testInfo) => 
   expect(section(doc, "2. Photos")).toMatch(
     /fails[^.]*stop[^.]*before (the )?draft/i
   );
+  expect(section(doc, "2. Photos")).toMatch(
+    /not paste the command's output or the paths of the originals/i
+  );
   expect(section(doc, "4. Pre-flight")).toMatch(
     /fails[^.]*stop[^.]*before (the )?hand-off/i
   );
@@ -401,7 +429,7 @@ test("incomplete input and failed steps stop the flow", async ({}, testInfo) => 
   const noPost = npm(missing, "preflight", [LIFE]);
   expect(noPost.status).not.toBe(0);
   expect(noPost.output).toContain(
-    `${postFile(LIFE)}:1: frontmatter: the post file does not exist`
+    `${postFile(LIFE)}:1: file-access: the post file does not exist`
   );
   const noSlug = npm(missing, "preflight", []);
   expect(noSlug.status).not.toBe(0);
@@ -425,8 +453,12 @@ test("incomplete input and failed steps stop the flow", async ({}, testInfo) => 
 // ---------------------------------------------------------------------------
 // AC3: the denylist, through the shared scanner.
 
+// The owner's ruling allows a CV-listed client project at CV level: its name,
+// the role, the stack and what was done. The name is the studio's own CV
+// entry; no figures, keys or client data appear.
+const CLOUD_URL_RE = /https:\/\/res\.cloudinary\.com\/[^\s)]+/;
 const CV_FACTS =
-  "In an earlier contract we built a booking tool in React for Northwind Traders, a made-up client, as listed on our CVs.";
+  "At GSS, our client work included a booking tool built in React, as listed on our CVs.";
 
 test("private path fails clearly", async ({}, testInfo) => {
   chromiumOnly(testInfo, 240);
@@ -475,6 +507,45 @@ test("private path fails clearly", async ({}, testInfo) => {
       expect(buildRan(c), label).toBe(false);
     }
   }
+  // The privacy instructions come before any photo or draft, and name the CV-level exception.
+  const doc = skill();
+  const privacy = section(doc, "Privacy first");
+  expect(doc.indexOf("## Privacy first")).toBeLessThan(
+    doc.indexOf("## 2. Photos")
+  );
+  expect(doc.indexOf("## Privacy first")).toBeLessThan(doc.indexOf("## 3a. "));
+  expect(privacy).toMatch(/look at every original/i);
+  expect(privacy).toMatch(/address|licence plate|private message/i);
+  expect(privacy).toMatch(/CV-level facts/i);
+  expect(privacy).toMatch(/nothing beyond that level/i);
+  for (const heading of ["3a. Draft a life post", "3b. Draft a work post"]) {
+    expect(section(doc, heading)).toMatch(/privacy rules above/i);
+  }
+  expect(section(doc, "2. Photos")).toMatch(/privacy rules above/i);
+
+  // The checks follow the shared denylist: change one rule in the checkout's copy.
+  const probe = "One more note about quillwick-rule.";
+  const before = workDraft((t) => `${t}\n${probe}\n`);
+  expect(npm(before, "preflight", [WORK, "--dry-run"]).status).toBe(0);
+  const varied = workDraft((t) => `${t}\n${probe}\n`);
+  const shared = readFileSync(
+    path.join(varied.dir, "e2e/support/denylist.ts"),
+    "utf8"
+  );
+  expect(shared).toContain("/\\bLAB_DOMAIN\\b/");
+  varied.t.write(
+    "e2e/support/denylist.ts",
+    shared.replace(
+      "/\\bLAB_DOMAIN\\b/",
+      "/\\bLAB_DOMAIN\\b|\\bquillwick-rule\\b/"
+    )
+  );
+  const followed = npm(varied, "preflight", [WORK, "--dry-run"]);
+  expect(followed.status).not.toBe(0);
+  expect(followed.output).toContain(
+    `${file}:${lineOf(readFileSync(path.join(varied.dir, file), "utf8"), "quillwick-rule")}: denylist: matches the denylist rule "lab domain"`
+  );
+
   // CV-level client facts pass in both modes.
   for (const mode of modes) {
     const c = workDraft((t) => `${t}\n${CV_FACTS}\n`);
@@ -489,23 +560,60 @@ test("private path fails clearly", async ({}, testInfo) => {
 });
 
 // ---------------------------------------------------------------------------
-// AC4: alt text.
+// AC4: alt text, in every image form the renderer accepts.
+
+const CLOUD = (name: string) =>
+  `https://res.cloudinary.com/dg0t8ipwi/image/upload/v1/fixture/${name}.png`;
+
+/** The Markdown and MDX forms of one image; `alt` null means omitted. */
+const FORMS: {
+  name: string;
+  kind: "Markdown image" | "img";
+  make: (url: string, alt: string | null) => string;
+}[] = [
+  {
+    name: "inline",
+    kind: "Markdown image",
+    make: (url, alt) => `![${alt ?? ""}](${url})`,
+  },
+  {
+    name: "reference",
+    kind: "Markdown image",
+    make: (url, alt) => `![${alt ?? ""}][shot]\n\n[shot]: ${url}`,
+  },
+  {
+    name: "multiline",
+    kind: "Markdown image",
+    make: (url, alt) => `![${alt ?? ""}](\n  ${url}\n)`,
+  },
+  {
+    name: "angle",
+    kind: "Markdown image",
+    make: (url, alt) => `![${alt ?? ""}](<${url}>)`,
+  },
+  {
+    name: "img",
+    kind: "img",
+    make: (url, alt) =>
+      `<img src="${url}" ${alt === null ? "" : `alt="${alt}"`} />`,
+  },
+];
 
 test("missing alt fails clearly", async ({}, testInfo) => {
-  chromiumOnly(testInfo, 300);
-  const SHOT = "/work/fixture-project/shot.png";
+  chromiumOnly(testInfo, 480);
   const LANTERN = `/blog/${LIFE}/lantern-1600.webp`;
-  type Site = "cover" | "Photo" | "case screenshot" | "Markdown image";
-  const sites: Site[] = ["cover", "Photo", "case screenshot", "Markdown image"];
-  const conditions = ["omitted", "blank", "TODO"] as const;
+  const sites = ["cover", "Photo", ...FORMS.map((f) => f.name)];
+  const conditions = ["omitted", "blank", "TODO", "todo"] as const;
   const altOf = (cond: (typeof conditions)[number] | "ok") =>
     cond === "ok"
       ? "A made-up description"
       : cond === "TODO"
         ? "TODO: describe this photo"
-        : "";
+        : cond === "todo"
+          ? "todo: describe this photo"
+          : " ";
   /** The life post with every site's alt written as `alts[site]`; null omits it. */
-  const build = (alts: Record<Site, string | null>) => {
+  const build = (alts: Record<string, string | null>) => {
     const attr = (v: string | null) => (v === null ? "" : `alt="${v}"`);
     return [
       "---",
@@ -525,24 +633,31 @@ test("missing alt fails clearly", async ({}, testInfo) => {
       "",
       "<Gallery>",
       `  <Photo src="${LANTERN}" width="1000" height="700" ${attr(alts.Photo)} caption="The lantern" />`,
-      `  <Photo src="${SHOT}" width="600" height="400" ${attr(alts["case screenshot"])} caption="The sign-up form" />`,
       "</Gallery>",
       "",
-      `![${alts["Markdown image"] ?? ""}](${SHOT}?v=2)`,
-      "",
+      ...FORMS.flatMap((f) => [
+        `Form: ${f.name}.`,
+        "",
+        f.make(CLOUD(f.name), alts[f.name]),
+        "",
+      ]),
     ].join("\n");
   };
   const allOk = Object.fromEntries(
     sites.map((s) => [s, altOf("ok")])
-  ) as Record<Site, string | null>;
-  const marker = (site: Site, text: string) =>
+  ) as Record<string, string | null>;
+  const marker = (site: string, text: string) =>
     site === "cover"
       ? lineOf(text, "cover:")
       : site === "Photo"
         ? lineOf(text, `<Photo src="${LANTERN}"`)
-        : site === "case screenshot"
-          ? lineOf(text, `<Photo src="${SHOT}"`)
-          : lineOf(text, `](${SHOT}`);
+        : lineOf(text, `Form: ${site}.`) + 2;
+  const kindOf = (site: string) =>
+    site === "cover" || site === "Photo"
+      ? site
+      : FORMS.find((f) => f.name === site)!.kind;
+  const shownOf = (site: string) =>
+    site === "cover" || site === "Photo" ? LANTERN : CLOUD(site);
 
   const control = lifeDraft(() => build(allOk));
   const ok = npm(control, "preflight", [LIFE, "--dry-run"]);
@@ -561,8 +676,7 @@ test("missing alt fails clearly", async ({}, testInfo) => {
         .split("\n")
         .filter((l) => l.includes(": alt: "));
       expect(altLines.length, `${label}: ${run.output}`).toBe(1);
-      const shown = site === "cover" || site === "Photo" ? LANTERN : SHOT;
-      const want = `${postFile(LIFE)}:${marker(site, text)}: alt: ${site === "case screenshot" ? "Photo" : site} ${shown}`;
+      const want = `${postFile(LIFE)}:${marker(site, text)}: alt: ${kindOf(site)} ${shownOf(site)}`;
       expect(altLines[0], label).toContain(want);
       expect(buildRan(c), label).toBe(false);
     }
@@ -573,34 +687,59 @@ test("missing alt fails clearly", async ({}, testInfo) => {
   const todo = npm(caption, "preflight", [LIFE, "--dry-run"]);
   expect(todo.status).not.toBe(0);
   expect(todo.output).toContain("still has a TODO caption");
+
+  // An image the site cannot render is refused with its own rule, not passed.
+  const local = lifeDraft(() =>
+    build(allOk).replace(CLOUD("inline"), "/work/fixture-project/shot.png")
+  );
+  const refused = npm(local, "preflight", [LIFE, "--dry-run"]);
+  expect(refused.status).not.toBe(0);
+  expect(refused.output).toContain(
+    ": image-source: Markdown image /work/fixture-project/shot.png is a local file"
+  );
+  expect(buildRan(local)).toBe(false);
+  const remote = lifeDraft(() =>
+    build(allOk).replace(CLOUD("inline"), "https://images.example.test/a.png")
+  );
+  const other = npm(remote, "preflight", [LIFE, "--dry-run"]);
+  expect(other.status).not.toBe(0);
+  expect(other.output).toContain(
+    ": image-source: Markdown image https://images.example.test/a.png cannot be verified"
+  );
 });
 
 // ---------------------------------------------------------------------------
 // AC5: dirty images.
 
 test("dirty images fail", async ({}, testInfo) => {
-  chromiumOnly(testInfo);
+  chromiumOnly(testInfo, 240);
   const dirtyPng = pngWithChunk(
     fixture("case-shot.png"),
     pngChunk("tEXt", Buffer.from("Comment\0made-up note", "latin1"))
   );
   const dirtyJpeg = jpegWithSegment(fixture("lantern.jpg"), exifGpsSegment());
-
-  // A referenced image from elsewhere in public/.
-  const referenced = workDraft();
-  referenced.t.write("public/work/fixture-project/shot.png", dirtyPng);
-  const first = npm(referenced, "preflight", [WORK, "--dry-run"]);
-  expect(first.status).not.toBe(0);
-  const text = readFileSync(path.join(referenced.dir, postFile(WORK)), "utf8");
-  const line = lineOf(text, "![The sign-up form");
   const shot = "public/work/fixture-project/shot.png";
-  expect(first.output).toContain(
-    `${postFile(WORK)}:${line}: image-metadata: ${shot}:`
-  );
-  expect(first.output).not.toContain("public/blog/");
-  expect(buildRan(referenced)).toBe(false);
 
-  // An unreferenced image under public/blog/<slug>/.
+  // A dirty image referenced from elsewhere in public/, in every image form.
+  for (const form of FORMS) {
+    const c = workDraft((t) =>
+      t.replace(
+        /!\[The sign-up form[^\n]*\n/,
+        `Form: ${form.name}.\n\n${form.make("/work/fixture-project/shot.png", "A made-up description")}\n`
+      )
+    );
+    c.t.write(shot, dirtyPng);
+    const run = npm(c, "preflight", [WORK, "--dry-run"]);
+    expect(run.status, form.name).not.toBe(0);
+    const text = readFileSync(path.join(c.dir, postFile(WORK)), "utf8");
+    const line = lineOf(text, `Form: ${form.name}.`) + 2;
+    expect(run.output, form.name).toContain(
+      `${postFile(WORK)}:${line}: image-metadata: ${shot}:`
+    );
+    expect(buildRan(c), form.name).toBe(false);
+  }
+
+  // An unlisted image under public/blog/<slug>/: dirty or clean, it is not published.
   const stray = workDraft();
   stray.t.write(`public/blog/${WORK}/stray.jpg`, dirtyJpeg);
   const second = npm(stray, "preflight", [WORK, "--dry-run"]);
@@ -608,14 +747,28 @@ test("dirty images fail", async ({}, testInfo) => {
   expect(second.output).toContain(
     `public/blog/${WORK}/stray.jpg:0: image-metadata: public/blog/${WORK}/stray.jpg:`
   );
+  expect(second.output).toContain(`public/blog/${WORK}/stray.jpg:0: staging:`);
   expect(second.output).not.toContain(shot);
   expect(buildRan(stray)).toBe(false);
-
-  // Control: the same files, clean, pass.
   const clean = workDraft();
   clean.t.write(`public/blog/${WORK}/stray.jpg`, fixture("lantern.jpg"));
   const third = npm(clean, "preflight", [WORK, "--dry-run"]);
-  expect(third.status, third.output).toBe(0);
+  expect(third.status).not.toBe(0);
+  expect(third.output).not.toContain("image-metadata");
+  expect(third.output).toContain(`public/blog/${WORK}/stray.jpg:0: staging:`);
+
+  // A listed variant that is dirty fails; a clean one passes (the life flow).
+  const life = lifeDraft();
+  const folder = `public/blog/${LIFE}`;
+  const variant = `${folder}/lantern-800.webp`;
+  const good = readFileSync(path.join(life.dir, variant));
+  life.t.write(variant, Buffer.concat([good, Buffer.from("Exif\0\0made-up")]));
+  const dirty = npm(life, "preflight", [LIFE, "--dry-run"]);
+  expect(dirty.status).not.toBe(0);
+  expect(dirty.output).toContain(`${variant}:`);
+  life.t.write(variant, good);
+  const restored = npm(life, "preflight", [LIFE, "--dry-run"]);
+  expect(restored.status, restored.output).toBe(0);
 });
 
 // ---------------------------------------------------------------------------
@@ -663,6 +816,26 @@ test("bad category fails", async ({}, testInfo) => {
     if (item.extra) expect(lines[0], item.label).toContain(item.extra);
     expect(buildRan(c), item.label).toBe(false);
   }
+  // The checks follow the shared schema: allow a category in the checkout's copy.
+  const noteDraft = (t: string) =>
+    t.replace('category: "work"', 'category: "note"');
+  const strict = workDraft(noteDraft);
+  expect(npm(strict, "preflight", [WORK, "--dry-run"]).status).not.toBe(0);
+  const loose = workDraft(noteDraft);
+  const schema = readFileSync(
+    path.join(loose.dir, "lib/posts-schema.ts"),
+    "utf8"
+  );
+  expect(schema).toContain('["work", "life"] as const');
+  loose.t.write(
+    "lib/posts-schema.ts",
+    schema.replace(
+      '["work", "life"] as const',
+      '["work", "life", "note"] as const'
+    )
+  );
+  const allowed = npm(loose, "preflight", [WORK, "--dry-run"]);
+  expect(allowed.status, allowed.output).toBe(0);
   // A life post with no cover.
   const noCover = lifeDraft((t) => t.replace(/cover:\n(  .*\n)+/, ""));
   const run = npm(noCover, "preflight", [LIFE]);
@@ -697,6 +870,17 @@ test("build gate", async ({}, testInfo) => {
   });
   expect(failed.status).toBe(7);
   expect(failed.output).toContain("build step failed");
+  // A failed build on a non-dry run stops every hand-off action.
+  const handed = workDraft();
+  const handHead = handed.t.git(["rev-parse", "HEAD"]);
+  const stop = npm(handed, "preflight", [WORK], { FIXTURE_BUILD_EXIT: "7" });
+  expect(stop.status).toBe(7);
+  expect(buildRan(handed)).toBe(true);
+  expect(handed.t.git(["rev-parse", "HEAD"])).toBe(handHead);
+  expect(branches(handed)).toBe("main");
+  expect(handed.t.git(["diff", "--cached", "--name-only"]).trim()).toBe("");
+  expect(remoteRefs(handed)).toBe("");
+  expect(ghCalls(handed)).toBe("");
   // An earlier validation failure keeps the build from running.
   const early = workDraft((t) =>
     t.replace('category: "work"', 'category: "blog"')
@@ -784,6 +968,83 @@ test("private list and figures", async ({}, testInfo) => {
   expect(skipped.output).toContain(
     "--no-private-list: the private list check was SKIPPED"
   );
+
+  // CI mode is check only: it never branches, commits, pushes or opens a pull request,
+  // with or without a private-list hit, and never touches the index.
+  for (const draft of [workDraft(), workDraft(plant)]) {
+    const headBefore = draft.t.git(["rev-parse", "HEAD"]);
+    const ci = npm(draft, "preflight", [WORK, "--no-private-list"], {
+      PREFLIGHT_PRIVATE_LIST: undefined,
+    });
+    expect(ci.output).not.toContain(PR_URL);
+    expect(draft.t.git(["rev-parse", "HEAD"])).toBe(headBefore);
+    expect(branches(draft)).toBe("main");
+    expect(draft.t.git(["diff", "--cached", "--name-only"]).trim()).toBe("");
+    expect(remoteRefs(draft)).toBe("");
+    expect(ghCalls(draft)).toBe("");
+  }
+  const checkOnly = workDraft();
+  const ciRun = npm(checkOnly, "preflight", [WORK, "--no-private-list"], {
+    PREFLIGHT_PRIVATE_LIST: undefined,
+  });
+  expect(ciRun.status, ciRun.output).toBe(0);
+  expect(ciRun.output).toContain("check only: no hand-off");
+
+  // No diagnostic repeats a private literal, whichever validator finds it.
+  const secretList = (c: Checkout) => {
+    const file = path.join(c.root, "secret-list.txt");
+    writeFileSync(file, "# synthetic\nquillwick-annex\nquillwíck-ünnex\n");
+    return file;
+  };
+  const echo = workDraft((t) =>
+    t
+      .replace(
+        'projectSlug: "fixture-project"',
+        'projectSlug: "quillwick-annex"'
+      )
+      .replace("![The sign-up form", "![TODO quillwick-annex")
+      .replace(CLOUD_URL_RE, "https://quillwick-annex.example.test/a.png")
+  );
+  const echoed = npm(echo, "preflight", [WORK, "--dry-run"], {
+    PREFLIGHT_PRIVATE_LIST: secretList(echo),
+  });
+  expect(echoed.status).not.toBe(0);
+  expect(echoed.output).toContain("projectSlug: names no project");
+  expect(echoed.output).toContain("private-list:");
+  expect(echoed.output.toLowerCase()).not.toContain("quillwick");
+  const yaml = workDraft((t) =>
+    t.replace('title: "', 'title: [quillwick-annex\ntitle: "')
+  );
+  const broken = npm(yaml, "preflight", [WORK, "--dry-run"], {
+    PREFLIGHT_PRIVATE_LIST: secretList(yaml),
+  });
+  expect(broken.status).not.toBe(0);
+  expect(broken.output).toContain("frontmatter:");
+  expect(broken.output.toLowerCase()).not.toContain("quillwick");
+
+  // A literal in a file name, in a listed file's bytes, or in UTF-8 text inside a binary.
+  const names = workDraft();
+  names.t.write(`public/blog/${WORK}/quillwick-annex.bin`, Buffer.from("x"));
+  names.t.write(
+    `public/blog/${WORK}/other.bin`,
+    Buffer.concat([
+      Buffer.from([0, 1, 2]),
+      Buffer.from("quillwíck-ünnex", "utf8"),
+    ])
+  );
+  const found = npm(names, "preflight", [WORK, "--dry-run"], {
+    PREFLIGHT_PRIVATE_LIST: secretList(names),
+  });
+  expect(found.status).not.toBe(0);
+  expect(found.output).toContain(
+    "[withheld]:0: private-list: the file name matches a private list entry on line 2"
+  );
+  expect(found.output).toContain(
+    `public/blog/${WORK}/other.bin:0: private-list: matches a private list entry on line 3`
+  );
+  expect(found.output.toLowerCase()).not.toContain("quillwick");
+  expect(found.output.toLowerCase()).not.toContain("ünnex");
+
   const clean = workDraft();
   const cleanList = externalList(clean);
   const passes = npm(clean, "preflight", [WORK, "--dry-run"], {
@@ -798,6 +1059,10 @@ test("private list and figures", async ({}, testInfo) => {
     "It cost ₱1,200 in total.",
     "About 300 pesos each.",
     "Roughly USD 40 a night.",
+    "A room was CHF 50 a night.",
+    "It was 50 pounds each.",
+    "We saw EUR  75 on the sign.",
+    "The total was EUR 1.200,50 in the end.",
   ];
   const modes = [[], ["--no-private-list"]];
   for (const amount of amounts)
@@ -828,6 +1093,21 @@ test("private list and figures", async ({}, testInfo) => {
       expect(ok.status, `${label}: ${ok.output}`).toBe(0);
       expect(ok.output, label).toContain("made-up figure on line");
     }
+
+  // The detector lists every amount completely, repeats included.
+  const listed = findAmounts(
+    "EUR 1.200,50 then EUR 1.200,50 and CHF 50, 50 pounds, USD  40, $12.50, 300 pesos, ₱1,200."
+  ).map((a) => a.text);
+  expect(listed).toEqual([
+    "EUR 1.200,50",
+    "EUR 1.200,50",
+    "CHF 50",
+    "50 pounds",
+    "USD  40",
+    "$12.50",
+    "300 pesos",
+    "₱1,200",
+  ]);
 });
 
 // ---------------------------------------------------------------------------
@@ -854,11 +1134,16 @@ test("hand-off never merges", async ({}, testInfo) => {
   const life = lifeDraft((t) =>
     t
       .replace('author: "Seth"', 'author: "Seth"\nmadeUpFigures: true')
-      .concat("\nWe paid $4.50 for the lantern.\n")
+      .concat(
+        "\nWe paid $4.50 for the lantern, then $4.50 again, and EUR 1.200,50.\n"
+      )
   );
+  life.t.git(["push", "-q", "origin", "main"]);
   const before = commits(life);
   const run = npm(life, "preflight", [LIFE], withBin(life));
   expect(run.status, run.output).toBe(0);
+  // The owner is given the pull request link gh printed.
+  expect(run.output).toContain(`pull request: ${PR_URL}`);
   const branch = `seth/post-${LIFE}`;
   expect(life.t.git(["branch", "--show-current"]).trim()).toBe(branch);
   expect(Number(commits(life))).toBe(Number(before) + 1);
@@ -897,7 +1182,13 @@ test("hand-off never merges", async ({}, testInfo) => {
   const body = readFileSync(path.join(life.bin, "gh-body.txt"), "utf8");
   expect(body).toContain("for your read");
   expect(body).toContain("Made-up figures");
-  expect(body).toContain("$4.50");
+  const amountLine = lineOf(
+    readFileSync(path.join(life.dir, postFile(LIFE)), "utf8"),
+    "We paid $4.50"
+  );
+  expect(body).toContain(`- line ${amountLine}: $4.50`);
+  expect(body).toContain("EUR 1.200,50");
+  expect(body.match(/\$4\.50/g)?.length).toBe(2);
   expect(body).not.toMatch(/merge[ds]? (it|this)\b/i);
 
   // A work post with no figures: no photo folder, no figures section.
@@ -913,13 +1204,60 @@ test("hand-off never merges", async ({}, testInfo) => {
 
   // Refusals leave nothing behind: another change already staged, or the branch exists.
   const staged = workDraft();
+  staged.t.git(["push", "-q", "origin", "main"]);
   staged.t.write("notes.txt", "unrelated\n");
   staged.t.git(["add", "notes.txt"]);
   const refused = npm(staged, "preflight", [WORK], withBin(staged));
   expect(refused.status).not.toBe(0);
-  expect(refused.output).toContain("already staged");
+  expect(refused.output).toContain("tracked files are changed or staged");
   expect(branches(staged)).toBe("main");
   expect(ghCalls(staged)).toBe("");
+  expect(remoteRefs(staged)).not.toContain("seth/post-");
+
+  // The branch starts from origin/main, not from whatever is checked out: an
+  // unrelated local commit is never carried into the pull request.
+  const local = workDraft();
+  local.t.git(["push", "-q", "origin", "main"]);
+  local.t.write("local-only.txt", "not for the post\n");
+  local.t.git(["add", "local-only.txt"]);
+  local.t.git(["commit", "-q", "-m", "an unrelated local commit"]);
+  const carried = npm(local, "preflight", [WORK], withBin(local));
+  expect(carried.status, carried.output).toBe(0);
+  expect(local.t.git(["rev-list", "--count", "origin/main..HEAD"]).trim()).toBe(
+    "1"
+  );
+  expect(
+    local.t.git(["diff", "--name-only", "origin/main", "HEAD"]).trim()
+  ).toBe(`content/blog/${WORK}.mdx`);
+  expect(local.t.git(["ls-tree", "-r", "--name-only", "HEAD"])).not.toContain(
+    "local-only.txt"
+  );
+
+  // An extra file in the post's photo folder blocks the hand-off; nothing is staged.
+  const extra = lifeDraft();
+  extra.t.git(["push", "-q", "origin", "main"]);
+  extra.t.write(`public/blog/${LIFE}/notes.txt`, "an unrelated note\n");
+  const blocked = npm(extra, "preflight", [LIFE], withBin(extra));
+  expect(blocked.status).not.toBe(0);
+  expect(blocked.output).toContain(`public/blog/${LIFE}/notes.txt:0: staging:`);
+  expect(branches(extra)).toBe("main");
+  expect(ghCalls(extra)).toBe("");
+  expect(remoteRefs(extra)).not.toContain("seth/post-");
+
+  // A divergent branch of that name on origin is refused, and never overwritten.
+  const diverged = workDraft();
+  diverged.t.git(["push", "-q", "origin", "main"]);
+  diverged.t.git(["push", "-q", "origin", `main:refs/heads/seth/post-${WORK}`]);
+  const tip = remoteRefs(diverged);
+  const clash = npm(diverged, "preflight", [WORK], withBin(diverged));
+  expect(clash.status).not.toBe(0);
+  expect(clash.output).toContain("already exists on origin");
+  expect(remoteRefs(diverged)).toBe(tip);
+  expect(branches(diverged)).toBe("main");
+  expect(ghCalls(diverged)).toBe("");
+  expect(read("scripts/post-preflight.ts")).not.toMatch(
+    /--force|--force-with-lease|push[^\n]*\s-f\b/
+  );
   const taken = workDraft();
   taken.t.git(["branch", `seth/post-${WORK}`]);
   const exists = npm(taken, "preflight", [WORK], withBin(taken));
@@ -1188,12 +1526,100 @@ test("changes stay within PRV-17 scope", async ({
         expect(b.status, `${route} leads to`).toBe(a.status);
         expect(b.status, `${route} leads to a page`).toBe(200);
       }
-      if (was.status === 200 && !route.startsWith("/api")) {
+      // Every route that renders a page, a 404 or a redirect's final page included.
+      const html = (was.headers.get("content-type") ?? "").includes(
+        "text/html"
+      );
+      if (!route.startsWith("/api") && (html || was.status === 308)) {
         const a = await chromeLinks(browser, served.url, route);
         const b = await chromeLinks(browser, String(baseURL), route);
         expect(b, `${route}: shared navigation`).toEqual(a);
       }
     }
+  } finally {
+    served.stop();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// AC4, W7: the documented case-screenshot workflow, through the real renderer.
+
+test("documented screenshot builds", async ({}, testInfo) => {
+  chromiumOnly(testInfo, 900);
+  const dir = exportCommit(git(["rev-parse", "HEAD"]).trim(), "shot");
+  // The scripts under test, as they are in the working tree.
+  for (const file of COPIED)
+    copyFileSync(path.join(ROOT, file), path.join(dir, file));
+  const shot = path.join(temp("originals"), "case-shot.png");
+  writeFileSync(shot, fixture("case-shot.png"));
+  const env = cleanEnv({
+    ...BUILD_ENV,
+    PREFLIGHT_PRIVATE_LIST: undefined,
+    PREFLIGHT_BUILD_CMD: undefined,
+  });
+  const photos = spawnSync(
+    "npm",
+    ["run", "--silent", "photos", "--", WORK, shot],
+    { cwd: dir, env, encoding: "utf8" }
+  );
+  expect(photos.status, `${photos.stdout}${photos.stderr}`).toBe(0);
+  const manifest = JSON.parse(
+    readFileSync(path.join(dir, "public/blog", WORK, "photos.json"), "utf8")
+  ) as {
+    photos: Record<
+      string,
+      { variants: { src: string; width: number; height: number }[] }
+    >;
+  };
+  const widest = Object.values(manifest.photos)[0].variants.at(-1)!;
+  writeFileSync(
+    path.join(dir, postFile(WORK)),
+    [
+      "---",
+      'title: "What we changed in the sign-up flow"',
+      'description: "Notes from one ticket: we cut the sign-up form to three fields."',
+      'date: "2026-04-02"',
+      'author: "Seth"',
+      'category: "work"',
+      "---",
+      "",
+      "We cut the sign-up form from five fields to three.",
+      "",
+      "<Gallery>",
+      `  <Photo src="${widest.src}" width="${widest.width}" height="${widest.height}" alt="A made-up sign-up form with three fields" caption="The shorter form" />`,
+      "</Gallery>",
+      "",
+    ].join("\n")
+  );
+  // Pre-flight, with the real build as its last step.
+  const run = spawnSync(
+    "npm",
+    [
+      "run",
+      "--silent",
+      "preflight",
+      "--",
+      WORK,
+      "--dry-run",
+      "--no-private-list",
+    ],
+    {
+      cwd: dir,
+      env,
+      encoding: "utf8",
+      timeout: 600_000,
+      maxBuffer: 64 * 1024 * 1024,
+    }
+  );
+  expect(run.status, `${run.stdout}${run.stderr}`.slice(-2000)).toBe(0);
+  expect(run.stdout).toContain("every check passed, build included");
+  const served = await start(dir);
+  try {
+    const page = await fetch(`${served.url}/blog/${WORK}`);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain(widest.src);
+    expect(html).toContain("A made-up sign-up form with three fields");
   } finally {
     served.stop();
   }
