@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   expect,
   test,
+  type Locator,
   type Page,
   type Request,
   type TestInfo,
@@ -682,6 +683,75 @@ test("turntable", async ({ page, browser }, testInfo) => {
   expect(await at()).toBe(before);
   expect(await stillCube.evaluate((el) => el.getAnimations().length)).toBe(0);
   await context.close();
+});
+
+test("turntable: a pause that has not taken hold", async ({
+  page,
+}, testInfo) => {
+  chromiumOnly(testInfo);
+  // PRV-39: a pause takes hold a frame after its click. Undone by Play, or
+  // cut short by closing the plate, before then, it leaves no stale angle
+  // and no error.
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await open(page, 1440);
+  await pick(page, 4);
+  const root = demo(page, "turntable");
+  await expect(root).toBeVisible();
+  const cube = root.locator("[data-cube]");
+  const button = root.getByRole("button", { name: /^(Pause|Play)$/ });
+  const turn = () =>
+    cube.evaluate((el) => {
+      const [a] = el.getAnimations();
+      return a ? { state: a.playState, time: Number(a.currentTime) } : null;
+    });
+  const matrix = () => cube.evaluate((el) => getComputedStyle(el).transform);
+  await page.waitForTimeout(600);
+
+  /**
+   * Clicks Pause, and then `next` before a frame is drawn: the pause is
+   * still pending. Returns the cube's time and angle at the click.
+   */
+  const pauseThen = async (then: Locator) => {
+    const next = await then.elementHandle();
+    return button.evaluate(async (pause, next) => {
+      const cube = pause.parentElement!.querySelector("[data-cube]")!;
+      const [a] = cube.getAnimations();
+      const time = Number(a.currentTime);
+      const matrix = getComputedStyle(cube).transform;
+      (pause as HTMLElement).click();
+      // React commits the click in a microtask; no frame comes between.
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      const pending = a.playState === "paused" && a.pending;
+      (next as HTMLElement).click();
+      return { time, matrix, pending };
+    }, next);
+  };
+
+  // Paused and played again at once: it keeps turning from where it was.
+  const resumedAt = await pauseThen(button);
+  expect(resumedAt.pending).toBe(true);
+  await expect(button).toHaveText("Pause");
+  const resumed = await turn();
+  expect(resumed?.state).toBe("running");
+  expect(resumed?.time).toBeGreaterThanOrEqual(resumedAt.time);
+  expect(resumed?.time).toBeLessThan(resumedAt.time + 1000);
+  await page.waitForTimeout(400);
+  expect((await turn())?.time).toBeGreaterThan(resumed?.time ?? Infinity);
+
+  // Paused, and its plate closed at once: it returns paused, at the angle
+  // of the click.
+  const closedAt = await pauseThen(tabs(page).nth(0));
+  expect(closedAt.pending).toBe(true);
+  await expect(root).toBeHidden();
+  expect(await turn()).toBeNull();
+  await pick(page, 4);
+  await expect(button).toHaveText("Play");
+  expect((await turn())?.state).toBe("paused");
+  expect(await matrix()).toBe(closedAt.matrix);
+  await page.waitForTimeout(300);
+  expect(await matrix()).toBe(closedAt.matrix);
+  expect(errors).toEqual([]);
 });
 
 test("lab plates are honest", async ({ page }, testInfo) => {
