@@ -1806,14 +1806,21 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
     change(copy.rows);
     return copy;
   };
-  expect(
-    sectionsProblems(
-      unbuilt,
-      tampered((rows) => {
-        rows.find((r) => r.id === "case/shots")!.built = true;
-      })
-    )
-  ).toEqual(["sections.json changed beyond the PRV-12 built flags"]);
+  // A stray built flag on any row PRV-12 does not own, whichever way the
+  // register holds it now (a later ticket builds its own rows): flipped, it
+  // is a change beyond the PRV-12 flags.
+  const strays = current.rows.filter((r) => !PRV12_ROWS.includes(r.id));
+  expect(strays.length).toBeGreaterThan(1);
+  for (const stray of [strays[0], strays[strays.length - 1]])
+    expect(
+      sectionsProblems(
+        unbuilt,
+        tampered((rows) => {
+          const row = rows.find((r) => r.id === stray.id)!;
+          row.built = !row.built;
+        })
+      )
+    ).toEqual(["sections.json changed beyond the PRV-12 built flags"]);
   expect(
     sectionsProblems(
       unbuilt,
