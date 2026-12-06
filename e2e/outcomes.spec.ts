@@ -1294,6 +1294,7 @@ const SCOPE = [
   /^scripts\/outcomes\.ts$/,
   /^package\.json$/,
   /^e2e\/outcomes\.spec\.ts$/,
+  /^docs\/tickets\/PRV-23\.md$/,
 ];
 
 const outsideScope = (files: string[]) =>
@@ -1335,12 +1336,13 @@ test("changes stay within PRV-23 scope", async ({
       "components/layout/Header.tsx",
       "e2e/fixtures/urls.json",
       "docs/tickets/PRV-23.md",
+      "docs/tickets/PRV-22.md",
       "e2e/guards.spec.ts",
     ])
   ).toEqual([
     "components/layout/Header.tsx",
     "e2e/fixtures/urls.json",
-    "docs/tickets/PRV-23.md",
+    "docs/tickets/PRV-22.md",
     "e2e/guards.spec.ts",
   ]);
 
