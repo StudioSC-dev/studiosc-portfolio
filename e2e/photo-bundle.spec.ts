@@ -74,7 +74,7 @@ function ownPr(): { range: PrRange } | { skip: string } {
 }
 
 // ---------------------------------------------------------------------------
-// The routes: /preview/home (the Range home), /about, /seth when it exists and
+// The routes: / (the Range home), /about, /seth when it exists and
 // every page URL in urls.json, which holds a URL for each next/image caller on
 // main.
 
@@ -500,7 +500,7 @@ test.describe("no photo manifest in client js", () => {
     chromiumOnly(testInfo);
     for (const [caller, { routes }] of Object.entries(CALLERS))
       for (const url of routes) expect(ROUTES, caller).toContain(url);
-    expect(ROUTES).toContain("/preview/home");
+    expect(ROUTES).toContain(HOME_ROUTE);
     expect(ROUTES).toContain("/about");
     // Each representative renders its caller's images.
     for (const [caller, { routes, images }] of Object.entries(CALLERS))
