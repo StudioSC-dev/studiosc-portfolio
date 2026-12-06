@@ -1569,6 +1569,20 @@ test("hand-off never merges", async ({}, testInfo) => {
   expect(branches(filtered)).toBe("main");
   expect(ghCalls(filtered)).toBe("");
 
+  // A commit that carries more than the validated files (a hook adds one) is refused before the push.
+  const hooked = workDraft();
+  writeFileSync(
+    path.join(hooked.dir, ".git/hooks/pre-commit"),
+    "#!/bin/sh\necho extra > hook-extra.txt\ngit add hook-extra.txt\n",
+    { mode: 0o755 }
+  );
+  const extraRun = npm(hooked, "preflight", [WORK], withBin(hooked));
+  expect(extraRun.status).not.toBe(0);
+  expect(extraRun.output).toContain("differ from the validated files");
+  expect(remoteRefs(hooked)).toBe("");
+  expect(branches(hooked)).toBe("main");
+  expect(ghCalls(hooked)).toBe("");
+
   // A failing git command is reported without its own output or paths.
   const broken = workDraft();
   broken.t.git([
