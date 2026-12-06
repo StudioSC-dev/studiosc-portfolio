@@ -228,15 +228,21 @@ function buildProblems(
     else if (name(range[0]) !== name(range[1]))
       renamed.set(name(range[0]), name(range[1]));
   }
-  for (const [p, text] of base.chunks) {
-    if (pinned.base.has(p)) continue;
-    const now = head.chunks.get(p);
-    if (now === undefined) problems.push(`chunk ${p}: only in the base`);
-    else if (now !== text) problems.push(`chunk ${p}: changed`);
+  // Each side without its own pinned chunks: a path the turntable left is
+  // no exception on the other side.
+  const rest = (side: Build, pins: Set<string>) =>
+    new Map([...side.chunks].filter(([p]) => !pins.has(p)));
+  const [baseRest, headRest] = [
+    rest(base, pinned.base),
+    rest(head, pinned.head),
+  ];
+  for (const [p, text] of baseRest) {
+    const after = headRest.get(p);
+    if (after === undefined) problems.push(`chunk ${p}: only in the base`);
+    else if (after !== text) problems.push(`chunk ${p}: changed`);
   }
-  for (const p of head.chunks.keys())
-    if (!pinned.head.has(p) && !base.chunks.has(p))
-      problems.push(`chunk ${p}: only in the head`);
+  for (const p of headRest.keys())
+    if (!baseRest.has(p)) problems.push(`chunk ${p}: only in the head`);
   for (const p of new Set([...base.html.keys(), ...head.html.keys()])) {
     const was = base.html.get(p);
     const now = head.html.get(p);
@@ -478,12 +484,14 @@ test.describe("prv-39", () => {
   });
   const R = (load: string, name = "a") =>
     `function f(${name}){if(!${name})throw Error("${RANGE_MARK}");return load("${load}")}`;
+  /** Another chunk that loads the turntable: not the Range client. */
+  const U = 'other load("t1.js")';
   const base = B(
     {
       "a.js": "shared",
       "t1.js": "turn data-cube 1",
       "r1.js": R("t1.js"),
-      "u1.js": "other",
+      "u1.js": U,
     },
     { "index.html": '<script src="r1.js"></script>' }
   );
@@ -496,7 +504,7 @@ test.describe("prv-39", () => {
           "a.js": "shared",
           "t2.js": "turn data-cube 2",
           "r2.js": R("t2.js"),
-          "u1.js": "other",
+          "u1.js": U,
         },
         { "index.html": '<script src="r2.js"></script>' }
       ),
@@ -509,7 +517,7 @@ test.describe("prv-39", () => {
           "a.js": "shared!",
           "t1.js": "turn data-cube 1",
           "r1.js": R("t1.js"),
-          "u1.js": "other",
+          "u1.js": U,
         },
         { "index.html": '<script src="r1.js"></script>' }
       ),
@@ -522,7 +530,7 @@ test.describe("prv-39", () => {
           "a.js": "shared",
           "t2.js": "turn data-cube 2",
           "r2.js": R("t2.js", "b"),
-          "u1.js": "other",
+          "u1.js": U,
         },
         { "index.html": '<script src="r2.js"></script>' }
       ),
@@ -535,7 +543,7 @@ test.describe("prv-39", () => {
           "a.js": "shared",
           "t2.js": "turn data-cube 2",
           "r2.js": R("t2.js").replace("return load", "return fetch"),
-          "u1.js": "other",
+          "u1.js": U,
         },
         { "index.html": '<script src="r2.js"></script>' }
       ),
@@ -551,7 +559,7 @@ test.describe("prv-39", () => {
           "a.js": "shared",
           "t2.js": "turn data-cube 2",
           "r2.js": `${R("t2.js")};x`,
-          "u1.js": "other",
+          "u1.js": U,
         },
         { "index.html": '<script src="r2.js"></script>' }
       ),
@@ -572,6 +580,20 @@ test.describe("prv-39", () => {
         { "index.html": '<script src="r1.js"></script>' }
       ),
       ["chunk u1.js: only in the base", "chunk u2.js: only in the head"],
+    ],
+    [
+      "another chunk at the path the turntable left",
+      B(
+        {
+          "a.js": "shared",
+          "t1.js": "unrelated",
+          "t2.js": "turn data-cube 2",
+          "r2.js": R("t2.js"),
+          "u1.js": U,
+        },
+        { "index.html": '<script src="r2.js"></script>' }
+      ),
+      ["chunk t1.js: only in the head"],
     ],
     [
       "the Range client in two chunks",
