@@ -1081,6 +1081,7 @@ const URLS_FILE = "e2e/fixtures/urls.json";
 const TICKET = "docs/tickets/PRV-19.md";
 const PEOPLE_FILE = "content/people.ts";
 const PROFILES = "e2e/profiles.spec.ts";
+const FIDELITY_HARNESS = "e2e/fidelity-harness.spec.ts";
 const DEPENDENCIES = ["pdf-lib", "pdfjs-dist"];
 /** The approved pdfjs-dist (Node 20 CI), exact in the manifest and the lock root. */
 const PDFJS_PIN = "4.10.38";
@@ -1122,6 +1123,7 @@ const WHOLE = [
   MERGED,
   PEOPLE_FILE,
   PROFILES,
+  FIDELITY_HARNESS,
   "package.json",
   "package-lock.json",
 ];

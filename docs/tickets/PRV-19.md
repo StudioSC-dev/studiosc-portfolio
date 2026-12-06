@@ -76,6 +76,7 @@ Mechanical corrections from the audit, none changing what the ticket delivers:
 - **Output.** The command and the AC1 comparison print file names and fixed messages only: never a source path, a title, extracted text or a library's error text.
 - **AC5.** The lockfile check also compares everything outside `packages`. `e2e/profiles.spec.ts` is compared line for line with the amendment's allowed edits. Shared navigation is compared on every HTML page in the URL fixture, and a 308 is followed to a 200.
 - **AC6.** The fidelity test checks that `PRV-19` is in `merged.json` (the scope test pins that it is appended last), and lets the harness list a width no board draws as undrawn.
+- **Harness test (2026-12-06).** `e2e/fidelity-harness.spec.ts` joins Files for one test, `expiry-stage variants hide only pending rows`. PRV-19 is the last expiring ticket in the register (D5), so once it is in `merged.json` no expiring ticket is pending and the test's `pairs > 0` found nothing to compare. The test now checks the live merged list for problems, then builds its pending scenario from the fixed pre-expiry list (`PRV30_PRE_EXPIRY_MERGED`), so it no longer depends on what is merged. No other line of the file changes.
 
 ## Plants (2026-12-05)
 
