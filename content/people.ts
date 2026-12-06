@@ -124,8 +124,7 @@ export const PEOPLE: Person[] = [
     photo: { src: "/img/seth", alt: "Seth Palileo" },
     cv: { path: "/cv/seth.pdf", ready: false },
     profile: {
-      headline:
-        "AI Automation Lead (LLM Integration, Workflow Automation, TechOps)",
+      headline: "Lead Software Engineer: full stack, cloud and AI",
       work: [
         {
           title: "Tally & Trace",
@@ -170,7 +169,7 @@ export const PEOPLE: Person[] = [
           title: "Space Reserve",
           text: "Multi-tenant facility booking and payments for the Japanese market. Six-role access control, a booking flow that can't double-book under concurrent requests, and retry-safe delivery to a partner service.",
           details: [
-            ["Role", "Lead engineer and solutions architect"],
+            ["Role", "Solutions architect, DevOps and lead engineer"],
             [
               "Stack",
               "NestJS, PostgreSQL, Next.js, React Native, Google Cloud",
@@ -181,7 +180,7 @@ export const PEOPLE: Person[] = [
           title: "PSJ",
           text: "Multi-shop room reservations and payments. Fixed reservations stuck mid-cancellation and a timezone double-conversion bug, and kept each shop's data separate.",
           details: [
-            ["Role", "Lead engineer and solutions architect"],
+            ["Role", "Solutions architect, DevOps and lead engineer"],
             ["Stack", "Next.js, Prisma, MySQL, Stripe"],
           ],
         },
@@ -189,7 +188,7 @@ export const PEOPLE: Person[] = [
           title: "Entame Choice",
           text: "A two-sided artist booking marketplace. Owned billing and finance, including refunds, withholding tax and the Veritrans payment gateway.",
           details: [
-            ["Role", "Lead engineer and solutions architect"],
+            ["Role", "Solutions architect, DevOps and lead engineer"],
             ["Stack", "NestJS, TypeORM, MySQL, Docker"],
           ],
         },
@@ -198,7 +197,7 @@ export const PEOPLE: Person[] = [
           title: "BIS",
           text: "A white-label membership, points and coupon platform for karaoke chains. Led a transactional legacy-member migration and built the metrics and usage-history APIs.",
           details: [
-            ["Role", "Lead engineer and solutions architect"],
+            ["Role", "Solutions architect, DevOps and lead engineer"],
             ["Stack", "Next.js, Prisma, MySQL, Upstash Redis"],
           ],
         },
@@ -207,17 +206,17 @@ export const PEOPLE: Person[] = [
         {
           title: "Tech Lead, First Mate Technologies",
           dates: "Oct 2025 – present",
-          text: "Leads AI customer-service tools now serving 1K+ daily users, and rebuilt a pet social app that now serves 10K+ pet owners in the US.",
+          text: "Leads AI customer-service tools used daily by 1K+ agents across 500K+ conversations a month, cutting median first response from 5 minutes to 3 seconds, and rebuilt a pet social app that now serves 10K+ pet owners in the US.",
         },
         {
           title: "Software Engineer 3, Asurion",
           dates: "Dec 2022 – Oct 2025",
-          text: "Designed and led generative-AI features across 10M+ accounts at a 99.9% SLA, and built the routing layer for an LLM call-triage pipeline.",
+          text: "Designed and led generative-AI features across 10M+ accounts at a 99.9% SLA, and consolidated 20+ serverless functions into one AWS CDK stack, saving about $300K a year.",
         },
         {
           title: "Senior Software Engineer, SiteMinder",
           dates: "Sep 2021 – Aug 2022",
-          text: "Built the large-scale rate scrapers behind hotel clients' competitor dashboards.",
+          text: "Built 24/7 OTA scrapers tracking 300K+ properties for 200+ hotel clients, and moved them from Puppeteer to Playwright.",
         },
       ],
       earlier:
