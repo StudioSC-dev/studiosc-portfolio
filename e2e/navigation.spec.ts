@@ -40,7 +40,7 @@ async function notFoundIn(browser: Browser, baseURL: string, theme: Theme) {
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   const heading = page
     .getByRole("main")
-    .getByRole("heading", { level: 1, name: "Page not found" });
+    .getByRole("heading", { level: 1, name: "Holly ate this page" });
   await expect(heading).toBeVisible();
   await expect(header(page)).toBeVisible();
   await expect(footer(page)).toBeVisible();
