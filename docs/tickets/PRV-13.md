@@ -51,3 +51,13 @@ PRV-13
      covers the visual look only: layout, spacing, type, colour, copy, image frames, section order, visible motion
      and both themes. It does not cover demo behaviour or exact easing. A width that no board draws is skipped and
      listed in the PR for QA. T: `case-tt.spec.ts › PRV-13 fidelity rows`.
+
+## Amendment (orchestrator, 2026-12-06)
+
+- **Owner signature:** the owner signed rows D20 to D27 in `docs/boards/deviations.md` (2026-12-06). They let the
+  boards' grey "Screenshot to come" placeholder text (D20 to D23) and the placeholder boxes' lack of a picture (D24
+  to D27) differ from the built screenshots in `case/lead` and `case/shots`, at both widths and in both themes.
+  Frame sizes, section heights, the "Screenshots" heading and the captions are still compared.
+- **Scope:** the Files scope bullet adds `docs/boards/deviations.md`, rows D20 to D27 only (no other row added,
+  changed or removed), and this ticket file. AC5's scope test checks both.
+
