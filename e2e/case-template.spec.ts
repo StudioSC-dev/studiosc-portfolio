@@ -1501,6 +1501,9 @@ const SCOPE = [
   // Its row-look and text-style measures (the audit's fixes to rows-capped).
   "scripts/boards/inpage.js",
   "scripts/boards/model.ts",
+  // One argument: the theme colours the reference recorded, so a row's rule is
+  // held in its recorded colour (the recheck's fix to rows-capped).
+  "scripts/boards/check.ts",
   "e2e/fidelity-harness.spec.ts",
   DEVIATIONS,
   BASELINE,
@@ -1717,6 +1720,7 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
       "scripts/boards/compare.ts",
       "scripts/boards/inpage.js",
       "scripts/boards/model.ts",
+      "scripts/boards/check.ts",
       "e2e/fidelity-harness.spec.ts",
       "docs/boards/deviations.md",
     ])
@@ -1726,7 +1730,6 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
       "components/range/Plate.tsx",
       "components/work/RelatedPosts.tsx",
       "docs/tickets/PRV-13.md",
-      "scripts/boards/check.ts",
       "scripts/boards/capture.ts",
       "e2e/fidelity.spec.ts",
       "docs/boards/ref/x.webp",
@@ -1738,7 +1741,6 @@ test("changes stay within PRV-12 scope", async ({ browser }, testInfo) => {
     "components/range/Plate.tsx",
     "components/work/RelatedPosts.tsx",
     "docs/tickets/PRV-13.md",
-    "scripts/boards/check.ts",
     "scripts/boards/capture.ts",
     "e2e/fidelity.spec.ts",
     "docs/boards/ref/x.webp",

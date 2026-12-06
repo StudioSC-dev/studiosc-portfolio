@@ -101,7 +101,8 @@ PRV-12
   rows and count against the content.
   Sol's audit found `rows-capped` looser than that. The fixes need what a row's container and a key's text style
   look like, which the page measures only in `scripts/boards/inpage.js` and `scripts/boards/model.ts`. They join
-  the scope for this alone, as added check-only measures. `capture.ts` and `check.ts` stay out.
+  the scope for this alone, as added check-only measures. The recheck adds one argument in `scripts/boards/check.ts` (the theme colours the
+  reference recorded, so a row's rule is held in its recorded colour). `capture.ts` stays out.
 - **AC10 does not apply:** this ticket adds 0 bytes of first-load JS. Every budget route measures exactly what
   `main` measures, so no `current` value changes, and `current` may only go down.
 - **Known gap:** a case whose lead is a local photo renders it on the server with a priority preload. The page's

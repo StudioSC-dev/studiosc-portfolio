@@ -8300,27 +8300,33 @@ test.describe("fidelity harness", () => {
       B[0],
       B[1],
     ];
-    expect(
-      await cappedLines(browser, board, { posts: N, count: "All 10 posts" })
-    ).toEqual([]);
+    expect
+      .soft(
+        await cappedLines(browser, board, { posts: N, count: "All 10 posts" })
+      )
+      .toEqual([]);
     // The count on its own line at its left, as the phone panel draws it.
     const left = ".h{display:block}";
-    expect(
-      await cappedLines(
-        browser,
-        { ...board, css: left },
-        { posts: N, count: "All 10 posts", css: left }
+    expect
+      .soft(
+        await cappedLines(
+          browser,
+          { ...board, css: left },
+          { posts: N, count: "All 10 posts", css: left }
+        )
       )
-    ).toEqual([]);
+      .toEqual([]);
     // A narrower count, and the board's own posts.
-    expect(
-      await cappedLines(
-        browser,
-        { posts: B, count: "All 10 posts" },
-        { posts: N, count: "All 9 posts" }
+    expect
+      .soft(
+        await cappedLines(
+          browser,
+          { posts: B, count: "All 10 posts" },
+          { posts: N, count: "All 9 posts" }
+        )
       )
-    ).toEqual([]);
-    expect(await cappedLines(browser, board, board)).toEqual([]);
+      .toEqual([]);
+    expect.soft(await cappedLines(browser, board, board)).toEqual([]);
     // The committed board's boxes need not be the reference's (a runtime
     // colour's border is missing there): every box compared is the
     // reference's. Its labels must be the reference's.
@@ -8331,10 +8337,16 @@ test.describe("fidelity harness", () => {
         ...k,
         box: [k.box[0], k.box[1] + i, k.box[2], k.box[3]] as Box4,
       })),
+      keyGlyph: Object.fromEntries(
+        m.keys.flatMap((k, i) => {
+          const g = m.keyGlyph?.[k.key];
+          return g ? [[k.key, [g[0], g[1] + i, g[2], g[3]]]] : [];
+        })
+      ),
     });
-    expect(await cappedLines(browser, board, site, { still: lower })).toEqual(
-      []
-    );
+    expect
+      .soft(await cappedLines(browser, board, site, { still: lower }))
+      .toEqual([]);
     const relabel = (m: RowMeasure): RowMeasure => ({
       ...m,
       keys: m.keys.map((k) =>
@@ -8344,21 +8356,25 @@ test.describe("fidelity harness", () => {
     const relabelled = await cappedLines(browser, board, site, {
       still: relabel,
     });
-    expect(relabelled[0]).toBe(
-      "s [default, 1440, light] rows R2 board: expected the committed board's copy and keys, as the reference's, got control:3 differ"
-    );
-    expect(relabelled.length).toBeGreaterThan(1);
+    expect
+      .soft(relabelled[0])
+      .toBe(
+        "s [default, 1440, light] rows R2 board: expected the committed board's copy and keys, as the reference's, got control:3 differ"
+      );
+    expect.soft(relabelled.length).toBeGreaterThan(1);
     // Unsigned, the same panel fails.
-    expect(
-      (
-        await cappedLines(
-          browser,
-          board,
-          { posts: N, count: "All 10 posts" },
-          { rows: [] }
-        )
-      ).length
-    ).toBeGreaterThan(0);
+    expect
+      .soft(
+        (
+          await cappedLines(
+            browser,
+            board,
+            { posts: N, count: "All 10 posts" },
+            { rows: [] }
+          )
+        ).length
+      )
+      .toBeGreaterThan(0);
   });
 
   test("a rows-capped row still reports a row's changed look", async ({
@@ -8377,23 +8393,31 @@ test.describe("fidelity harness", () => {
     const lines = (posts: CappedPost[]) =>
       cappedLines(browser, board, { posts, count: "All 10 posts" });
     // Colour: the second row's date.
-    expect(
-      await lines(N((p, i) => (i === 1 ? { ...p, d: "color:#a00" } : p)))
-    ).toEqual(PLANT_COLOUR);
+    expect
+      .soft(await lines(N((p, i) => (i === 1 ? { ...p, d: "color:#a00" } : p))))
+      .toEqual(PLANT_COLOUR);
     // Size: the first row's title.
-    expect(
-      await lines(N((p, i) => (i === 0 ? { ...p, a: "font-size:20px" } : p)))
-    ).toEqual(PLANT_SIZE);
-    // Spacing: the second row's own padding.
-    expect(
-      await lines(N((p, i) => (i === 1 ? { ...p, li: "padding-top:24px" } : p)))
-    ).toEqual(PLANT_SPACING);
-    // Spacing inside a title: wider than its text.
-    expect(
-      await lines(
-        N((p, i) => (i === 2 ? { ...p, a: "padding-right:12px" } : p))
+    expect
+      .soft(
+        await lines(N((p, i) => (i === 0 ? { ...p, a: "font-size:20px" } : p)))
       )
-    ).toEqual(PLANT_PADDING);
+      .toEqual(PLANT_SIZE);
+    // Spacing: the second row's own padding.
+    expect
+      .soft(
+        await lines(
+          N((p, i) => (i === 1 ? { ...p, li: "padding-top:24px" } : p))
+        )
+      )
+      .toEqual(PLANT_SPACING);
+    // Spacing inside a title: wider than its text.
+    expect
+      .soft(
+        await lines(
+          N((p, i) => (i === 2 ? { ...p, a: "padding-right:12px" } : p))
+        )
+      )
+      .toEqual(PLANT_PADDING);
   });
 
   test("a rows-capped row reports a row more or less", async ({ browser }) => {
@@ -8402,68 +8426,85 @@ test.describe("fidelity harness", () => {
     const B = ["a", "b", "c"].map((n) => cappedPost(n));
     const board = { posts: B, count: "All 9 posts" };
     const four = [cappedPost("z"), ...B];
-    expect(
-      await cappedLines(browser, board, { posts: four, count: "All 10 posts" })
-    ).toEqual(PLANT_FOURTH);
-    expect(
-      await cappedLines(browser, board, {
-        posts: B.slice(0, 2),
-        count: "All 9 posts",
-      })
-    ).toEqual(PLANT_SECOND);
+    expect
+      .soft(
+        await cappedLines(browser, board, {
+          posts: four,
+          count: "All 10 posts",
+        })
+      )
+      .toEqual(PLANT_FOURTH);
+    expect
+      .soft(
+        await cappedLines(browser, board, {
+          posts: B.slice(0, 2),
+          count: "All 9 posts",
+        })
+      )
+      .toEqual(PLANT_SECOND);
   });
 
   test("a rows-capped panel shows its newest posts and their real count", () => {
     const board = { rows: 3, count: "All 9 posts" };
     const newest = [..."zabcdefghi"].map((n) => `/blog/${n}`);
     const shown = newest.slice(0, 3);
-    expect(cappedContent(shown, "All 10 posts", board, newest)).toEqual([]);
+    expect
+      .soft(cappedContent(shown, "All 10 posts", board, newest))
+      .toEqual([]);
     // Wrong order, and a stale list missing the newest post.
-    expect(
-      cappedContent(
-        ["/blog/a", "/blog/z", "/blog/b"],
-        "All 10 posts",
-        board,
-        newest
+    expect
+      .soft(
+        cappedContent(
+          ["/blog/a", "/blog/z", "/blog/b"],
+          "All 10 posts",
+          board,
+          newest
+        )
       )
-    ).toEqual([
-      "rows: expected /blog/z, /blog/a, /blog/b, got /blog/a, /blog/z, /blog/b",
-    ]);
-    expect(
-      cappedContent(
-        ["/blog/a", "/blog/b", "/blog/c"],
-        "All 10 posts",
-        board,
-        newest
+      .toEqual([
+        "rows: expected /blog/z, /blog/a, /blog/b, got /blog/a, /blog/z, /blog/b",
+      ]);
+    expect
+      .soft(
+        cappedContent(
+          ["/blog/a", "/blog/b", "/blog/c"],
+          "All 10 posts",
+          board,
+          newest
+        )
       )
-    ).toEqual([
-      "rows: expected /blog/z, /blog/a, /blog/b, got /blog/a, /blog/b, /blog/c",
-    ]);
+      .toEqual([
+        "rows: expected /blog/z, /blog/a, /blog/b, got /blog/a, /blog/b, /blog/c",
+      ]);
     // A wrong N: the board's, or one off.
-    expect(cappedContent(shown, "All 9 posts", board, newest)).toEqual([
-      'count: expected "All 10 posts", got "All 9 posts"',
-    ]);
-    expect(cappedContent(shown, "All 11 posts", board, newest)).toEqual([
-      'count: expected "All 10 posts", got "All 11 posts"',
-    ]);
+    expect
+      .soft(cappedContent(shown, "All 9 posts", board, newest))
+      .toEqual(['count: expected "All 10 posts", got "All 9 posts"']);
+    expect
+      .soft(cappedContent(shown, "All 11 posts", board, newest))
+      .toEqual(['count: expected "All 10 posts", got "All 11 posts"']);
     // Fewer posts than the board draws: all of them.
-    expect(
-      cappedContent(
-        newest.slice(0, 2),
-        "All 2 posts",
-        board,
-        newest.slice(0, 2)
+    expect
+      .soft(
+        cappedContent(
+          newest.slice(0, 2),
+          "All 2 posts",
+          board,
+          newest.slice(0, 2)
+        )
       )
-    ).toEqual([]);
+      .toEqual([]);
     // A board label without exactly one number.
-    expect(
-      cappedContent(
-        shown,
-        "All 10 posts",
-        { rows: 3, count: "All posts" },
-        newest
+    expect
+      .soft(
+        cappedContent(
+          shown,
+          "All 10 posts",
+          { rows: 3, count: "All posts" },
+          newest
+        )
       )
-    ).toEqual(['board count: expected one number in "All posts"']);
+      .toEqual(['board count: expected one number in "All posts"']);
   });
 
   test("a rows-capped count may change only its number", async ({
@@ -8476,20 +8517,20 @@ test.describe("fidelity harness", () => {
     const N = [cappedPost("z"), B[0], B[1]];
     const site = (count: string, css = "") =>
       cappedLines(browser, board, { posts: N, count, css });
-    expect(await site("All 10 articles")).toEqual(PLANT_LABEL_WORD);
-    expect(await site("Every 10 posts")).toEqual(PLANT_LABEL_LEAD);
-    expect(await site("All 10 posts.")).toEqual(PLANT_LABEL_STOP);
+    expect.soft(await site("All 10 articles")).toEqual(PLANT_LABEL_WORD);
+    expect.soft(await site("Every 10 posts")).toEqual(PLANT_LABEL_LEAD);
+    expect.soft(await site("All 10 posts.")).toEqual(PLANT_LABEL_STOP);
     // Its geometry follows its text only: padding is not the label's width.
-    expect(await site("All 10 posts", ".h a{padding-left:6px}")).toEqual(
-      PLANT_LABEL_PADDING
-    );
+    expect
+      .soft(await site("All 10 posts", ".h a{padding-left:6px}"))
+      .toEqual(PLANT_LABEL_PADDING);
     // Its look is compared as ever.
-    expect(await site("All 10 posts", ".h a{letter-spacing:0.05em}")).toEqual(
-      PLANT_LABEL_TRACKING
-    );
-    expect(await site("All 10 posts", ".h a{color:#a00}")).toEqual(
-      PLANT_LABEL_COLOUR
-    );
+    expect
+      .soft(await site("All 10 posts", ".h a{letter-spacing:0.05em}"))
+      .toEqual(PLANT_LABEL_TRACKING);
+    expect
+      .soft(await site("All 10 posts", ".h a{color:#a00}"))
+      .toEqual(PLANT_LABEL_COLOUR);
   });
 
   test("a rows-capped row leaves every other difference reported", async ({
@@ -8503,11 +8544,11 @@ test.describe("fidelity harness", () => {
     const site = (css: string) =>
       cappedLines(browser, board, { posts: N, count: "All 10 posts", css });
     // The next section, which no row names.
-    expect(await site("#n h2{color:#a00}")).toEqual(PLANT_NEXT);
+    expect.soft(await site("#n h2{color:#a00}")).toEqual(PLANT_NEXT);
     // The panel's heading, outside its rows.
-    expect(await site("#s h1{color:#a00}")).toEqual(PLANT_HEADING);
+    expect.soft(await site("#s h1{color:#a00}")).toEqual(PLANT_HEADING);
     // The space between the heading line and the list.
-    expect(await site("ol{margin-top:24px}")).toEqual(PLANT_GAP);
+    expect.soft(await site("ol{margin-top:24px}")).toEqual(PLANT_GAP);
   });
 
   test("a rows-capped row reports the Sol audit's four looser cases", async ({
@@ -8527,7 +8568,7 @@ test.describe("fidelity harness", () => {
     ) =>
       cappedLines(browser, { ...board, css: boardCss }, { posts, count, css });
     // Clean, each shape of the plants below with nothing planted.
-    expect(await lines(N())).toEqual([]);
+    expect.soft(await lines(N())).toEqual([]);
     // 1. A row's own box, borders and paint.
     expect
       .soft(
@@ -8539,10 +8580,10 @@ test.describe("fidelity harness", () => {
       )
       .toEqual(PLANT_ROW_EDGE);
     expect
-      .soft(await lines(N(), "li{border-top-width:0}"))
+      .soft(await lines(N(), "li{border-top-width:0 !important}"))
       .toEqual(PLANT_ROW_RULE);
     expect
-      .soft(await lines(N(), "li{border-top-color:transparent}"))
+      .soft(await lines(N(), "li{border-top-color:transparent !important}"))
       .toEqual(PLANT_ROW_RULE_COLOUR);
     expect
       .soft(await lines(N(), "li{background:#eee}"))
@@ -8584,7 +8625,7 @@ test.describe("fidelity harness", () => {
       .soft(await lines(N(), ".h a{padding-right:1.5px}"))
       .toEqual(PLANT_COUNT_PADDING);
     const after = ".h{justify-content:flex-start}.h a{order:-1}";
-    expect(await lines(N(), after, "All 10 posts", after)).toEqual([]);
+    expect.soft(await lines(N(), after, "All 10 posts", after)).toEqual([]);
     expect
       .soft(
         await lines(
@@ -8605,6 +8646,105 @@ test.describe("fidelity harness", () => {
         )
       )
       .toEqual(PLANT_HEADING_PAST_COUNT);
+  });
+
+  test("a rows-capped row reports the recheck's five looser cases", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    const B = ["a", "b", "c"].map((n) => cappedPost(n));
+    const board = { posts: B, count: "All 9 posts" };
+    const N = (change: (p: CappedPost, i: number) => CappedPost = (p) => p) =>
+      [cappedPost("z"), B[0], B[1]].map(change);
+    const lines = (
+      posts: CappedPost[],
+      css = "",
+      count = "All 10 posts",
+      boardCss = ""
+    ) =>
+      cappedLines(browser, { ...board, css: boardCss }, { posts, count, css });
+    // 1. The board's border sides, widths and colour, from the recorded token.
+    expect
+      .soft(
+        await lines(
+          N(),
+          "li{border-top:0 !important;border-bottom:1px solid #ccc !important}"
+        )
+      )
+      .toEqual(PLANT_ROW_BORDER_SIDE);
+    expect
+      .soft(await lines(N(), "li{border-top-color:#a00 !important}"))
+      .toEqual(PLANT_ROW_BORDER_COLOUR);
+    // 2. Rows with a gap between them match rows with that gap.
+    const gap = "li + li{margin-top:8px}";
+    expect.soft(await lines(N(), gap, "All 10 posts", gap)).toEqual([]);
+    // 3. Text moving inside its key: a date lifted, a title's shadow.
+    expect
+      .soft(
+        await lines(
+          N((p, i) => (i === 1 ? { ...p, ds: "position:relative;top:5px" } : p))
+        )
+      )
+      .toEqual(PLANT_DATE_LIFT);
+    expect
+      .soft(
+        await lines(
+          N((p, i) => (i === 0 ? { ...p, a: "text-shadow:1px 1px #000" } : p))
+        )
+      )
+      .toEqual(PLANT_TITLE_SHADOW);
+    // 4. A title that is a word of the date is its own; copy in a boxless
+    // wrapper in a row is kept.
+    expect
+      .soft(
+        await lines(
+          N((p, i) =>
+            i === 0 ? { ...p, title: "Nov", date: "9 Nov 2026" } : p
+          )
+        )
+      )
+      .toEqual([]);
+    expect
+      .soft(
+        await lines(
+          N((p, i) =>
+            i === 1
+              ? {
+                  ...p,
+                  li: "position:relative",
+                  x: '<span style="display:contents"><span style="position:absolute;right:0;top:0">Sponsored</span></span>',
+                }
+              : p
+          )
+        )
+      )
+      .toEqual(PLANT_EXTRA_COPY_BOXLESS);
+    // 5. The count's look when its number is the board's, glyph widths
+    // beside a padded child, and one tolerance for a key after the count.
+    expect
+      .soft(await lines(N(), ".h a{padding-right:1.5px}", "All 9 posts"))
+      .toEqual(PLANT_COUNT_SAME_PADDING);
+    expect
+      .soft(
+        await lines(
+          N(),
+          "",
+          'All <span style="padding-right:6px">10</span> posts'
+        )
+      )
+      .toEqual(PLANT_COUNT_SPAN_PADDING);
+    const after = ".h{justify-content:flex-start}.h a{order:-1}";
+    expect
+      .soft(
+        await lines(
+          N(),
+          `${after}.h{padding-left:1.9px}#s h1{position:relative;left:2px}`,
+          "All 10 posts",
+          after
+        )
+      )
+      .toEqual(PLANT_COUNT_STACK);
   });
 
   test("D18 stays as it was beside rows-capped", async ({ browser }) => {
@@ -10800,6 +10940,7 @@ const PLANT_SPACING = [
 /** The third row's title 12px wider than its text. */
 const PLANT_PADDING = [
   "s [default, 1440, light] rows R2 row 3 control:3 width: expected 50.5, plus its text's 154.34, got 216.84",
+  "s [default, 1440, light] rows R2 row 3 text:5 text style: expected inside 1: padding-right 0px, got padding-right 12px",
   "s [default, 1440, light] key control:3 width: expected 50.5, got 216.84",
 ];
 /** A fourth row: the panel is compared as if unsigned. */
@@ -10849,13 +10990,14 @@ const PLANT_LABEL_STOP = [
 /** The count 6px wider than its text. */
 const PLANT_LABEL_PADDING = [
   "s [default, 1440, light] rows R2 count width: expected 75.86, plus its text's 8.34, got 90.2",
+  "s [default, 1440, light] rows R2 count text style: expected padding-left 0px, got padding-left 6px",
   's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 10 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C"',
   "s [default, 1440, light] key control:0 x: expected 744.14, got 729.8",
   "s [default, 1440, light] key control:0 width: expected 75.86, got 90.2",
 ];
 /** The count's letter-spacing: its geometry follows its text, its tracking does not. */
 const PLANT_LABEL_TRACKING = [
-  "s [default, 1440, light] rows R2 count text style: expected 0px | normal | none | start | 0px | normal | normal | normal | auto | underline | ltr | 0px | 0px | 0px | 0px, got 0px | 0.75px | none | start | 0px | normal | normal | normal | auto | underline | ltr | 0px | 0px | 0px | 0px",
+  "s [default, 1440, light] rows R2 count text style: expected letter-spacing normal, got letter-spacing 0.75px",
   "s [default, 1440, light] key control:0 letter-spacing: expected 0em, got 0.05em",
 ];
 /** The count in another colour. */
@@ -10903,25 +11045,23 @@ const PLANT_D18_PANEL = [
   "s [default, 1440, light] key control:2 width: expected 204.84, got 126.19",
   "s [default, 1440, light] key control:3 width: expected 50.5, got 204.84",
 ];
-// What the Sol audit's four looser cases report (each shown passing before the fix).
+// What the Sol audit's four looser cases report (the final expected lines: some also triggered an older check).
 const PLANT_ROW_EDGE = [
   "s [default, 1440, light] rows R2 row 1 box top: expected 84, got 76",
   "s [default, 1440, light] rows R2 row 1 box height: expected 59, got 67",
 ];
 const PLANT_ROW_RULE = [
-  "s [default, 1440, light] rows R2 row 1 box height: expected 59, got 58",
-  "s [default, 1440, light] rows R2 row 1 border: expected 1px solid rgba(204, 204, 204, 1) / none / none / none, got none",
-  "s [default, 1440, light] rows R2 row 2 box height: expected 59, got 58",
-  "s [default, 1440, light] rows R2 row 2 border: expected 1px solid rgba(204, 204, 204, 1) / none / none / none, got none",
-  "s [default, 1440, light] rows R2 row 3 border: expected 1px solid rgba(204, 204, 204, 1) / none / none / none, got none",
+  "s [default, 1440, light] rows R2 row 1 border top: expected 1px solid rgba(204, 204, 204, 1), got none",
+  "s [default, 1440, light] rows R2 row 2 border top: expected 1px solid rgba(204, 204, 204, 1), got none",
+  "s [default, 1440, light] rows R2 row 3 border top: expected 1px solid rgba(204, 204, 204, 1), got none",
   "s [default, 1440, light] key control:3 y: expected 222, got 219",
   "s [default, 1440, light] key text:4 y: expected 219, got 216",
   "s [default, 1440, light] key text:5 y: expected 219, got 216",
 ];
 const PLANT_ROW_RULE_COLOUR = [
-  "s [default, 1440, light] rows R2 row 1 border: expected 1px solid rgba(204, 204, 204, 1) / none / none / none, got 1px solid rgba(0, 0, 0, 0) / none / none / none",
-  "s [default, 1440, light] rows R2 row 2 border: expected 1px solid rgba(204, 204, 204, 1) / none / none / none, got 1px solid rgba(0, 0, 0, 0) / none / none / none",
-  "s [default, 1440, light] rows R2 row 3 border: expected 1px solid rgba(204, 204, 204, 1) / none / none / none, got 1px solid rgba(0, 0, 0, 0) / none / none / none",
+  "s [default, 1440, light] rows R2 row 1 border top: expected 1px solid rgba(204, 204, 204, 1), got 1px solid rgba(0, 0, 0, 0)",
+  "s [default, 1440, light] rows R2 row 2 border top: expected 1px solid rgba(204, 204, 204, 1), got 1px solid rgba(0, 0, 0, 0)",
+  "s [default, 1440, light] rows R2 row 3 border top: expected 1px solid rgba(204, 204, 204, 1), got 1px solid rgba(0, 0, 0, 0)",
 ];
 const PLANT_ROW_PAINT = [
   "s [default, 1440, light] rows R2 row 1 paint: expected rgba(0, 0, 0, 0) | none | none | none 0px | 0px | 1, got rgba(238, 238, 238, 1) | none | none | none 0px | 0px | 1",
@@ -10929,23 +11069,58 @@ const PLANT_ROW_PAINT = [
   "s [default, 1440, light] rows R2 row 3 paint: expected rgba(0, 0, 0, 0) | none | none | none 0px | 0px | 1, got rgba(238, 238, 238, 1) | none | none | none 0px | 0px | 1",
 ];
 const PLANT_WORD_SPACING = [
-  "s [default, 1440, light] rows R2 row 1 control:1 text style: expected 0px | normal | none | start | 0px | normal | normal | normal | auto | none | ltr | 0px | 0px | 0px | 0px, got 4px | normal | none | start | 0px | normal | normal | normal | auto | none | ltr | 0px | 0px | 0px | 0px",
+  "s [default, 1440, light] rows R2 row 1 control:1 text style: expected word-spacing 0px, got word-spacing 4px",
 ];
 const PLANT_DATE_SLIDE = [
   "s [default, 1440, light] rows R2 row 2 text:2 text x: expected 0 into its box, got 43.27",
-  "s [default, 1440, light] rows R2 row 2 text:2 text style: expected 0px | normal | none | start | 0px | normal | normal | normal | auto | none | ltr | 0px | 0px | 0px | 0px, got 0px | normal | none | right | 0px | normal | normal | normal | auto | none | ltr | 0px | 0px | 0px | 0px",
+  "s [default, 1440, light] rows R2 row 2 text:2 text style: expected text-align start, got text-align right",
 ];
 const PLANT_EXTRA_COPY = [
   's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more Sponsored c Nov 2026 Post C"',
 ];
 const PLANT_COUNT_PADDING = [
-  "s [default, 1440, light] rows R2 count text style: expected 0px | normal | none | start | 0px | normal | normal | normal | auto | underline | ltr | 0px | 0px | 0px | 0px, got 0px | normal | none | start | 0px | normal | normal | normal | auto | underline | ltr | 0px | 1.5px | 0px | 0px",
+  "s [default, 1440, light] rows R2 count text style: expected padding-right 0px, got padding-right 1.5px",
 ];
 const PLANT_COUNT_PADDING_AFTER = [
-  "s [default, 1440, light] rows R2 count text style: expected 0px | normal | none | start | 0px | normal | normal | normal | auto | underline | ltr | 0px | 0px | 0px | 0px, got 0px | normal | none | start | 0px | normal | normal | normal | auto | underline | ltr | 0px | 1.5px | 0px | 0px",
+  "s [default, 1440, light] rows R2 count text style: expected padding-right 0px, got padding-right 1.5px",
 ];
 const PLANT_HEADING_PAST_COUNT = [
   "s [default, 1440, light] key heading:0 x: expected 127.86, got 139.2",
+];
+// What the recheck's five looser cases report, each paired with a probe the code
+// before it (77d1369) passed without a word, or rejected though it was right.
+const PLANT_ROW_BORDER_SIDE = [
+  "s [default, 1440, light] rows R2 row 1 border top: expected 1px solid rgba(204, 204, 204, 1), got none",
+  "s [default, 1440, light] rows R2 row 1 border bottom: expected none, got 1px solid rgba(204, 204, 204, 1)",
+  "s [default, 1440, light] rows R2 row 2 border top: expected 1px solid rgba(204, 204, 204, 1), got none",
+  "s [default, 1440, light] rows R2 row 2 border bottom: expected none, got 1px solid rgba(204, 204, 204, 1)",
+  "s [default, 1440, light] rows R2 row 3 border top: expected 1px solid rgba(204, 204, 204, 1), got none",
+  "s [default, 1440, light] rows R2 row 3 border bottom: expected none, got 1px solid rgba(204, 204, 204, 1)",
+];
+const PLANT_ROW_BORDER_COLOUR = [
+  "s [default, 1440, light] rows R2 row 1 border top: expected 1px solid rgba(204, 204, 204, 1), got 1px solid rgba(170, 0, 0, 1)",
+  "s [default, 1440, light] rows R2 row 2 border top: expected 1px solid rgba(204, 204, 204, 1), got 1px solid rgba(170, 0, 0, 1)",
+  "s [default, 1440, light] rows R2 row 3 border top: expected 1px solid rgba(204, 204, 204, 1), got 1px solid rgba(170, 0, 0, 1)",
+];
+const PLANT_DATE_LIFT = [
+  "s [default, 1440, light] rows R2 row 2 text:2 text y: expected 3 into its box, got 8",
+  "s [default, 1440, light] rows R2 row 2 text:2 text style: expected 1 elements in it, got 2",
+];
+const PLANT_TITLE_SHADOW = [
+  "s [default, 1440, light] rows R2 row 1 control:1 text style: expected text-shadow none, got text-shadow rgb(0, 0, 0) 1px 1px 0px",
+  "s [default, 1440, light] rows R2 row 1 text:1 text style: expected inside 1: text-shadow none, got text-shadow rgb(0, 0, 0) 1px 1px 0px",
+];
+const PLANT_EXTRA_COPY_BOXLESS = [
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more Sponsored c Nov 2026 Post C"',
+];
+const PLANT_COUNT_SAME_PADDING = [
+  "s [default, 1440, light] rows R2 count text style: expected padding-right 0px, got padding-right 1.5px",
+];
+const PLANT_COUNT_SPAN_PADDING = [
+  "s [default, 1440, light] rows R2 count text style: expected 1 elements in it, got 2",
+];
+const PLANT_COUNT_STACK = [
+  "s [default, 1440, light] key heading:0 x: expected 127.86, got 140.09",
 ];
 /** A blog list's extra row a size larger, under D18: as before rows-capped. */
 const PLANT_D18_LIST = [
@@ -10966,6 +11141,8 @@ interface CappedPost {
   a?: string;
   /** Extra markup inside the row, after its date and title. */
   x?: string;
+  /** A span's styles around the date's text. */
+  ds?: string;
 }
 const cappedPost = (n: string, more: Partial<CappedPost> = {}): CappedPost => ({
   href: `/blog/${n}`,
@@ -10993,21 +11170,26 @@ const CAPPED_ROW: Deviation = {
  * right, then the posts as grid rows of date and title link, none in an
  * sc-for) and section `n` after it. `css` is added to the page's styles.
  */
-function cappedHtml(posts: CappedPost[], count: string, css = ""): string {
+function cappedHtml(
+  posts: CappedPost[],
+  count: string,
+  css = "",
+  bare = false
+): string {
   const rows = posts
     .map(
       (p) =>
-        `<li style="${p.li ?? ""}"><p class="d" style="${p.d ?? ""}">${p.date}</p>` +
+        `<li style="border-top:1px solid var(--rule);${p.li ?? ""}"><p class="d" style="${p.d ?? ""}">${p.ds ? `<span style="${p.ds}">${p.date}</span>` : p.date}</p>` +
         `<p><a href="${p.href}" style="${p.a ?? ""}">${p.title}</a></p>${p.x ?? ""}</li>`
     )
     .join("");
   return (
-    "<style>body{margin:0;font:16px/24px sans-serif}" +
+    `<style>${bare ? "" : ":root{--rule:#ccc}"}body{margin:0;font:16px/24px sans-serif}` +
     "#s{width:800px;padding:20px 20px 40px}" +
     ".h{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px 32px}" +
     "#s h1{margin:0;font:700 40px/48px serif}.h a{font:600 15px/24px sans-serif;color:#123}" +
     "ol{list-style:none;margin:16px 0 0;padding:0}" +
-    "li{display:grid;grid-template-columns:120px minmax(0,1fr);column-gap:32px;padding:16px 0;border-top:1px solid #ccc}" +
+    "li{display:grid;grid-template-columns:120px minmax(0,1fr);column-gap:32px;padding:16px 0}" +
     "li p{margin:0}.d{color:#555;font-size:15px}li a{font:600 18px/26px serif;color:#123;text-decoration:none}" +
     `#n{padding:20px}#n h2{margin:0;font:600 20px/28px serif}${css}</style>` +
     `<section id="s"><div class="h"><h1>Writing</h1><a href="/blog/work?project=p">${count}</a></div>` +
@@ -11041,6 +11223,13 @@ async function cappedLines(
     cappedHtml(board.posts, board.count, board.css),
     active.map((d) => ({ id: d.id, selector: d.board }))
   );
+  // The committed board: measured as the check measures it, without the
+  // runtime, so the colour the rows' border is drawn in (`--rule`) is unset.
+  const still = await listCapture(
+    browser,
+    cappedHtml(board.posts, board.count, board.css, true),
+    active.map((d) => ({ id: d.id, selector: d.board }))
+  );
   const cap = await listCapture(
     browser,
     cappedHtml(site.posts, site.count, site.css),
@@ -11053,6 +11242,7 @@ async function cappedLines(
     delete out.listCounts;
     delete out.keyText;
     delete out.keyStyle;
+    delete out.keyGlyph;
     delete out.listCopy;
     delete out.keyEls;
     return out;
@@ -11066,10 +11256,11 @@ async function cappedLines(
       d,
       bare(ref.rows.s!),
       new Map(),
-      opts.still ? opts.still(ref.rows.s!) : ref.rows.s!,
+      opts.still ? opts.still(still.rows.s!) : still.rows.s!,
       cap.rows.s!,
       site.posts.length,
-      LIST_POSTS
+      LIST_POSTS,
+      { "--rule": "rgba(204, 204, 204, 1)" }
     );
     failures.push(...r.failures);
     listed = r.listed;
