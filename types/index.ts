@@ -4,7 +4,7 @@ import type { ProjectStatus } from "@/lib/statuses";
 export interface ContactFormData {
   name: string;
   company: string;
-  service: "full-stack" | "qa" | "full-cycle" | "employment";
+  service?: "full-stack" | "qa" | "full-cycle";
   projectGoals: string;
   estimatedBudget?: string;
   referralSource?: string;

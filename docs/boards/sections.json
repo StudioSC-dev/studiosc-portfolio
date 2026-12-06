@@ -2908,7 +2908,7 @@
       "section": "form",
       "route": "/contact",
       "ticket": "PRV-15",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"contact-title\"]",
       "site": "[data-board-section=\"contact/form\"]",
       "sources": {
