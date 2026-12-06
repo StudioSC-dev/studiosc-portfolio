@@ -57,7 +57,7 @@ const SLOTS = [
     crop: 810,
     width: 1440,
     height: 810,
-    source: "design-tokens-dashboard-household-desktop.png",
+    source: "design-tokens-dark-dashboard-desktop.png",
   },
   {
     slot: "Accounts",
@@ -66,7 +66,7 @@ const SLOTS = [
     crop: 900,
     width: 960,
     height: 600,
-    source: "accounts-stat-cells-group-desktop.png",
+    source: "amounts-dark-accounts-desktop.png",
   },
   {
     slot: "Transactions",
@@ -75,7 +75,7 @@ const SLOTS = [
     crop: 900,
     width: 960,
     height: 600,
-    source: "design-tokens-transactions-household-desktop.png",
+    source: "design-tokens-dark-transactions-desktop.png",
   },
   {
     slot: "Light mode",
