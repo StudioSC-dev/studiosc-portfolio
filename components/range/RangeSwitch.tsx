@@ -4,11 +4,15 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { usePathname } from "next/navigation";
+import { count as send } from "@/lib/beacon";
 
 /**
  * The Range's one piece of client state: which category is picked, and the
@@ -44,25 +48,74 @@ export function useRangeIndex(): number {
 
 export function RangeSwitch({
   count,
+  ids,
   children,
 }: {
   count: number;
+  /** The category ids, in plate order: what `tab-<id>` counts name. */
+  ids: readonly string[];
   children: ReactNode;
 }) {
   const [selection, setSelection] = useState<Selection>({
     index: 0,
     moved: null,
   });
-  const go = useCallback((target: number, way?: Way) => {
-    setSelection((current) =>
-      target === current.index
-        ? current
-        : {
-            index: target,
-            moved: way ?? (target > current.index ? "next" : "prev"),
-          }
-    );
-  }, []);
+  // Outcome counters: counted only while this is the home at `/`. A view is
+  // one load, one client navigation into `/`, or one back/forward restore.
+  const pathname = usePathname();
+  const shown = useRef(0);
+  const live = useRef(false);
+  const seen = useRef(new Set<number>());
+  const go = useCallback(
+    (target: number, way?: Way) => {
+      if (target === shown.current) return;
+      shown.current = target;
+      setSelection((current) =>
+        target === current.index
+          ? current
+          : {
+              index: target,
+              moved: way ?? (target > current.index ? "next" : "prev"),
+            }
+      );
+      if (!live.current) return;
+      send(`tab-${ids[target]}`);
+      const before = seen.current.size;
+      seen.current.add(target);
+      const depth = seen.current.size;
+      if (depth > before && depth > 1 && depth <= 7) send(`depth-${depth}`);
+    },
+    [ids]
+  );
+  useEffect(() => {
+    if (pathname !== "/") return;
+    live.current = true;
+    let watch: IntersectionObserver | undefined;
+    const begin = () => {
+      seen.current = new Set([shown.current]);
+      send("home-view");
+      watch?.disconnect();
+      const marker = document.querySelector("[data-reach]");
+      if (marker && "IntersectionObserver" in window) {
+        watch = new IntersectionObserver((entries, observer) => {
+          if (!entries.some((entry) => entry.isIntersecting)) return;
+          send("reach-two-of-us");
+          observer.disconnect();
+        });
+        watch.observe(marker);
+      }
+    };
+    const restored = (event: PageTransitionEvent) => {
+      if (event.persisted) begin();
+    };
+    begin();
+    window.addEventListener("pageshow", restored);
+    return () => {
+      live.current = false;
+      window.removeEventListener("pageshow", restored);
+      watch?.disconnect();
+    };
+  }, [pathname]);
   const value = useMemo(
     () => ({ ...selection, count, go }),
     [selection, count, go]
