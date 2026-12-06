@@ -115,7 +115,8 @@ npm run preflight -- <slug> --dry-run
 This is a script, never a judgment call. It prints one line per failure as `file:line: rule: message`. It
 checks the frontmatter, the images, the alt text, the committed denylist, the owner's private list
 (`PREFLIGHT_PRIVATE_LIST`, a file outside the repo), currency amounts, and finally `npm run build`. A line
-never repeats text from the draft. `--no-private-list` is the explicit CI mode: it skips only the private list
+never repeats text from the draft, a file name or the slug: it names the file by role (`post`, `manifest`,
+`photo-<n>`) and gives the line. `--no-private-list` is the explicit CI mode: it skips only the private list
 check and never hands off, so only a run with the private list can publish.
 
 If pre-flight fails, stop before the hand-off. Fix the draft the lines point at, then run it again. Do not
@@ -133,10 +134,13 @@ After pre-flight passes on a normal run, run the same command without `--dry-run
 npm run preflight -- <slug>
 ```
 
-It repeats pre-flight, fetches `origin/main`, makes the fresh branch `seth/post-<slug>` from it, stages only
-the exact files pre-flight listed (the draft, `photos.json` and the variants it names), makes a one-line
-lowercase commit with no body and no attribution, checks that the branch holds that one commit and those
-files, pushes it (never forced) and runs `gh pr create` asking for the owner's read. When `madeUpFigures` is
+It repeats pre-flight, fetches `origin/main` with an explicit refspec and no tags, makes the fresh branch
+`seth/post-<slug>` from the commit it fetched, stages only the exact files pre-flight listed (the draft,
+`photos.json` and the variants it names), makes a one-line lowercase commit with no body and no attribution,
+checks that the commit is the single child of the fetched base and that every file's bytes are the bytes that
+passed pre-flight, pushes only that branch (never forced, no tags) and confirms the remote holds that commit,
+then runs `gh pr create` asking for the owner's read. If the build or a commit hook changes a file after
+pre-flight, it stops and leaves no branch; format the file, then run pre-flight again. When `madeUpFigures` is
 true, the pull request body lists every amount. It refuses if tracked files are changed, or the branch
 already exists here or on origin.
 

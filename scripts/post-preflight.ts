@@ -4,10 +4,10 @@
  *   npm run preflight -- <slug> [--dry-run] [--no-private-list]
  *
  * Every check is deterministic and prints one line per failure,
- * `<file>:<line>: <rule>: <what is wrong>`. A line never holds text matched
- * by a rule, text from the draft, or a parser's own message: messages are
- * fixed, and a path or address from the draft is printed only when no rule
- * matches it (otherwise `[withheld]`). The checks, in order:
+ * `<file>:<line>: <rule>: <what is wrong>`. A line never holds text taken
+ * from the draft, its files, their names or the slug: messages are fixed, and
+ * a file is named by its role (post, manifest, photo-<n> in name order).
+ * Find the exact file with the line number and the rule. The checks, in order:
  *
  *   file-access     the draft and its files are plain files, reached through
  *                   no symbolic link, and can be read
@@ -19,6 +19,7 @@
  *   image-metadata  every local image the post uses, and every file in
  *                   public/blog/<slug>/, through scripts/image-metadata.ts
  *   alt             every image has alt text, with no TODO left
+ *   encoding        the draft and photos.json are plain UTF-8 text, no NUL
  *   staging         public/blog/<slug>/ holds only photos.json and the
  *                   variants it lists, the files the hand-off publishes
  *   denylist        PRV-1's committed denylist (e2e/support/denylist.ts),
@@ -38,6 +39,7 @@
  * Nothing here merges anything.
  */
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import matter from "gray-matter";
@@ -73,24 +75,24 @@ export interface Amount {
 }
 
 /** What `npm run photos` prints in place of alt text and a caption. */
-const isPlaceholder = (value: string) =>
-  /TODO/.test(value) || /^\s*todo/i.test(value);
+const isPlaceholder = (value: string) => /todo/i.test(value);
 
 // ---------------------------------------------------------------------------
 // Currency.
 
 const NUM = String.raw`(?:\d{1,3}(?:[., '  ]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d+)?)`;
-const SCALE = String.raw`(?:\s?(?:k|m|bn|b)\b)?`;
+const SCALE = String.raw`(?:\s?(?:k|m|bn|b|thousand|million|billion)\b)?`;
 const CODES =
-  "usd|eur|gbp|jpy|aud|cad|sgd|chf|cny|rmb|hkd|nzd|inr|krw|php|thb|myr|idr|vnd|sek|nok|dkk|pln|czk|huf|zar|brl|mxn|aed|sar|ils|twd";
+  "usd|eur|gbp|jpy|aud|cad|sgd|chf|cny|rmb|hkd|nzd|inr|krw|php|thb|myr|idr|vnd|sek|nok|dkk|pln|czk|huf|zar|brl|mxn|aed|sar|ils|twd|rub|uah|egp|ngn|kes";
 const WORDS =
-  "pesos?|dollars?|euros?|pounds?|bucks?|yen|rupees?|baht|francs?|quid";
+  "pesos?|dollars?|euros?|pounds?|bucks?|yen|rupees?|baht|francs?|quid|rubles?|roubles?|dirhams?|riyals?|shekels?|kroner|kronor|zlotys?";
+const SYMBOLS = "$€£¥₱₹₩₽₺₫฿₪₦";
 const GAP = String.raw`[\s  ]*`;
 const AMOUNT = new RegExp(
   [
-    String.raw`[$€£¥₱₹₩₽₺₫฿₪]${GAP}${NUM}${SCALE}`,
+    String.raw`(?:\b(?:US|CA|AU|NZ|HK|SG|MX|A|C|S|R|NT)(?=\$))?[${SYMBOLS}]${GAP}${NUM}${SCALE}`,
     String.raw`\b(?:${CODES})${GAP}${NUM}${SCALE}`,
-    String.raw`${NUM}${GAP}(?:${CODES})\b`,
+    String.raw`${NUM}${SCALE}${GAP}(?:[${SYMBOLS}]|\b(?:${CODES})\b)`,
     String.raw`${NUM}${SCALE}${GAP}(?:${WORDS})\b`,
   ].join("|"),
   "gi"
@@ -128,6 +130,8 @@ interface UsedImage {
   /** The alt text; null when it is missing or not a plain string. */
   alt: string | null;
   kind: "Photo" | "Markdown image" | "img" | "cover";
+  /** The element repeats or spreads its props, so its rendered values are unknown. */
+  unclear?: boolean;
   caption?: string | null;
 }
 
@@ -136,6 +140,17 @@ const attribute = (node: Node, name: string): string | null => {
     (a) => a.type === "mdxJsxAttribute" && a.name === name
   );
   return typeof found?.value === "string" ? found.value : null;
+};
+
+/** An element that repeats a property, or spreads one in: its rendered value is not knowable here. */
+const ambiguous = (node: Node): boolean => {
+  const seen = new Set<string>();
+  for (const a of node.attributes ?? []) {
+    if (a.type !== "mdxJsxAttribute") return true;
+    if (seen.has(a.name ?? "")) return true;
+    seen.add(a.name ?? "");
+  }
+  return false;
 };
 
 /** Every image the MDX renders, from its parsed tree (never evaluated). */
@@ -153,7 +168,13 @@ function imagesOf(body: string): UsedImage[] | null {
   const nodes: Node[] = [];
   const walk = (node: Node) => {
     nodes.push(node);
-    if (node.type === "definition" && node.identifier && node.url !== undefined)
+    // The first definition of a label wins, as in the renderer.
+    if (
+      node.type === "definition" &&
+      node.identifier &&
+      node.url !== undefined &&
+      !definitions.has(node.identifier)
+    )
       definitions.set(node.identifier, node.url);
     node.children?.forEach(walk);
   };
@@ -185,6 +206,7 @@ function imagesOf(body: string): UsedImage[] | null {
         src: attribute(node, "src"),
         alt: attribute(node, "alt"),
         caption: node.name === "Photo" ? attribute(node, "caption") : undefined,
+        unclear: ambiguous(node),
         kind: node.name === "Photo" ? "Photo" : "img",
       });
     }
@@ -317,28 +339,54 @@ export interface Report {
   privateListChecked: boolean;
   /** The files the hand-off publishes: the post and its manifest and variants. */
   publish: string[];
+  /** The SHA-256 of each published file's bytes, as validated. */
+  hashes: Map<string, string>;
 }
 
-/** Every check before the build. */
+const sha256 = (buf: Buffer) => createHash("sha256").update(buf).digest("hex");
+
+/** UTF-8 text with no NUL, or null: a file the renderer reads as text must be exactly that. */
+function plainText(buf: Buffer): string | null {
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+    return text.includes("\0") ? null : text;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether anything, a link included, is at `rel`. */
+function present(cwd: string, rel: string): boolean {
+  try {
+    lstatSync(path.join(cwd, rel));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Every check before the build. Diagnostics name a file by role, never by its name. */
 export function checkPost(
   cwd: string,
   slug: string,
   options: { privateList: boolean }
 ): Report {
   const file = `content/blog/${slug}.mdx`;
+  const POST = "post";
   const report: Report = {
     failures: [],
     amounts: [],
     figuresAllowed: false,
-    title: slug,
+    title: "",
     category: "",
     privateListChecked: false,
     publish: [],
+    hashes: new Map(),
   };
+  const fail = (label: string, line: number, rule: string, message: string) =>
+    report.failures.push({ file: label, line, rule, message });
 
-  // The private list first, so every printed value can be judged against it.
   let entries: PrivateEntry[] | null = null;
-  const listProblem: Failure[] = [];
   if (options.privateList) {
     try {
       entries = readPrivateList();
@@ -346,29 +394,18 @@ export function checkPost(
     } catch (error) {
       const why =
         error instanceof Refusal ? error.message : "the list cannot be read";
-      listProblem.push({
-        file,
-        line: 0,
-        rule: "private-list",
-        message: `${why}. Fix: set PREFLIGHT_PRIVATE_LIST to your private list, a UTF-8 file outside the repo, or pass --no-private-list in CI`,
-      });
+      fail(
+        POST,
+        0,
+        "private-list",
+        `${why}. Fix: set PREFLIGHT_PRIVATE_LIST to your private list, a UTF-8 file outside the repo, or pass --no-private-list in CI`
+      );
     }
   }
-  const PROBE = "content/blog/probe.mdx";
-  /** Text from the draft, safe to print: withheld when any rule matches it. */
-  const safe = (text: string): string => {
-    const hit =
-      scanLine(PROBE, text, 1).length > 0 ||
-      (entries !== null && findPrivate(PROBE, text, entries).length > 0);
-    return hit ? "[withheld]" : text.replace(/\s+/g, " ").slice(0, 120);
-  };
-  const fail = (f: string, line: number, rule: string, message: string) =>
-    report.failures.push({ file: safe(f), line, rule, message });
-  report.failures.push(...listProblem);
 
   if (!POST_SLUG.test(slug) || RESERVED_POST_SLUGS.includes(slug)) {
     fail(
-      file,
+      POST,
       1,
       "frontmatter",
       "the slug is not usable: use lowercase words and dashes, not work or life"
@@ -377,15 +414,25 @@ export function checkPost(
   }
   const problem = notPlain(cwd, file, true);
   if (problem) {
-    fail(file, 1, "file-access", `the post file ${problem}`);
+    fail(POST, 1, "file-access", `the post file ${problem}`);
     return report;
   }
   const bytes = readBytes(cwd, file);
   if (!bytes) {
-    fail(file, 1, "file-access", "the post file cannot be read");
+    fail(POST, 1, "file-access", "the post file cannot be read");
     return report;
   }
-  const text = bytes.toString("utf8");
+  const text = plainText(bytes);
+  if (text === null) {
+    fail(
+      POST,
+      1,
+      "encoding",
+      "the post file is not plain UTF-8 text (invalid bytes or a NUL byte)"
+    );
+    return report;
+  }
+  report.hashes.set(file, sha256(bytes));
   const lines = text.replace(/^﻿/, "").split("\n");
   const closing = lines.findIndex((l, i) => i > 0 && l.startsWith("---"));
   const exact = (l: string | undefined) =>
@@ -400,7 +447,7 @@ export function checkPost(
     return at === -1 ? 1 : at + 1;
   };
   if (!exact(lines[0]) || closing < 1 || !exact(lines[closing])) {
-    fail(file, 1, "frontmatter", "missing opening or closing --- delimiter");
+    fail(POST, 1, "frontmatter", "missing opening or closing --- delimiter");
   } else {
     let parsed: unknown = null;
     let readable = true;
@@ -410,7 +457,7 @@ export function checkPost(
         {};
     } catch {
       readable = false;
-      fail(file, 1, "frontmatter", "the frontmatter is not valid YAML");
+      fail(POST, 1, "frontmatter", "the frontmatter is not valid YAML");
     }
     if (readable) {
       const result = postFrontmatterSchema.safeParse(parsed);
@@ -424,7 +471,7 @@ export function checkPost(
               ? ` (allowed: ${POST_CATEGORIES.join(", ")})`
               : "";
           fail(
-            file,
+            POST,
             known ? keyLine(names[0] ?? "") : 1,
             "frontmatter",
             `${field}: ${issueText(issue.code, issue.message)}${allowed}`
@@ -447,7 +494,7 @@ export function checkPost(
           }
           if (!known.includes(post.projectSlug)) {
             fail(
-              file,
+              POST,
               keyLine("projectSlug"),
               "frontmatter",
               "projectSlug: names no project in content/projects/"
@@ -456,65 +503,142 @@ export function checkPost(
         }
         if (post.cover && !post.cover.src.startsWith(`/blog/${slug}/`)) {
           fail(
-            file,
+            POST,
             keyLine("cover"),
             "frontmatter",
-            `cover.src: must be under /blog/${slug}/`
+            "cover.src: must be under this post's /blog/<slug>/ folder"
           );
         }
       }
     }
   }
-  if (typeof data.title === "string") report.title = safe(data.title);
-  if (typeof data.category === "string") report.category = safe(data.category);
+  if (typeof data.title === "string") report.title = data.title.slice(0, 120);
+  if (typeof data.category === "string")
+    report.category = data.category.slice(0, 20);
   report.figuresAllowed = data.madeUpFigures === true;
 
-  // The post's own folder: only photos.json and the variants it lists.
+  // The post's own folder: the manifest and the variants it lists, nothing else.
   const folder = `public/blog/${slug}`;
+  const manifestRel = `${folder}/photos.json`;
   const own: string[] = [];
-  const folderProblem = existsSync(path.join(cwd, folder))
+  const folderProblem = present(cwd, folder)
     ? notPlain(cwd, folder, false)
     : null;
-  let listed = new Set<string>();
+  const allowed = new Set<string>();
   const variantSrcs = new Set<string>();
+  /** The role label of a file in the folder: the manifest, or photo-<n> in name order. */
+  const labels = new Map<string, string>();
   if (folderProblem) {
-    fail(folder, 0, "file-access", `the photo folder ${folderProblem}`);
-  } else {
+    fail("photos", 0, "file-access", `the photo folder ${folderProblem}`);
+  } else if (present(cwd, folder)) {
     const found = filesUnder(cwd, folder);
     if (found.broken)
-      fail(folder, 0, "file-access", "the photo folder cannot be listed");
-    own.push(...found.files);
-    const manifestRel = `${folder}/photos.json`;
-    if (own.length) {
-      listed = new Set([manifestRel]);
-      const raw = own.includes(manifestRel)
-        ? readBytes(cwd, manifestRel)
-        : null;
-      if (!raw) {
-        fail(manifestRel, 0, "staging", "photos.json is missing or unreadable");
+      fail("photos", 0, "file-access", "the photo folder cannot be listed");
+    own.push(...found.files.sort());
+    let n = 0;
+    for (const rel of own)
+      labels.set(rel, rel === manifestRel ? "manifest" : `photo-${++n}`);
+  }
+  const labelOf = (rel: string) =>
+    rel === file ? POST : (labels.get(rel) ?? "photos");
+
+  if (own.length) {
+    allowed.add(manifestRel);
+    const why = own.includes(manifestRel)
+      ? notPlain(cwd, manifestRel, true)
+      : "is missing";
+    const raw = why ? null : readBytes(cwd, manifestRel);
+    if (why) {
+      fail("manifest", 0, "staging", `photos.json ${why}`);
+    } else if (!raw) {
+      fail("manifest", 0, "file-access", "photos.json cannot be read");
+    } else {
+      const manifestText = plainText(raw);
+      let manifest: unknown = null;
+      try {
+        manifest = manifestText === null ? null : JSON.parse(manifestText);
+      } catch {
+        manifest = null;
+      }
+      if (manifestText === null) {
+        fail("manifest", 0, "encoding", "photos.json is not plain UTF-8 text");
+      } else if (
+        !manifest ||
+        typeof manifest !== "object" ||
+        typeof (manifest as { photos?: unknown }).photos !== "object" ||
+        (manifest as { photos?: unknown }).photos === null
+      ) {
+        fail(
+          "manifest",
+          0,
+          "staging",
+          "photos.json is not a valid photo manifest"
+        );
       } else {
-        try {
-          const manifest = JSON.parse(raw.toString("utf8")) as {
-            photos?: Record<string, { variants?: { src?: unknown }[] }>;
-          };
-          for (const photo of Object.values(manifest.photos ?? {}))
-            for (const v of photo.variants ?? [])
-              if (typeof v.src === "string") {
-                variantSrcs.add(v.src);
-                listed.add(`public${v.src}`);
-              }
-        } catch {
-          fail(manifestRel, 0, "staging", "photos.json is not valid JSON");
+        const variantPath = new RegExp(
+          `^/blog/${slug}/[A-Za-z0-9][A-Za-z0-9._-]*\\.webp$`
+        );
+        const photos = (
+          manifest as { photos: Record<string, { variants?: unknown }> }
+        ).photos;
+        for (const photo of Object.values(photos)) {
+          const variants = Array.isArray(photo?.variants)
+            ? photo.variants
+            : null;
+          if (!variants || variants.length === 0) {
+            fail(
+              "manifest",
+              0,
+              "staging",
+              "a photo in photos.json lists no variants"
+            );
+            continue;
+          }
+          for (const v of variants as {
+            src?: unknown;
+            width?: unknown;
+            height?: unknown;
+          }[]) {
+            const ok =
+              typeof v?.src === "string" &&
+              variantPath.test(v.src) &&
+              Number.isInteger(v.width) &&
+              (v.width as number) > 0 &&
+              Number.isInteger(v.height) &&
+              (v.height as number) > 0;
+            if (!ok) {
+              fail(
+                "manifest",
+                0,
+                "staging",
+                "a variant in photos.json is not a .webp in this post's folder with whole-number dimensions"
+              );
+              continue;
+            }
+            const src = v.src as string;
+            const rel = `public${src}`;
+            variantSrcs.add(src);
+            allowed.add(rel);
+            if (!own.includes(rel)) {
+              fail(
+                "manifest",
+                0,
+                "staging",
+                "a variant listed in photos.json is missing from the folder"
+              );
+            }
+          }
         }
+        report.hashes.set(manifestRel, sha256(raw));
       }
     }
     for (const rel of own) {
-      if (!listed.has(rel)) {
+      if (!allowed.has(rel)) {
         fail(
-          rel,
+          labelOf(rel),
           0,
           "staging",
-          "this file is not in photos.json, so the hand-off would not publish it: remove it, or make it with npm run photos"
+          "this file is not a variant listed in photos.json, so the hand-off would not publish it: remove it, or make it with npm run photos"
         );
       }
     }
@@ -536,7 +660,7 @@ export function checkPost(
   const found = imagesOf(body);
   if (found === null) {
     fail(
-      file,
+      POST,
       1,
       "frontmatter",
       "the MDX cannot be parsed, so its images cannot be checked"
@@ -545,93 +669,106 @@ export function checkPost(
     used.push(...found);
   }
 
-  // Alt text, source and placeholders.
   for (const image of used) {
-    const who = `${image.kind} ${safe(image.src ?? "(no src)")}`;
+    const who = image.kind;
+    if (image.unclear) {
+      fail(
+        POST,
+        image.line,
+        "image-source",
+        `${who} repeats or spreads its properties, so what it renders cannot be checked`
+      );
+    }
     if (image.alt === null || image.alt.trim() === "") {
-      fail(file, image.line, "alt", `${who} has no alt text`);
+      fail(POST, image.line, "alt", `${who} has no alt text`);
     } else if (isPlaceholder(image.alt)) {
-      fail(file, image.line, "alt", `${who} still has TODO alt text`);
+      fail(POST, image.line, "alt", `${who} still has TODO alt text`);
     }
     if (typeof image.caption === "string" && isPlaceholder(image.caption)) {
-      fail(file, image.line, "alt", `${who} still has a TODO caption`);
+      fail(POST, image.line, "alt", `${who} still has a TODO caption`);
     }
     const src = image.src;
     if (src === null || src.trim() === "") {
-      fail(file, image.line, "image-source", `${who} has no readable src`);
+      fail(POST, image.line, "image-source", `${who} has no readable src`);
     } else if (image.kind === "Photo" || image.kind === "cover") {
-      const ok = variantSrcs.has(src);
-      if (!src.startsWith(`/blog/${slug}/`) || !ok) {
+      if (!src.startsWith(`/blog/${slug}/`) || !variantSrcs.has(src)) {
         fail(
-          file,
+          POST,
           image.line,
           "image-source",
-          `${who} is not a variant listed in ${folder}/photos.json: process it with npm run photos`
+          `${who} source is not a variant listed in photos.json: process it with npm run photos`
         );
       }
     } else if (!CLOUDINARY.test(src)) {
-      const local = publicPath(src) !== null;
       fail(
-        file,
+        POST,
         image.line,
         "image-source",
-        local
-          ? `${who} is a local file, which the site does not render as a Markdown image or <img>: process it with npm run photos and use <Photo>`
-          : `${who} cannot be verified: only the studio's Cloudinary account is allowed`
+        publicPath(src) !== null
+          ? `${who} source is a local file, which the site does not render as a Markdown image or <img>: process it with npm run photos and use <Photo>`
+          : `${who} source cannot be verified: only the studio's Cloudinary account is allowed`
       );
     }
   }
 
-  // Image metadata: every local image the post uses, every file in its folder.
-  const checked = new Set<string>();
-  const checkFile = (rel: string, at: { file: string; line: number }) => {
-    if (checked.has(rel)) return;
-    checked.add(rel);
+  // Image metadata: every variant, and every local image the post refers to.
+  const seenMeta = new Set<string>();
+  const checkFile = (rel: string, label: string, line: number) => {
+    if (seenMeta.has(`${rel}:${label}:${line}`)) return;
+    seenMeta.add(`${rel}:${label}:${line}`);
     const why = notPlain(cwd, rel, true);
     if (why) {
-      fail(at.file, at.line, "file-access", `${safe(rel)} ${why}`);
+      fail(label, line, "file-access", `an image file ${why}`);
       return;
     }
     const buf = readBytes(cwd, rel);
     if (!buf) {
-      fail(at.file, at.line, "file-access", `${safe(rel)} cannot be read`);
+      fail(label, line, "file-access", "an image file cannot be read");
       return;
     }
-    for (const issue of checkImage(rel, buf)) {
-      fail(at.file, at.line, "image-metadata", `${safe(rel)}: ${issue}`);
+    if (checkImage(rel, buf).length) {
+      fail(
+        label,
+        line,
+        "image-metadata",
+        "the image carries metadata or a structure the allowlist refuses; run npx tsx scripts/image-metadata.ts on it to see which"
+      );
     }
   };
   for (const image of used) {
     const rel = image.src ? publicPath(image.src) : null;
-    if (rel) checkFile(rel, { file, line: image.line });
+    if (rel && !own.includes(rel)) checkFile(rel, POST, image.line);
   }
   for (const rel of own) {
-    const buf = notPlain(cwd, rel, true) ? null : readBytes(cwd, rel);
-    // Unreadable or linked files are reported by checkFile; text files are not images.
-    if (buf && !isImageCandidate(rel, buf)) continue;
-    checkFile(rel, { file: rel, line: 0 });
+    if (allowed.has(rel) && rel !== manifestRel)
+      checkFile(rel, labelOf(rel), 0);
+    else if (!allowed.has(rel)) {
+      const buf = notPlain(cwd, rel, true) ? null : readBytes(cwd, rel);
+      if (buf && isImageCandidate(rel, buf)) checkFile(rel, labelOf(rel), 0);
+    }
   }
 
   // The denylist and the private list, over the post, its files and their names.
-  const scanned: { rel: string; buf: Buffer | null }[] = [
-    { rel: file, buf: bytes },
-    ...own.map((rel) =>
-      notPlain(cwd, rel, true)
-        ? { rel, buf: null }
-        : { rel, buf: readBytes(cwd, rel) }
-    ),
+  const scanned: { rel: string; buf: Buffer | null; asText: boolean }[] = [
+    { rel: file, buf: bytes, asText: true },
+    ...own.map((rel) => ({
+      rel,
+      buf: notPlain(cwd, rel, true) ? null : readBytes(cwd, rel),
+      asText: rel === manifestRel,
+    })),
   ];
   const seen = new Set<string>();
-  const hit = (rel: string, line: number, rule: string, message: string) => {
-    const key = `${rel}:${line}:${rule}:${message}`;
+  const hit = (label: string, line: number, rule: string, message: string) => {
+    const key = `${label}:${line}:${rule}:${message}`;
     if (seen.has(key)) return;
     seen.add(key);
-    fail(rel, line, rule, message);
+    fail(label, line, rule, message);
   };
-  for (const { rel, buf } of scanned) {
+  for (const { rel, buf, asText } of scanned) {
+    const label = labelOf(rel);
     for (const h of scanLine(rel, path.posix.basename(rel), 0)) {
       hit(
-        rel,
+        label,
         0,
         "denylist",
         `the file name matches the denylist rule "${h.rule}"`
@@ -639,11 +776,13 @@ export function checkPost(
     }
     if (entries) {
       for (const h of findPrivate(rel, rel, entries)) {
-        hit(rel, 0, "private-list", `the file name matches a ${h.rule}`);
+        hit(label, 0, "private-list", `the file name matches a ${h.rule}`);
       }
     }
     if (!buf) continue;
-    const binary = buf.subarray(0, 8000).includes(0);
+    // A file the renderer reads as text is scanned whatever bytes it holds;
+    // any other file is scanned as text unless it is binary.
+    const binary = !asText && buf.subarray(0, 8000).includes(0);
     if (!binary) {
       buf
         .toString("utf8")
@@ -651,7 +790,7 @@ export function checkPost(
         .forEach((l, i) => {
           for (const h of scanLine(rel, l, i + 1)) {
             hit(
-              rel,
+              label,
               i + 1,
               "denylist",
               `matches the denylist rule "${h.rule}"`
@@ -665,7 +804,12 @@ export function checkPost(
         : [buf.toString("utf8")];
       for (const content of decodings)
         for (const h of findPrivate(rel, content, entries)) {
-          hit(rel, binary ? 0 : h.line, "private-list", `matches a ${h.rule}`);
+          hit(
+            label,
+            binary ? 0 : h.line,
+            "private-list",
+            `matches a ${h.rule}`
+          );
         }
     }
   }
@@ -675,21 +819,37 @@ export function checkPost(
   if (!report.figuresAllowed) {
     for (const amount of report.amounts) {
       fail(
-        file,
+        POST,
         amount.line,
         "currency",
         "a currency amount appears; remove it, or set madeUpFigures: true if it is made up"
       );
     }
   }
-  report.publish = report.failures.length ? [] : [file, ...own].sort();
+  if (!report.failures.length) {
+    report.publish = [file, ...own].sort();
+    for (const rel of own) {
+      if (!report.hashes.has(rel)) {
+        const buf = readBytes(cwd, rel);
+        if (!buf) {
+          fail(
+            labelOf(rel),
+            0,
+            "file-access",
+            "a published file cannot be read"
+          );
+          report.publish = [];
+        } else report.hashes.set(rel, sha256(buf));
+      }
+    }
+  }
   return report;
 }
 
 // ---------------------------------------------------------------------------
 // The hand-off.
 
-/** Runs a command without the GIT_* variables a hook may have leaked. */
+/** Runs a command without the GIT_* variables a hook may have leaked; stdout as bytes. */
 function run(cwd: string, cmd: string, args: string[], input?: string) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
@@ -697,17 +857,35 @@ function run(cwd: string, cmd: string, args: string[], input?: string) {
       delete env[key];
     }
   }
-  const r = spawnSync(cmd, args, { cwd, env, input, encoding: "utf8" });
+  const r = spawnSync(cmd, args, { cwd, env, input });
   return {
     status: r.status,
-    stdout: r.stdout ?? "",
-    output: `${r.stdout ?? ""}${r.stderr ?? ""}`,
+    bytes: r.stdout ?? Buffer.alloc(0),
+    stdout: (r.stdout ?? Buffer.alloc(0)).toString("utf8"),
   };
 }
 
 const sameList = (a: string, b: string[]) =>
   JSON.stringify(a.split("\n").filter(Boolean).sort()) ===
   JSON.stringify([...b].sort());
+
+/** Config that could redirect a fetch or add refs to a push, neutralised on the command line. */
+const GIT = [
+  "git",
+  "--literal-pathspecs",
+  "-c",
+  "push.followTags=false",
+  "-c",
+  "push.default=nothing",
+  "-c",
+  "remote.origin.mirror=false",
+  "-c",
+  "fetch.prune=false",
+  "-c",
+  "fetch.pruneTags=false",
+  "-c",
+  "remote.origin.tagOpt=--no-tags",
+];
 
 function handOff(
   cwd: string,
@@ -717,56 +895,79 @@ function handOff(
   err: (s: string) => void
 ): number {
   const branch = `seth/post-${slug}`;
+  const refspec = `refs/heads/${branch}:refs/heads/${branch}`;
   const stop = (why: string) => {
     err(`preflight: hand-off stopped: ${why}`);
     return 1;
   };
-  const step = (label: string, args: string[], input?: string) => {
-    const r = run(cwd, args[0], args.slice(1), input);
-    if (r.status !== 0) {
-      err(`preflight: hand-off stopped at ${label}:\n${r.output.trim()}`);
-      return null;
-    }
-    return r;
-  };
+  const g = (...args: string[]) => run(cwd, GIT[0], [...GIT.slice(1), ...args]);
   const paths = report.publish;
   if (!report.privateListChecked || !paths.length) {
     return stop(
       "every check, the private list included, must have run and passed"
     );
   }
-  const git = (...args: string[]) => ["git", "--literal-pathspecs", ...args];
 
-  if (!step("fetch", git("fetch", "origin", "main"))) return 1;
-  if (
-    run(cwd, "git", ["rev-parse", "--verify", "-q", "origin/main"]).status !== 0
-  )
-    return stop("origin/main does not exist");
-  const dirty = run(cwd, "git", [
-    "status",
-    "--porcelain",
-    "--untracked-files=no",
-  ]);
+  // What passed validation is what is published: a build that rewrote a file stops it.
+  for (const rel of paths) {
+    const buf = readBytes(cwd, rel);
+    if (!buf || sha256(buf) !== report.hashes.get(rel)) {
+      return stop(
+        "a file changed after it was validated (did the build rewrite it?); run pre-flight again"
+      );
+    }
+  }
+
+  const fetched = g(
+    "fetch",
+    "--no-tags",
+    "--no-recurse-submodules",
+    "origin",
+    "refs/heads/main"
+  );
+  if (fetched.status !== 0) return stop("origin main could not be fetched");
+  const base = g(
+    "rev-parse",
+    "--verify",
+    "-q",
+    "FETCH_HEAD^{commit}"
+  ).stdout.trim();
+  if (!/^[0-9a-f]{40,64}$/.test(base))
+    return stop("origin main could not be resolved");
+  const dirty = g("status", "--porcelain", "--untracked-files=no");
   if (dirty.status !== 0 || dirty.stdout.trim())
     return stop(
       "tracked files are changed or staged; commit or stash them first"
     );
-  if (
-    run(cwd, "git", ["rev-parse", "--verify", "-q", `refs/heads/${branch}`])
-      .status === 0
-  )
-    return stop(`branch ${branch} already exists here`);
-  const remote = run(cwd, "git", [
+  if (g("rev-parse", "--verify", "-q", `refs/heads/${branch}`).status === 0)
+    return stop("the post branch already exists here");
+  const remote = g(
     "ls-remote",
     "--exit-code",
     "--heads",
     "origin",
-    branch,
-  ]);
+    `refs/heads/${branch}`
+  );
   if (remote.status !== 2)
     return stop(
-      `branch ${branch} already exists on origin, or origin cannot be asked`
+      "the post branch already exists on origin, or origin cannot be asked"
     );
+
+  const head = g("rev-parse", "--abbrev-ref", "HEAD").stdout.trim();
+  const returnTo =
+    head === "HEAD" ? g("rev-parse", "HEAD").stdout.trim() : head;
+  /** Undoes the local branch, so a refusal leaves nothing behind. */
+  const abort = (why: string) => {
+    g("reset", "-q");
+    g("switch", "-q", returnTo);
+    g("branch", "-D", branch);
+    return stop(why);
+  };
+  const bytesMatch = (ref: string) =>
+    paths.every((rel) => {
+      const blob = g("cat-file", "blob", `${ref}${rel}`);
+      return blob.status === 0 && sha256(blob.bytes) === report.hashes.get(rel);
+    });
 
   const body = [
     `A ${report.category} post for your read before it merges: "${report.title}".`,
@@ -785,32 +986,59 @@ function handOff(
   ].join("\n");
   const title = `add the ${slug} post`;
 
-  if (!step("branch", git("switch", "-c", branch, "--no-track", "origin/main")))
-    return 1;
-  if (!step("stage", git("add", "--", ...paths))) return 1;
-  const staged = run(cwd, "git", ["diff", "--cached", "--name-only"]);
-  if (!sameList(staged.stdout, paths))
-    return stop("the index holds files other than the post and its photos");
-  if (!step("commit", git("commit", "-q", "-m", title))) return 1;
-  const count = run(cwd, "git", ["rev-list", "--count", "origin/main..HEAD"]);
-  const files = run(cwd, "git", ["diff", "--name-only", "origin/main", "HEAD"]);
-  if (count.stdout.trim() !== "1" || !sameList(files.stdout, paths))
-    return stop(
-      "the branch holds more than the one commit of the post and its photos; nothing was pushed"
+  if (g("switch", "-c", branch, "--no-track", base).status !== 0)
+    return stop("the branch could not be made");
+  if (g("add", "--", ...paths).status !== 0)
+    return abort("the files could not be staged");
+  const staged = g("diff", "--cached", "--name-only");
+  if (!sameList(staged.stdout, paths) || !bytesMatch(":"))
+    return abort("the staged files differ from the validated files");
+  if (g("commit", "-q", "-m", title).status !== 0)
+    return abort("the commit could not be made");
+  const parents = g("rev-list", "--parents", "-n", "1", "HEAD")
+    .stdout.trim()
+    .split(" ");
+  const files = g("diff", "--name-only", base, "HEAD");
+  if (
+    parents.length !== 2 ||
+    parents[1] !== base ||
+    !sameList(files.stdout, paths) ||
+    !bytesMatch("HEAD:")
+  )
+    return abort(
+      "the commit differs from the validated files or is not one commit on origin main; nothing was pushed"
     );
-  if (!step("push", git("push", "-u", "origin", branch))) return 1;
-  const pr = step(
-    "pull request",
-    ["gh", "pr", "create", "--title", title, "--body-file", "-"],
+  const sha = parents[0];
+
+  const pushed = g(
+    "push",
+    "--no-follow-tags",
+    "--set-upstream",
+    "origin",
+    refspec
+  );
+  if (pushed.status !== 0) return stop("the push failed");
+  const there = g(
+    "ls-remote",
+    "--heads",
+    "origin",
+    `refs/heads/${branch}`
+  ).stdout.split(/\s+/)[0];
+  if (there !== sha)
+    return stop("the pushed branch is not the validated commit");
+  const pr = run(
+    cwd,
+    "gh",
+    ["pr", "create", "--title", title, "--body-file", "-"],
     body
   );
-  if (!pr) return 1;
+  if (pr.status !== 0) return stop("the pull request could not be opened");
   const url = pr.stdout
     .split("\n")
     .map((l) => l.trim())
     .reverse()
     .find((l) => /^https?:\/\/\S+$/.test(l));
-  out(`preflight: opened a pull request from ${branch} for the owner's read`);
+  out("preflight: opened a pull request for the owner's read");
   out(
     `preflight: pull request: ${url ?? "(gh printed no link; find it with gh pr view)"}`
   );
