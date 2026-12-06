@@ -1323,15 +1323,33 @@ function changedLines(range: PrRange, file: string) {
   return { added: pick("+"), removed: pick("-") };
 }
 
+/** The PR this suite was written for: its base does not hold this file yet. */
+function ownPr(): { range: PrRange } | { skip: string } {
+  const range = prRange();
+  if (!range) return { skip: NO_PR };
+  const has = spawnSync(
+    "git",
+    ["cat-file", "-e", `${range.base}:e2e/outcomes.spec.ts`],
+    { cwd: ROOT }
+  );
+  if (has.status === 0)
+    return { skip: `${range.base} already holds e2e/outcomes.spec.ts` };
+  return { range };
+}
+
 test("changes stay within PRV-23 scope", async ({
   browser,
   baseURL,
   request,
 }, testInfo) => {
   chromiumOnly(testInfo);
-  const range = prRange();
-  test.skip(!range, NO_PR);
-  const { base, head } = range as PrRange;
+  const own = ownPr();
+  test.skip(
+    "skip" in own,
+    `${"skip" in own ? own.skip : ""}: PRV-23's scope is checked on its own PR.`
+  );
+  const range = (own as { range: PrRange }).range;
+  const { base, head } = range;
 
   const files = git(["diff", "--name-only", "--no-renames", base, head])
     .split("\n")
@@ -1366,7 +1384,7 @@ test("changes stay within PRV-23 scope", async ({
   expect(after).toEqual(before);
 
   // lib/rate-limit.ts changes only by the Upstash error fallback.
-  const limiter = changedLines(range as PrRange, "lib/rate-limit.ts");
+  const limiter = changedLines(range, "lib/rate-limit.ts");
   expect(limiter.removed).toEqual([
     "const { success } = await ratelimit.limit(key);",
     "return !success;",
@@ -1381,7 +1399,7 @@ test("changes stay within PRV-23 scope", async ({
   ]);
 
   // The contact route gains the import and the one increment, nothing else.
-  const contact = changedLines(range as PrRange, "app/api/contact/route.ts");
+  const contact = changedLines(range, "app/api/contact/route.ts");
   expect(contact.removed).toEqual([]);
   expect(contact.added).toEqual([
     'import { countContactSent } from "@/lib/outcomes";',
