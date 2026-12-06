@@ -597,7 +597,15 @@ async function startFixture(port: number) {
     path.join(dir, "app/page.tsx"),
     'import RangeHome from "@/components/home/RangeHome";\n\nexport default RangeHome;\n'
   );
-  edit(dir, "content/people.ts", "ready: false", "ready: true");
+  // The fixture needs every CV link live. main may already ship them so, and
+  // then there is nothing to flip; either way none may be left unready.
+  const peoplePath = path.join(dir, "content/people.ts");
+  const people = readFileSync(peoplePath, "utf8")
+    .split("ready: false")
+    .join("ready: true");
+  if (people.includes("ready: false") || !people.includes("ready: true"))
+    throw new Error("content/people.ts has no live CV link");
+  writeFileSync(peoplePath, people);
   mkdirSync(path.join(dir, "public/cv"), { recursive: true });
   for (const person of PEOPLE) {
     writeFileSync(
