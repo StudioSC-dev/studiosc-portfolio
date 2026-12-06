@@ -33,8 +33,8 @@ import { HOME_ROUTE } from "./support/home";
 import { stubVercelInsights } from "./support/page";
 
 /**
- * PRV-6: the Tally & Trace, Sites and Testing plates, at /preview/home while
- * `rangeHome` is off. Boards: range-light-desktop (1440), range-phone (390).
+ * PRV-6: the Tally & Trace, Sites and Testing plates, at / (the home
+ * since PRV-11). Boards: range-light-desktop (1440), range-phone (390).
  */
 
 const SIZES = {
@@ -979,7 +979,7 @@ test("PRV-6 fidelity rows", async ({ browser }, testInfo) => {
   expect(mine.map((r) => r.id)).toEqual(INTERIOR_ROWS);
   for (const row of mine) {
     expect(row.built).toBe(true);
-    expect(row.route).toBe("/preview/home");
+    expect(row.route).toBe("/");
   }
   expect(JSON.parse(read(MERGED))).toContain("PRV-6");
 
