@@ -257,6 +257,18 @@ async function frames(page: Page, n = 2) {
     );
 }
 
+/** How long a step's target may take to be found and ready to click. */
+const READY_TIMEOUT = 5000;
+
+/**
+ * How long a click on a ready target may take (PRV-39): its own checks, the
+ * input's dispatch and the renderer acknowledging it once the page's handler
+ * has run. A starved host has taken over 5 s with the target ready, and up
+ * to 10.5 s held to 1% of a core. 15 s is the capture's bound for its other
+ * waits on the page.
+ */
+const CLICK_TIMEOUT = 15_000;
+
 export async function runSteps(page: Page, steps: Step[]) {
   for (const step of steps) {
     if (step.mock) {
@@ -272,8 +284,15 @@ export async function runSteps(page: Page, steps: Step[]) {
     if (step.fill) await locate(page, step.fill.target).fill(step.fill.value);
     if (step.click) {
       const target = locate(page, step.click);
-      await target.scrollIntoViewIfNeeded({ timeout: 5000 });
-      await target.click({ timeout: 5000 });
+      // Ready: in view, visible, stable and enabled, and the page drawing
+      // frames since. A step whose target never gets there fails fast.
+      await target.scrollIntoViewIfNeeded({ timeout: READY_TIMEOUT });
+      const el = await target.elementHandle({ timeout: READY_TIMEOUT });
+      if (!el) throw new Error(`${step.click.name}: no element to click`);
+      await el.waitForElementState("enabled", { timeout: READY_TIMEOUT });
+      await el.dispose();
+      await frames(page, 2);
+      await target.click({ timeout: CLICK_TIMEOUT });
     }
     if (step.press) await page.keyboard.press(step.press);
   }
