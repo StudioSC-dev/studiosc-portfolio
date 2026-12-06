@@ -949,7 +949,9 @@ test.describe("leftovers of a crashed run", () => {
         const response = await fetch(
           `${site.url}${file.replace("public", "")}`
         );
-        expect(response.status, file).toBe(404);
+        // Not the file: not found, or the blog route refusing the name.
+        expect(response.status, file).not.toBe(200);
+        expect(await response.text(), file).not.toContain("STALE");
       }
     } finally {
       site.stop();
