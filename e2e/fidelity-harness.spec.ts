@@ -1218,6 +1218,48 @@ test.describe("fidelity harness", () => {
         expect(got).toEqual(expected);
       });
 
+  for (const [cut, transition] of [
+    ["a stepped swap", "opacity 200ms steps(1, end)"],
+    ["an instant swap", "none"],
+  ] as const)
+    for (const [swaps, fades] of [
+      ["one swap", ["image:0 fade-out 200", "image:1 fade-in 200"]],
+      [
+        "a swap after a settled one",
+        [
+          "frame:0 fade-out 200",
+          "image:0 fade-in 200",
+          "image:0 fade-out 200",
+          "image:1 fade-in 200",
+        ],
+      ],
+    ] as const)
+      for (const [when, wait] of [
+        ["before the swap begins", "none"],
+        ["while it runs", "frames"],
+        ["once it has ended", "end"],
+      ] as const)
+        test(`a cut is no fade, ${cut}, ${swaps}, taken ${when}`, async ({
+          browser,
+        }) => {
+          chromiumOnly();
+          // PRV-39: the photos snap from one to the other. A stepped
+          // transition runs for 200 ms but holds each photo's opacity and
+          // then snaps it: each is a cut on its own photo, never a fade. An
+          // instant swap runs nothing at all.
+          const got = await swapMotion(
+            browser,
+            transition,
+            wait,
+            swaps !== "one swap"
+          );
+          expect(got).toEqual(
+            transition === "none"
+              ? []
+              : fades.map((f) => f.replace("fade", "cut"))
+          );
+        });
+
   test("a frame's copy is left out, root or not", async ({ browser }) => {
     chromiumOnly();
     // PRV-34 fix #10: a row whose own element is the frame reads no copy

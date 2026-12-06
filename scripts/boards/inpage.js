@@ -155,8 +155,52 @@
     return backwardsOf(anim) ? [...frames].reverse() : frames;
   };
 
-  /** Where an animation moves its element, from its keyframes as played. */
-  const direction = (frames) => {
+  /** The eased progress of `easing` at the fraction `t`, on no element. */
+  const eased = (easing, t) => {
+    const effect = new KeyframeEffect(null, null, {
+      duration: 1,
+      easing: easing || "linear",
+      fill: "both",
+    });
+    const probe = new Animation(effect, null);
+    probe.currentTime = t;
+    return Number(effect.getComputedTiming().progress);
+  };
+
+  /**
+   * Whether an animation that changes opacity fades: its opacity, eased as
+   * it plays, passes between its first and last values, as a crossfade
+   * does. One that holds its first opacity and then snaps to its last (a
+   * stepped easing) is a cut, whatever its duration (PRV-39).
+   */
+  const fadesSmoothly = (anim) => {
+    const frames = anim.effect
+      .getKeyframes()
+      .filter((k) => k.opacity !== undefined);
+    if (frames.length < 2) return true;
+    const values = frames.map((k) => parseFloat(k.opacity));
+    const lo = Math.min(values[0], values[values.length - 1]);
+    const hi = Math.max(values[0], values[values.length - 1]);
+    const easing = anim.effect.getTiming().easing;
+    for (let i = 1; i < 100; i++) {
+      const p = eased(easing, i / 100);
+      let k = 0;
+      while (k < frames.length - 2 && frames[k + 1].computedOffset < p) k++;
+      const [a, b] = [frames[k].computedOffset, frames[k + 1].computedOffset];
+      const local = Math.min(1, Math.max(0, b > a ? (p - a) / (b - a) : 1));
+      const at =
+        values[k] +
+        (values[k + 1] - values[k]) * eased(frames[k].easing, local);
+      if (at > lo && at < hi) return true;
+    }
+    return false;
+  };
+
+  /**
+   * Where an animation moves its element, from its keyframes as played.
+   * An opacity change that does not fade is a cut.
+   */
+  const direction = (frames, smooth = true) => {
     const parts = [];
     const clips = frames.filter((k) => k.clipPath && k.clipPath !== "none");
     if (clips.length) {
@@ -206,7 +250,7 @@
       const o0 = first.opacity === undefined ? null : parseFloat(first.opacity);
       const o1 = last.opacity === undefined ? null : parseFloat(last.opacity);
       if (o0 !== null && o1 !== null && o0 !== o1)
-        parts.push(o0 < o1 ? "fade-in" : "fade-out");
+        parts.push(`${smooth ? "fade" : "cut"}-${o0 < o1 ? "in" : "out"}`);
     }
     return parts.join(" ") || "none";
   };
@@ -227,7 +271,7 @@
       anim,
       provisional,
       backwards: backwardsOf(anim),
-      direction: direction(played(anim)),
+      direction: direction(played(anim), fadesSmoothly(anim)),
       fades: anim.effect.getKeyframes().some((k) => k.opacity !== undefined),
     });
   };
@@ -240,7 +284,7 @@
       direction:
         backwardsOf(rec.anim) === rec.backwards
           ? rec.direction
-          : direction(played(rec.anim)),
+          : direction(played(rec.anim), fadesSmoothly(rec.anim)),
     };
   };
 
