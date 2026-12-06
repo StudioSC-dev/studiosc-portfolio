@@ -896,6 +896,68 @@ for (const width of [320, 390])
   });
 
 // ---------------------------------------------------------------------------
+// What a crashed `npm run photos` leaves under public/blog/ is never
+// committed, built or served.
+
+const STALE = [
+  "public/blog/.first-marathon.photos-lock",
+  "public/blog/.first-marathon.new-AbC123/photos.json",
+  "public/blog/.first-marathon.new-AbC123.old/photos.json",
+];
+
+test.describe("leftovers of a crashed run", () => {
+  for (const file of STALE)
+    test(`git ignores ${file}`, async ({}, testInfo) => {
+      chromiumOnly(testInfo);
+      const run = spawnSync("git", ["check-ignore", "-q", file], { cwd: ROOT });
+      expect(run.status).toBe(0);
+    });
+
+  test("git does not ignore a post's own photos", async ({}, testInfo) => {
+    chromiumOnly(testInfo);
+    for (const file of [
+      "public/blog/first-marathon/photos.json",
+      "public/blog/first-marathon/holly-chair-800.webp",
+    ])
+      expect(
+        spawnSync("git", ["check-ignore", "-q", file], { cwd: ROOT }).status,
+        file
+      ).toBe(1);
+  });
+
+  test("the build neither copies nor serves them", async ({}, testInfo) => {
+    chromiumOnly(testInfo, 1200);
+    const repo = copyRepo("stale");
+    for (const file of STALE) {
+      mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+      writeFileSync(path.join(repo, file), "STALE");
+    }
+    const built = build(repo);
+    expect(built.status, built.output.slice(-2000)).toBe(0);
+    const names: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (/photos-lock|\.new-AbC123/.test(entry.name)) names.push(entry.name);
+        if (entry.isDirectory()) walk(path.join(dir, entry.name));
+      }
+    };
+    walk(path.join(repo, ".next"));
+    expect(names).toEqual([]);
+    const site = await start(repo);
+    try {
+      for (const file of STALE) {
+        const response = await fetch(
+          `${site.url}${file.replace("public", "")}`
+        );
+        expect(response.status, file).toBe(404);
+      }
+    } finally {
+      site.stop();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
 // AC3: refusals.
 
 /** A HEIC-looking file: an ISO media header with the `heic` brand. */
@@ -1887,6 +1949,7 @@ const WHOLE = [
   "e2e/guards.spec.ts",
   "e2e/writing.spec.ts",
   "package.json",
+  ".gitignore",
   SECTIONS,
   MERGED,
   TICKET,
