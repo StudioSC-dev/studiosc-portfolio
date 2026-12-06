@@ -18,7 +18,7 @@ import { checkWebp } from "../scripts/image-metadata";
 import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
 import { rowStates } from "../scripts/boards/plan";
-import type { Sections } from "../scripts/boards/model";
+import { parseDeviations, type Sections } from "../scripts/boards/model";
 import { git, prRange, ROOT, type PrRange } from "./support/git";
 import { stubVercelInsights } from "./support/page";
 
@@ -41,6 +41,9 @@ const PROVENANCE = "docs/provenance/tallyandtrace.md";
 const PROJECT = "content/projects/tallyandtrace.mdx";
 const SECTIONS = "docs/boards/sections.json";
 const MERGED = "docs/boards/merged.json";
+const DEVIATIONS = "docs/boards/deviations.md";
+const TICKET = "docs/tickets/PRV-13.md";
+const OWNED_ROWS = ["D20", "D21", "D22", "D23", "D24", "D25", "D26", "D27"];
 const SPEC_FILE = "e2e/case-tt.spec.ts";
 const PRV13_ROWS = ["case/lead", "case/shots"];
 const MAX_BYTES = 150 * 1024;
@@ -378,6 +381,8 @@ const SCOPE = [
   SPEC_FILE,
   SECTIONS,
   MERGED,
+  DEVIATIONS,
+  TICKET,
 ];
 const FRONT_FIELDS = ["thumbnail", "lead", "screenshots"];
 
@@ -423,6 +428,25 @@ function sectionsProblems(before: Sections, after: Sections): string[] {
       problems.push(`${id} is not built`);
   }
   return problems;
+}
+
+/** What changed in deviations.md: rows D20 to D27 added, every other row as it was. */
+function deviationsProblems(before: string, after: string): string[] {
+  const was = parseDeviations(before);
+  const now = parseDeviations(after);
+  const out: string[] = [];
+  for (const d of was) {
+    const n = now.find((x) => x.id === d.id);
+    if (!n) out.push(`${d.id} removed`);
+    else if (JSON.stringify(n) !== JSON.stringify(d))
+      out.push(`${d.id} changed`);
+  }
+  for (const d of now)
+    if (!was.some((x) => x.id === d.id) && !OWNED_ROWS.includes(d.id))
+      out.push(`${d.id} added`);
+  for (const id of OWNED_ROWS)
+    if (!now.some((d) => d.id === id)) out.push(`${id} not added`);
+  return out;
 }
 
 const showJson = <T>(sha: string, file: string) =>
@@ -582,6 +606,27 @@ test("changes stay within PRV-13 scope", async ({ browser }, testInfo) => {
   half.rows.find((r) => r.id === "case/shots")!.built = false;
   expect(sectionsProblems(unbuilt, half)).toEqual(["case/shots is not built"]);
 
+  // deviations.md: only the owner-signed rows D20 to D27 may be added.
+  const register = (...ids: string[]) =>
+    [
+      "| id | section | state | width | theme | property | board | built | from | accepted | expires |",
+      "|---|---|---|---|---|---|---|---|---|---|---|",
+      ...ids.map(
+        (id) =>
+          `| ${id} | s | default | 1440 | light | \`copy\` | \`a\` | \`\` | why | owner, 2026-12-06 | - |`
+      ),
+    ].join("\n");
+  // prettier-ignore
+  expect(deviationsProblems(register("D1"), register("D1", ...OWNED_ROWS))).toEqual([]);
+  // prettier-ignore
+  expect(deviationsProblems(register("D1"), register("D1", ...OWNED_ROWS, "D28"))).toEqual(["D28 added"]);
+  // prettier-ignore
+  expect(deviationsProblems(register("D1", "D2"), register("D1", ...OWNED_ROWS))).toEqual(["D2 removed"]);
+  // prettier-ignore
+  expect(deviationsProblems(register("D1"), register("D1", ...OWNED_ROWS).replace("| D1 | s |", "| D1 | t |"))).toEqual(["D1 changed"]);
+  // prettier-ignore
+  expect(deviationsProblems(register("D1"), register("D1"))).toEqual(OWNED_ROWS.map((id) => `${id} not added`));
+
   // The audit: the real range, the live routes and the manifests.
   const range = explicitRange();
   test.skip(!range, NO_PR);
@@ -601,6 +646,15 @@ test("changes stay within PRV-13 scope", async ({ browser }, testInfo) => {
   // The project file: only thumbnail, lead and screenshots.
   // prettier-ignore
   expect(protectedChanges(git(["show", `${base}:${PROJECT}`]), git(["show", `${head}:${PROJECT}`]))).toEqual([]);
+
+  // deviations.md: rows D20 to D27 added, signed by the owner, nothing else.
+  // prettier-ignore
+  expect(deviationsProblems(git(["show", `${base}:${DEVIATIONS}`]), git(["show", `${head}:${DEVIATIONS}`]))).toEqual([]);
+  const signed = parseDeviations(git(["show", `${head}:${DEVIATIONS}`])).filter(
+    (d) => OWNED_ROWS.includes(d.id)
+  );
+  // prettier-ignore
+  expect(signed.map((d) => d.accepted)).toEqual(OWNED_ROWS.map(() => "owner, 2026-12-06"));
 
   // Manifests: only PRV-13's flags, and only PRV-13 added to merged.json.
   // prettier-ignore
