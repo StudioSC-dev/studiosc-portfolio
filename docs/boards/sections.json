@@ -2188,7 +2188,7 @@
       "section": "lead",
       "route": "/work/tallyandtrace",
       "ticket": "PRV-13",
-      "built": false,
+      "built": true,
       "board": "main > div",
       "site": "[data-board-section=\"case/lead\"]",
       "sources": {
@@ -2324,7 +2324,7 @@
       "section": "shots",
       "route": "/work/tallyandtrace",
       "ticket": "PRV-13",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"shots-title\"]",
       "site": "[data-board-section=\"case/shots\"]",
       "sources": {
