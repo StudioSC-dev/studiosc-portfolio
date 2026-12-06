@@ -1114,6 +1114,222 @@ test.describe("fidelity harness", () => {
     }
   });
 
+  /**
+   * PRV-39: the motion a gallery's photo swap leaves, as "key direction
+   * duration". Its photos swap with `transition`, and the motion is taken
+   * before the swap's animations begin, while they run, or once they have
+   * ended. With `twice`, a first swap settles before the second, as
+   * runStepsAtRest does.
+   */
+  /**
+   * A swap's fades run by the page with `animate()` rather than by a CSS
+   * transition: each photo's opacity between `values` (shown, hidden), on
+   * `easing`, changed to `retime` before the first frame if given.
+   */
+  interface Animated {
+    values: [number, number];
+    easing: string;
+    retime?: string;
+  }
+
+  async function swapMotion(
+    browser: Browser,
+    transition: string,
+    wait: "none" | "frames" | "end",
+    twice: boolean,
+    animated?: Animated
+  ): Promise<string[]> {
+    const img = (id: string, off: boolean) =>
+      `<img id="${id}"${off ? ' class="off"' : ""} alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">`;
+    const page = await framePage(
+      browser,
+      `<style>img{position:absolute;inset:0;width:40px;height:40px;transition:${transition}}.off{opacity:0}</style>` +
+        `<section id="r"><figure style="position:relative;height:80px">${img("z", true)}${img("a", false)}${img("b", true)}${img("c", true)}</figure></section>`
+    );
+    try {
+      const motion = await page.evaluate(
+        async ({ row, keys, wait, twice, animated }) => {
+          const f = (
+            window as unknown as {
+              __fidelity: {
+                motionStart(): void;
+                motionSweep(): void;
+                settle(): Promise<void>;
+                motionTake(s: unknown): Motion[];
+              };
+            }
+          ).__fidelity;
+          const frame = () => new Promise((r) => requestAnimationFrame(r));
+          const swap = (from: string, to: string) => {
+            document.getElementById(from)!.classList.add("off");
+            document.getElementById(to)!.classList.remove("off");
+            if (!animated) return;
+            const [shown, hidden] = animated.values;
+            for (const [id, a, b] of [
+              [from, shown, hidden],
+              [to, hidden, shown],
+            ] as const) {
+              const anim = document
+                .getElementById(id)!
+                .animate([{ opacity: a }, { opacity: b }], {
+                  duration: 200,
+                  easing: animated.easing,
+                });
+              if (animated.retime)
+                anim.effect!.updateTiming({ easing: animated.retime });
+            }
+          };
+          f.motionStart();
+          swap("a", "b");
+          if (twice) {
+            await frame();
+            f.motionSweep();
+            await f.settle();
+            swap("b", "c");
+          }
+          if (wait === "frames") for (let i = 0; i < 3; i++) await frame();
+          if (wait === "end") {
+            await Promise.all(document.getAnimations().map((a) => a.finished));
+            await frame();
+          }
+          return f.motionTake({ rows: [row], keys });
+        },
+        {
+          row: { id: "r", selector: "#r", exclude: [], named: [] },
+          keys: FRAME_KEYS,
+          wait,
+          twice,
+          animated,
+        }
+      );
+      return motion.map((m) => `${m.key} ${m.direction} ${m.duration}`);
+    } finally {
+      await page.close();
+    }
+  }
+
+  for (const [swaps, expected] of [
+    ["one swap", ["image:0 fade-out 200", "image:1 fade-in 200"]],
+    [
+      "a swap after a settled one",
+      [
+        "frame:0 fade-out 200",
+        "image:0 fade-in 200",
+        "image:0 fade-out 200",
+        "image:1 fade-in 200",
+      ],
+    ],
+  ] as const)
+    for (const [when, wait] of [
+      ["before the fades begin", "none"],
+      ["while they run", "frames"],
+      ["once they have ended", "end"],
+    ] as const)
+      test(`fades go to their own keys, ${swaps}, taken ${when}`, async ({
+        browser,
+      }) => {
+        chromiumOnly();
+        // PRV-39: a gallery swaps its photos with a fade-out and a fade-in. A
+        // fade holds its photo at opacity 0 before it begins or once it has
+        // ended, and a slow host takes the motion at either; each of the
+        // last swap's fades still goes to its own photo. A two-click state
+        // settles the first swap before the second, as runStepsAtRest does:
+        // the photo that swap faded out has ended hidden on every host, so
+        // it is no key and its fade goes to the frame. The idle photo,
+        // hidden with no fade, is no key either.
+        const got = await swapMotion(
+          browser,
+          "opacity 200ms",
+          wait,
+          swaps !== "one swap"
+        );
+        expect(got).toEqual(expected);
+      });
+
+  for (const [cut, transition] of [
+    ["a stepped swap", "opacity 200ms steps(1, end)"],
+    ["an instant swap", "none"],
+  ] as const)
+    for (const [swaps, fades] of [
+      ["one swap", ["image:0 fade-out 200", "image:1 fade-in 200"]],
+      [
+        "a swap after a settled one",
+        [
+          "frame:0 fade-out 200",
+          "image:0 fade-in 200",
+          "image:0 fade-out 200",
+          "image:1 fade-in 200",
+        ],
+      ],
+    ] as const)
+      for (const [when, wait] of [
+        ["before the swap begins", "none"],
+        ["while it runs", "frames"],
+        ["once it has ended", "end"],
+      ] as const)
+        test(`a cut is no fade, ${cut}, ${swaps}, taken ${when}`, async ({
+          browser,
+        }) => {
+          chromiumOnly();
+          // PRV-39: the photos snap from one to the other. A stepped
+          // transition runs for 200 ms but holds each photo's opacity and
+          // then snaps it: each is a cut on its own photo, never a fade. An
+          // instant swap runs nothing at all.
+          const got = await swapMotion(
+            browser,
+            transition,
+            wait,
+            swaps !== "one swap"
+          );
+          expect(got).toEqual(
+            transition === "none"
+              ? []
+              : fades.map((f) => f.replace("fade", "cut"))
+          );
+        });
+
+  for (const [what, animated, kind] of [
+    ["a fade run by the page", { values: [1, 0], easing: "linear" }, "fade"],
+    [
+      "a fade the page makes a step before its first frame",
+      { values: [1, 0], easing: "linear", retime: "steps(1, end)" },
+      "cut",
+    ],
+    [
+      "a step from 1 to 0.3",
+      { values: [1, 0.3], easing: "steps(1, start)" },
+      "cut",
+    ],
+    [
+      "a step from 0.21 to 0.05",
+      { values: [0.21, 0.05], easing: "steps(1, start)" },
+      "cut",
+    ],
+  ] as const)
+    for (const [when, wait] of [
+      ["before the swap begins", "none"],
+      ["while it runs", "frames"],
+      ["once it has ended", "end"],
+    ] as const)
+      test(`a page's own swap is told as it plays, ${what}, taken ${when}`, async ({
+        browser,
+      }) => {
+        chromiumOnly();
+        // PRV-39: the page runs each photo's opacity change itself. A
+        // linear change fades. One retimed to a step before it is drawn,
+        // or stepped between fractional opacities whose difference does
+        // not round back exactly, only jumps: a cut, never a fade.
+        const got = await swapMotion(browser, "none", wait, false, {
+          values: [...animated.values],
+          easing: animated.easing,
+          ...("retime" in animated ? { retime: animated.retime } : {}),
+        });
+        expect(got).toEqual([
+          `image:0 ${kind}-out 200`,
+          `image:1 ${kind}-in 200`,
+        ]);
+      });
+
   test("a frame's copy is left out, root or not", async ({ browser }) => {
     chromiumOnly();
     // PRV-34 fix #10: a row whose own element is the frame reads no copy
@@ -10233,6 +10449,7 @@ async function listCapture(
           window as unknown as {
             __fidelity: {
               motionStart(): void;
+              motionBegun(): Promise<void>;
               motionTake(s: unknown): Motion[];
               measure(s: unknown): Capture;
             };
@@ -10254,6 +10471,10 @@ async function listCapture(
               id: "fade",
             });
         await new Promise((r) => setTimeout(r, 50));
+        // A fade not yet begun holds its element at opacity 0, out of the
+        // keys, the copy and the rows: on a starved host 50 ms can pass
+        // without a frame (PRV-39).
+        await f.motionBegun();
         const motion = f.motionTake(spec);
         const cap = f.measure(spec);
         cap.rows.n = { ...cap.rows.n!, order: 1 };
