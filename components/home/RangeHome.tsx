@@ -3,7 +3,6 @@ import { Opener } from "@/components/range/Opener";
 import { Range } from "@/components/range/Range";
 import { RangeSwitch } from "@/components/range/RangeSwitch";
 import { TwoOfUs } from "@/components/people/TwoOfUs";
-import { CountClicks } from "@/components/people/CountClicks";
 import { Holly } from "@/components/holly/Holly";
 import { ThreeOfUs } from "@/components/holly/ThreeOfUs";
 
@@ -17,13 +16,12 @@ export default function RangeHome() {
     <>
       <RangeSwitch
         count={RANGE_CATEGORIES.length}
-        ids={RANGE_CATEGORIES.map((category) => category.id)}
+        names={RANGE_CATEGORIES.map((category) => `tab-${category.id}`)}
       >
         <Opener />
         <Range />
       </RangeSwitch>
       <TwoOfUs boardSection="home/people" />
-      <CountClicks />
       <Holly />
       <ThreeOfUs />
     </>

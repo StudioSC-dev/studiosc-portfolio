@@ -2,17 +2,16 @@
 
 import {
   createContext,
-  useCallback,
   useContext,
   useEffect,
-  useMemo,
-  useRef,
   useState,
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { usePathname } from "next/navigation";
-import { count as send } from "@/lib/beacon";
+const send = (name: string) => navigator.sendBeacon("/api/count", name);
+/** The plate shown, and the plates seen in this view (null when not counting). */
+let at = 0;
+let seen: number[] | null = null;
 
 /**
  * The Range's one piece of client state: which category is picked, and the
@@ -37,7 +36,7 @@ const RangeContext = createContext<RangeState | null>(null);
 
 function useRange(): RangeState {
   const state = useContext(RangeContext);
-  if (!state) throw new Error("Range controls must sit inside RangeSwitch");
+  if (!state) throw new Error("Outside RangeSwitch");
   return state;
 }
 
@@ -48,85 +47,71 @@ export function useRangeIndex(): number {
 
 export function RangeSwitch({
   count,
-  ids,
+  names,
   children,
 }: {
   count: number;
-  /** The category ids, in plate order: what `tab-<id>` counts name. */
-  ids: readonly string[];
+  names: readonly string[];
   children: ReactNode;
 }) {
   const [selection, setSelection] = useState<Selection>({
     index: 0,
     moved: null,
   });
-  // Outcome counters: counted only while this is the home at `/`. A view is
-  // one load, one client navigation into `/`, or one back/forward restore.
-  const pathname = usePathname();
-  const shown = useRef(0);
-  const live = useRef(false);
-  const seen = useRef(new Set<number>());
-  const go = useCallback(
-    (target: number, way?: Way) => {
-      if (target === shown.current) return;
-      shown.current = target;
-      setSelection((current) =>
-        target === current.index
-          ? current
-          : {
-              index: target,
-              moved: way ?? (target > current.index ? "next" : "prev"),
-            }
-      );
-      if (!live.current) return;
-      send(`tab-${ids[target]}`);
-      const before = seen.current.size;
-      seen.current.add(target);
-      const depth = seen.current.size;
-      if (depth > before && depth > 1 && depth <= 7) send(`depth-${depth}`);
-    },
-    [ids]
-  );
+  const go = (target: number, way?: Way) => {
+    if (target === at) return;
+    at = target;
+    if (seen) {
+      send(names[target]);
+      if (!seen.includes(target)) send(`depth-${seen.push(target)}`);
+    }
+    setSelection((current) => ({
+      index: target,
+      moved: way ?? (target > current.index ? "next" : "prev"),
+    }));
+  };
   useEffect(() => {
-    if (pathname !== "/") return;
-    live.current = true;
-    let watch: IntersectionObserver | undefined;
+    at = 0;
+    if (location.pathname !== "/") return;
+    const off = new AbortController();
+    const watch = new IntersectionObserver(([entry], observer) => {
+      if (!entry.isIntersecting) return;
+      send("reach-two-of-us");
+      observer.disconnect();
+    });
     const begin = () => {
-      seen.current = new Set([shown.current]);
+      seen = [at];
       send("home-view");
-      watch?.disconnect();
-      const marker = document.querySelector("[data-reach]");
-      if (marker && "IntersectionObserver" in window) {
-        watch = new IntersectionObserver((entries, observer) => {
-          if (!entries.some((entry) => entry.isIntersecting)) return;
-          send("reach-two-of-us");
-          observer.disconnect();
-        });
-        watch.observe(marker);
-      }
-    };
-    const restored = (event: PageTransitionEvent) => {
-      if (event.persisted) begin();
+      watch.observe(document.querySelector("[data-reach]")!);
     };
     begin();
-    window.addEventListener("pageshow", restored);
+    // Download CV and Email on the home panels carry `data-count`.
+    addEventListener(
+      "click",
+      ({ target }) => {
+        const name = (target as Element).closest<HTMLElement>("[data-count]")
+          ?.dataset.count;
+        if (name) send(name);
+      },
+      { signal: off.signal }
+    );
+    addEventListener("pageshow", (event) => event.persisted && begin(), {
+      signal: off.signal,
+    });
     return () => {
-      live.current = false;
-      window.removeEventListener("pageshow", restored);
-      watch?.disconnect();
+      seen = null;
+      off.abort();
+      watch.disconnect();
     };
-  }, [pathname]);
-  const value = useMemo(
-    () => ({ ...selection, count, go }),
-    [selection, count, go]
-  );
+  }, []);
   return (
-    <RangeContext.Provider value={value}>{children}</RangeContext.Provider>
+    <RangeContext.Provider value={{ ...selection, count, go }}>
+      {children}
+    </RangeContext.Provider>
   );
 }
 
 const still = () =>
-  typeof window !== "undefined" &&
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** An animation that plays only after the visitor has changed the selection. */
@@ -168,17 +153,16 @@ export function RangeTab({
       onClick={(event) => {
         state.go(index);
         const chip = event.currentTarget;
-        const row = chip.parentElement;
-        requestAnimationFrame(() => {
-          if (!row || row.scrollWidth <= row.clientWidth) return;
+        const row = chip.parentElement!;
+        requestAnimationFrame(() =>
           row.scrollTo({
             left:
               chip.offsetLeft -
               row.offsetLeft -
               (row.clientWidth - chip.offsetWidth) / 2,
             behavior: still() ? "auto" : "smooth",
-          });
-        });
+          })
+        );
       }}
     >
       {children}
