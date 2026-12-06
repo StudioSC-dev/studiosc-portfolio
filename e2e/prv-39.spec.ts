@@ -60,14 +60,17 @@ const LEFT_ALONE = /^left alone: \S.{9,}/;
 const SHAS = /^`[0-9a-f]{7,40}`(?:, `[0-9a-f]{7,40}`)*$/;
 /** The two runs Evidence names; every Evidence test failed in both. */
 const RUNS = ["PRV-9", "8467e44"];
-/** The failure PRV-39 leaves unfixed (Known gaps): its row stays, left alone. */
-const UNFIXED = { title: EVIDENCE[0], run: "8467e44" };
+/** Evidence tests whose two runs failed for different causes: a row for each run, never one for both. */
+const SPLIT = [EVIDENCE[0], EVIDENCE[3]];
+/** The first test's 8467e44 failure, the click timeout PRV-39 fixes: its own row names the click timeout and its fix commits. */
+const CLICK = { title: EVIDENCE[0], run: "8467e44" };
 
 /**
  * What the table lacks: an Evidence test with no row for one of the runs
- * ("both" covers the two), a row whose test or run is not in Evidence, a
- * row with no cause, a fix that is neither commits `isCommit` accepts nor
- * "left alone" with a reason, and the unfixed failure recorded as fixed.
+ * ("both" covers the two, except for a `SPLIT` test), a row whose test or
+ * run is not in Evidence, a row with no cause, a fix that is neither
+ * commits `isCommit` accepts nor "left alone" with a reason, and the click
+ * timeout's row merged away, given another cause or left alone.
  */
 function causeProblems(
   ticket: string,
@@ -80,7 +83,9 @@ function causeProblems(
     run === "both" ? RUNS : RUNS.includes(run) ? [run] : [];
   for (const title of EVIDENCE) {
     const runs = rows.flatMap((r, i) =>
-      named[i] === title ? runsOf(r[1] ?? "") : []
+      named[i] !== title || (SPLIT.includes(title) && r[1] === "both")
+        ? []
+        : runsOf(r[1] ?? "")
     );
     if (!named.includes(title)) problems.push(`${title}: no row`);
     else
@@ -98,14 +103,18 @@ function causeProblems(
     if (!runsOf(run).length)
       problems.push(`${title}: run ${run} is not in Evidence`);
     if (cause.length < 20) problems.push(`${title}: no root cause`);
-    if (
-      title === UNFIXED.title &&
-      runsOf(run).includes(UNFIXED.run) &&
-      !fix.startsWith("left alone")
-    )
-      problems.push(
-        `${title}: ${UNFIXED.run} is unfixed, so it stays left alone`
-      );
+    if (SPLIT.includes(title) && run === "both")
+      problems.push(`${title}: a row for each run, not both`);
+    if (title === CLICK.title && run === CLICK.run) {
+      if (!/\bclick\b/.test(cause) || !/\btimeout\b/.test(cause))
+        problems.push(
+          `${title}: ${CLICK.run}'s row does not name the click timeout`
+        );
+      if (!SHAS.test(fix))
+        problems.push(
+          `${title}: ${CLICK.run}'s click timeout is fixed, so its row names the fix commits`
+        );
+    }
     if (LEFT_ALONE.test(fix)) return;
     if (!SHAS.test(fix)) {
       problems.push(`${title}: no fix commit and not left alone with a reason`);
@@ -344,11 +353,16 @@ test.describe("prv-39", () => {
       "## After",
       "",
     ].join("\n");
-  // The first test's two runs have their own rows; the second is unfixed.
+  // The first and last tests' two runs have their own rows.
+  const CLICK_CAUSE =
+    "The click was not acknowledged within the capture's click timeout.";
   const full = [
     ROW(EVIDENCE[0], "PRV-9", CAUSE, "`abcdef1`"),
-    ROW(EVIDENCE[0], "8467e44", CAUSE, ALONE),
-    ...EVIDENCE.slice(1).map((t) => ROW(t, "both", CAUSE, "`abcdef1`")),
+    ROW(EVIDENCE[0], "8467e44", CLICK_CAUSE, "`abcdef1`"),
+    ROW(EVIDENCE[1], "both", CAUSE, "`abcdef1`"),
+    ROW(EVIDENCE[2], "both", CAUSE, "`abcdef1`"),
+    ROW(EVIDENCE[3], "PRV-9", CAUSE, "`abcdef1`"),
+    ROW(EVIDENCE[3], "8467e44", CAUSE, "`abcdef1`"),
   ];
   const planted: [string, string, (sha: string) => boolean, string[]][] = [
     ["a complete table", table(full), () => true, []],
@@ -369,20 +383,55 @@ test.describe("prv-39", () => {
       [`${EVIDENCE[1]}: no row for 8467e44`],
     ],
     [
-      "the unfixed failure's row deleted",
+      "the click timeout's row deleted",
       table([full[0], ...full.slice(2)]),
       () => true,
       [`${EVIDENCE[0]}: no row for 8467e44`],
     ],
     [
-      "the unfixed failure recorded as fixed",
+      "the click timeout merged into a row for both runs",
+      table([ROW(EVIDENCE[0], "both", CAUSE, ALONE), ...full.slice(2)]),
+      () => true,
+      [
+        `${EVIDENCE[0]}: no row for PRV-9`,
+        `${EVIDENCE[0]}: no row for 8467e44`,
+        `${EVIDENCE[0]}: a row for each run, not both`,
+      ],
+    ],
+    [
+      "the last test's runs merged into a row for both",
+      table([
+        ...full.slice(0, 4),
+        ROW(EVIDENCE[3], "both", CAUSE, "`abcdef1`"),
+      ]),
+      () => true,
+      [
+        `${EVIDENCE[3]}: no row for PRV-9`,
+        `${EVIDENCE[3]}: no row for 8467e44`,
+        `${EVIDENCE[3]}: a row for each run, not both`,
+      ],
+    ],
+    [
+      "the click timeout's row given another cause",
       table([
         full[0],
         ROW(EVIDENCE[0], "8467e44", CAUSE, "`abcdef1`"),
         ...full.slice(2),
       ]),
       () => true,
-      [`${EVIDENCE[0]}: 8467e44 is unfixed, so it stays left alone`],
+      [`${EVIDENCE[0]}: 8467e44's row does not name the click timeout`],
+    ],
+    [
+      "the click timeout left alone",
+      table([
+        full[0],
+        ROW(EVIDENCE[0], "8467e44", CLICK_CAUSE, ALONE),
+        ...full.slice(2),
+      ]),
+      () => true,
+      [
+        `${EVIDENCE[0]}: 8467e44's click timeout is fixed, so its row names the fix commits`,
+      ],
     ],
     [
       "a run not in Evidence",
@@ -400,17 +449,19 @@ test.describe("prv-39", () => {
       "a fix commit not in the branch",
       table(full),
       (sha) => sha !== "abcdef1",
-      EVIDENCE.map((t) => `${t}: abcdef1 is not in the branch`),
+      [0, 0, 1, 2, 3, 3].map(
+        (i) => `${EVIDENCE[i]}: abcdef1 is not in the branch`
+      ),
     ],
     [
       "left alone with no reason",
       table([
-        full[0],
-        ROW(EVIDENCE[0], "8467e44", CAUSE, "left alone"),
-        ...full.slice(2),
+        ...full.slice(0, 2),
+        ROW(EVIDENCE[1], "both", CAUSE, "left alone"),
+        ...full.slice(3),
       ]),
       () => true,
-      [`${EVIDENCE[0]}: no fix commit and not left alone with a reason`],
+      [`${EVIDENCE[1]}: no fix commit and not left alone with a reason`],
     ],
     [
       "left alone with a reason",
