@@ -257,18 +257,15 @@ async function frames(page: Page, n = 2) {
     );
 }
 
-/** How long a step's target may take to be found on the page, visible. */
-const FIND_TIMEOUT = 5000;
-
 /**
- * How long a found target may take to be ready, and a click on it to land
+ * How long a step's target may take to be ready, and the click on it to land
  * (PRV-39). Both are paced by the page's frames and the renderer's replies,
- * which a starved host slows: a target stable for two frames, the input's
- * dispatch, and the renderer acknowledging it once the page's handler has
- * run. Each has taken over 5 s on a starved host with the target found.
+ * which a starved host slows: the target stable over two frames, then the
+ * click's own checks, the input's dispatch, and the renderer acknowledging it
+ * once the page's handler has run. Each has taken over 5 s on a starved host.
  * 15 s is the capture's bound for its other waits on the page.
  */
-const PAGE_TIMEOUT = 15_000;
+const STEP_TIMEOUT = 15_000;
 
 export async function runSteps(page: Page, steps: Step[]) {
   for (const step of steps) {
@@ -285,16 +282,11 @@ export async function runSteps(page: Page, steps: Step[]) {
     if (step.fill) await locate(page, step.fill.target).fill(step.fill.value);
     if (step.click) {
       const target = locate(page, step.click);
-      // Found: a step whose target is not on the page fails fast.
-      await target.waitFor({ state: "visible", timeout: FIND_TIMEOUT });
-      // Ready: in view, stable and enabled, and the page drawing frames since.
-      await target.scrollIntoViewIfNeeded({ timeout: PAGE_TIMEOUT });
-      const el = await target.elementHandle({ timeout: PAGE_TIMEOUT });
-      if (!el) throw new Error(`${step.click.name}: no element to click`);
-      await el.waitForElementState("enabled", { timeout: PAGE_TIMEOUT });
-      await el.dispose();
+      // Ready: on the page, visible, stable and in view, and the page drawing
+      // frames since, before the click is timed.
+      await target.scrollIntoViewIfNeeded({ timeout: STEP_TIMEOUT });
       await frames(page, 2);
-      await target.click({ timeout: PAGE_TIMEOUT });
+      await target.click({ timeout: STEP_TIMEOUT });
     }
     if (step.press) await page.keyboard.press(step.press);
   }
