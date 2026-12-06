@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -1197,26 +1198,107 @@ test.describe("clear refusals", () => {
     }
   });
 
-  test("a run refuses while another is publishing the same post", async ({}, testInfo) => {
+  test("a run refuses while another is publishing the same post, whatever its temp folder", async ({}, testInfo) => {
     chromiumOnly(testInfo);
     const { root, originals, work } = sandbox("publish-lock");
     const first = await jpegIn(originals, "first");
+    // Another run holds the post's lock, beside the post folder.
+    mkdirSync(path.join(work, "public/blog"), { recursive: true });
+    writeFileSync(path.join(work, "public/blog/.trail-notes.photos-lock"), "");
     const before = tree(root);
-    const lock = path.join(
-      tmpdir(),
-      `photos-lock-${createHash("sha1")
-        .update(path.join(work, "public/blog/trail-notes"))
-        .digest("hex")}`
+    const elsewhere = temp("other-tmp");
+    const run = photos(work, ["trail-notes", first], { TMPDIR: elsewhere });
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toMatch(/another run is publishing/);
+    expect(run.stdout).not.toContain("<Photo");
+    expect(tree(root)).toEqual(before);
+  });
+
+  test("a restore that fails keeps the previous folder and says where", async ({}, testInfo) => {
+    chromiumOnly(testInfo);
+    const { root, originals, work } = sandbox("publish-restore");
+    const kept = await jpegIn(originals, "kept");
+    expect(photos(work, ["trail-notes", kept]).status).toBe(0);
+    const post = path.join(work, "public/blog/trail-notes");
+    const previous = tree(post);
+    const extra = await jpegIn(originals, "extra");
+    const err: string[] = [];
+    await expect(
+      runPhotos({
+        cwd: work,
+        args: ["trail-notes", extra],
+        out: () => undefined,
+        err: (text) => err.push(text),
+        onPublish: (at) => {
+          if (at === "swapping" || at === "restoring")
+            throw new Error(`stopped at ${at}`);
+        },
+      })
+    ).rejects.toThrow("stopped at swapping");
+    // The post folder is gone, the one backup holds every previous file, and
+    // the message names it.
+    expect(existsSync(post)).toBe(false);
+    const backups = readdirSync(path.join(work, "public/blog")).filter((f) =>
+      f.endsWith(".old")
     );
-    mkdirSync(lock);
-    try {
-      const run = photos(work, ["trail-notes", first]);
-      expect(run.status).not.toBe(0);
-      expect(run.stderr).toMatch(/another run is publishing/);
-      expect(tree(root)).toEqual(before);
-    } finally {
-      rmSync(lock, { recursive: true, force: true });
-    }
+    expect(backups).toHaveLength(1);
+    expect(tree(path.join(work, "public/blog", backups[0]))).toEqual(previous);
+    expect(err.join("\n")).toContain(backups[0]);
+    // Nothing else is left: no staging folder, no lock.
+    expect(
+      readdirSync(path.join(work, "public/blog")).filter(
+        (f) => f !== backups[0]
+      )
+    ).toEqual([]);
+    expect(root).toBeTruthy();
+  });
+
+  test("a failed first publish removes only what it made", async ({}, testInfo) => {
+    chromiumOnly(testInfo);
+    const { originals, work } = sandbox("publish-others");
+    const first = await jpegIn(originals, "first");
+    const other = path.join(work, "public/blog/other-post/photos.json");
+    await expect(
+      runPhotos({
+        cwd: work,
+        args: ["trail-notes", first],
+        out: () => undefined,
+        err: () => undefined,
+        onPublish: (at) => {
+          if (at !== "staged") return;
+          // Another post is published meanwhile, in the same folder.
+          mkdirSync(path.dirname(other), { recursive: true });
+          writeFileSync(other, "{}");
+          throw new Error("stopped");
+        },
+      })
+    ).rejects.toThrow("stopped");
+    expect(existsSync(other)).toBe(true);
+    expect(readdirSync(path.join(work, "public/blog"))).toEqual(["other-post"]);
+  });
+
+  test("a folder swapped for a symbolic link during encoding is not followed", async ({}, testInfo) => {
+    chromiumOnly(testInfo);
+    const { root, originals, work } = sandbox("publish-swapped");
+    const first = await jpegIn(originals, "first");
+    const outside = path.join(root, "outside");
+    mkdirSync(outside, { recursive: true });
+    const err: string[] = [];
+    const code = await runPhotos({
+      cwd: work,
+      args: ["trail-notes", first],
+      out: () => undefined,
+      err: (text) => err.push(text),
+      onPublish: (at) => {
+        if (at !== "encoded") return;
+        const blog = path.join(work, "public/blog");
+        renameSync(blog, `${blog}-moved`);
+        symlinkSync(outside, blog);
+      },
+    });
+    expect(code).not.toBe(0);
+    expect(err.join("\n")).toMatch(/changed while the photos were made/);
+    expect(readdirSync(outside)).toEqual([]);
   });
 
   test("overlapping runs never drop each other's photos", async ({}, testInfo) => {
@@ -1756,6 +1838,19 @@ test.describe("marathon gallery", () => {
       expect(errors).toEqual([]);
       await context.close();
     });
+
+  test("every srcset offers each width once", async ({ baseURL }, testInfo) => {
+    chromiumOnly(testInfo);
+    const html = await (await fetch(`${baseURL}${MARATHON}`)).text();
+    const sets = [...html.matchAll(/ srcSet="([^"]*)"| srcset="([^"]*)"/g)].map(
+      (m) => m[1] ?? m[2]
+    );
+    expect(sets.length).toBeGreaterThan(0);
+    for (const set of sets) {
+      const widths = set.split(",").map((c) => c.trim().split(/\s+/)[1]);
+      expect(new Set(widths).size, set).toBe(widths.length);
+    }
+  });
 
   test("the post and its manifest", async ({}, testInfo) => {
     chromiumOnly(testInfo);
