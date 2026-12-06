@@ -550,7 +550,7 @@
   };
 
   /** A row's visible text, whitespace normalised, child rows left out. */
-  const copyOf = (els, excluded, held = [], marks = null) => {
+  const copyOf = (els, excluded, held = [], marks = null, through = false) => {
     let text = "";
     let lastBlock = null;
     for (const root of els) {
@@ -573,7 +573,8 @@
                 tag === "TEMPLATE" ||
                 excluded.some((x) => x === node) ||
                 held.some((x) => x === node) ||
-                !visible(node)
+                (!visible(node) &&
+                  !(through && getComputedStyle(node).display === "contents"))
               )
                 return NodeFilter.FILTER_REJECT;
               return NodeFilter.FILTER_SKIP;
@@ -728,6 +729,108 @@
   };
 
   /**
+   * What a capped list (PRV-12, D18b) needs of a row: its own borders and
+   * paint (and its inline style, which names a border the committed board
+   * leaves unresolved), the text of each key in it that holds no other key,
+   * and its copy with each of those keys read as a marker (\u0003<n>\u0003),
+   * boxless wrappers included, so the rest of the row's text is kept.
+   */
+  const cappedRow = (el, inside, excluded) => {
+    const rcs = getComputedStyle(el);
+    const leaf = inside.map(
+      (k) => !inside.some((o) => o !== k && k.el.contains(o.el))
+    );
+    const marks = new Map(
+      inside.flatMap((k, j) => (leaf[j] ? [[k.el, `\u0003${j}\u0003`]] : []))
+    );
+    return {
+      look: {
+        border: border(rcs),
+        decl: el.getAttribute("style") || "",
+        paint: [
+          colour(rcs.backgroundColor),
+          rcs.backgroundImage,
+          rcs.boxShadow,
+          `${rcs.outlineStyle} ${rcs.outlineWidth}`,
+          radius(rcs),
+          rcs.opacity,
+        ].join(" | "),
+      },
+      texts: inside.map((k, j) => (leaf[j] ? copyOf([k.el], excluded) : null)),
+      own: copyOf([el], excluded, [], marks, true),
+    };
+  };
+
+  /** A key's text styling, and every element's inside it that moves or paints text. */
+  const styleOf = (el) =>
+    [el, ...el.querySelectorAll("*")]
+      .map((e) => {
+        const c = getComputedStyle(e);
+        const text =
+          e === el
+            ? [
+                c.wordSpacing,
+                c.letterSpacing,
+                c.textTransform,
+                c.textAlign,
+                c.textIndent,
+                c.whiteSpace,
+                c.fontVariantNumeric,
+                c.fontFeatureSettings,
+                c.fontKerning,
+                c.direction,
+              ]
+            : [];
+        return [
+          ...text,
+          c.display,
+          c.position,
+          c.top,
+          c.right,
+          c.bottom,
+          c.left,
+          c.transform,
+          c.opacity,
+          c.filter,
+          c.textShadow,
+          c.textDecorationLine,
+          c.verticalAlign,
+          c.paddingLeft,
+          c.paddingRight,
+          c.paddingTop,
+          c.paddingBottom,
+          c.marginLeft,
+          c.marginRight,
+        ].join("\u001f");
+      })
+      .join("\u001e");
+
+  /** A key's glyphs' box: its text nodes' own boxes, never a child element's. */
+  const glyphBox = (el, origin) => {
+    const rects = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = walker.nextNode())) {
+      if (!n.data.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      for (const r of range.getClientRects())
+        if (r.width > 0 && r.height > 0) rects.push(r);
+    }
+    if (!rects.length) return null;
+    const x = Math.min(...rects.map((r) => r.left));
+    const y = Math.min(...rects.map((r) => r.top));
+    const right = Math.max(...rects.map((r) => r.right));
+    const bottom = Math.max(...rects.map((r) => r.bottom));
+    return [
+      round(x + scrollX - origin.x),
+      round(y + scrollY - origin.y),
+      round(right - x),
+      round(bottom - y),
+    ];
+  };
+
+  /**
    * A row's `rows` deviations (PRV-35): for each, the shown elements its
    * selector matches in the row, in document order, each with its id
    * (idOf), its title link (the first link in its first heading: its href
@@ -769,7 +872,11 @@
             ...el.querySelectorAll(HEADINGS),
           ];
           const inside = keys.filter((k) => k.el === el || el.contains(k.el));
+          const own = cappedRow(el, inside, excluded);
           return {
+            look: own.look,
+            texts: own.texts,
+            own: own.own,
             el: idOf(el),
             mark: marks.get(el).n,
             href: link ? link.getAttribute("href") : null,
@@ -829,6 +936,13 @@
     return {
       lists,
       listCounts,
+      keyStyle: Object.fromEntries(keys.map((k) => [k.key, styleOf(k.el)])),
+      keyGlyph: Object.fromEntries(
+        keys.flatMap((k) => {
+          const t = glyphBox(k.el, origin);
+          return t ? [[k.key, t]] : [];
+        })
+      ),
       keyText: Object.fromEntries(
         keys.flatMap((k) => {
           const t = textBox(k.el, origin);
