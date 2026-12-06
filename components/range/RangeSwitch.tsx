@@ -2,13 +2,16 @@
 
 import {
   createContext,
-  useCallback,
   useContext,
-  useMemo,
+  useEffect,
   useState,
   type CSSProperties,
   type ReactNode,
 } from "react";
+const send = (name: string) => navigator.sendBeacon("/api/count", name);
+/** The plate shown, and the plates seen in this view (null when not counting). */
+let at = 0;
+let seen: number[] | null = null;
 
 /**
  * The Range's one piece of client state: which category is picked, and the
@@ -33,7 +36,7 @@ const RangeContext = createContext<RangeState | null>(null);
 
 function useRange(): RangeState {
   const state = useContext(RangeContext);
-  if (!state) throw new Error("Range controls must sit inside RangeSwitch");
+  if (!state) throw new Error("Outside RangeSwitch");
   return state;
 }
 
@@ -44,36 +47,71 @@ export function useRangeIndex(): number {
 
 export function RangeSwitch({
   count,
+  names,
   children,
 }: {
   count: number;
+  names: readonly string[];
   children: ReactNode;
 }) {
   const [selection, setSelection] = useState<Selection>({
     index: 0,
     moved: null,
   });
-  const go = useCallback((target: number, way?: Way) => {
-    setSelection((current) =>
-      target === current.index
-        ? current
-        : {
-            index: target,
-            moved: way ?? (target > current.index ? "next" : "prev"),
-          }
+  const go = (target: number, way?: Way) => {
+    if (target === at) return;
+    at = target;
+    if (seen) {
+      send(names[target]);
+      if (!seen.includes(target)) send(`depth-${seen.push(target)}`);
+    }
+    setSelection((current) => ({
+      index: target,
+      moved: way ?? (target > current.index ? "next" : "prev"),
+    }));
+  };
+  useEffect(() => {
+    at = 0;
+    if (location.pathname !== "/") return;
+    const off = new AbortController();
+    const watch = new IntersectionObserver(([entry], observer) => {
+      if (!entry.isIntersecting) return;
+      send("reach-two-of-us");
+      observer.disconnect();
+    });
+    const begin = () => {
+      seen = [at];
+      send("home-view");
+      watch.observe(document.querySelector("[data-reach]")!);
+    };
+    begin();
+    // Download CV and Email on the home panels carry `data-count`.
+    addEventListener(
+      "click",
+      ({ target }) => {
+        const name = (target as Element).closest<HTMLElement>("[data-count]")
+          ?.dataset.count;
+        if (name) send(name);
+      },
+      { signal: off.signal }
     );
+    addEventListener("pageshow", (event) => event.persisted && begin(), {
+      signal: off.signal,
+    });
+    return () => {
+      seen = null;
+      off.abort();
+      watch.disconnect();
+    };
   }, []);
-  const value = useMemo(
-    () => ({ ...selection, count, go }),
-    [selection, count, go]
-  );
   return (
-    <RangeContext.Provider value={value}>{children}</RangeContext.Provider>
+    <RangeContext.Provider value={{ ...selection, count, go }}>
+      {children}
+    </RangeContext.Provider>
   );
 }
 
 const still = () =>
-  typeof window !== "undefined" &&
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** An animation that plays only after the visitor has changed the selection. */
@@ -115,17 +153,16 @@ export function RangeTab({
       onClick={(event) => {
         state.go(index);
         const chip = event.currentTarget;
-        const row = chip.parentElement;
-        requestAnimationFrame(() => {
-          if (!row || row.scrollWidth <= row.clientWidth) return;
+        const row = chip.parentElement!;
+        requestAnimationFrame(() =>
           row.scrollTo({
             left:
               chip.offsetLeft -
               row.offsetLeft -
               (row.clientWidth - chip.offsetWidth) / 2,
             behavior: still() ? "auto" : "smooth",
-          });
-        });
+          })
+        );
       }}
     >
       {children}
