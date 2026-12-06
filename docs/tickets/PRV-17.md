@@ -101,6 +101,12 @@ PRV-17
 6. **Scanned files.** The denylist and the private list scan the post and every text file in `public/blog/<slug>/` (the manifest); the private list also scans binary photos. Output names the rule and line, never the matched text.
 7. **Output format.** One line per failure: `<file>:<line>: <rule>: <message>`, with rules `frontmatter`, `image-metadata`, `alt`, `denylist`, `private-list`, `currency`. A failure of the build prints `build step failed: <command> exited <n>` and exits with that code.
 
+8. **Fix round (audit at a7bbae4).** The hand-off is now fail-closed: it runs only after every check, the private list included, ran and passed in the same invocation. `--no-private-list` is check-only CI mode and never hands off. Failure lines carry the rule and line only; a path or address from the draft is printed only when no rule matches it (otherwise `[withheld]`), and parser and schema messages are replaced by fixed text. The hand-off branches `seth/post-<slug>` from a freshly fetched `origin/main`, stages the exact files (the post, `photos.json` and the variants it lists), refuses when tracked files are changed, when the branch exists here or on origin, or when the finished branch holds anything but that one commit and those files, and never forces a push. It prints the pull request link `gh` returns.
+9. **New rules.** `file-access` (the draft or an asset is missing, unreadable, or reached through a symbolic link), `image-source` (an image the site cannot render: `<Photo>` and the cover must be variants in `photos.json`; a Markdown image or `<img>` must be on the studio's Cloudinary account) and `staging` (a file in `public/blog/<slug>/` that `photos.json` does not list). Images are found by parsing the MDX tree, so reference-style, multiline and angle-bracket forms and `<img>` are checked, and `todo` in any case is a placeholder.
+10. **Documented screenshots.** A case screenshot is processed with `npm run photos` and embedded as `<Photo>`, because the site renders a local-path Markdown image nowhere (its image loader accepts only the studio's Cloudinary account). AC4's work fixture uses a Cloudinary Markdown image. The documented `<Photo>` case is built by the real renderer in the `documented screenshot builds` scenario under AC4.
+11. **Currency.** Amounts cover symbols, ISO codes before or after a number, currency words, thousands and decimal separators in either convention, and extra spaces; the PR body lists every amount, repeats included.
+12. **Privacy guidance.** SKILL.md has a "Privacy first" section before photos and drafting, including the CV-level client exception, and tells the agent not to relay a failed command's output or original paths.
+
 ## Plants
 
 Each check was shown failing against broken code, then the code was restored (logs in the writer's scratch folder, run with the build-less config; the passing run is the full PR-mode run).
@@ -115,3 +121,19 @@ Each check was shown failing against broken code, then the code was restored (lo
 - AC8 `private list and figures`: an unset `PREFLIGHT_PRIVATE_LIST` treated as a skip; separately, the currency check turned off.
 - AC9 `hand-off never merges`: `--auto` added to the `gh pr create` call.
 - AC10 `changes stay within PRV-17 scope`: a stray `app/plant.txt` commit; separately, a `package.json` version bump commit.
+
+Fix-round plants (each fails its test on the broken code, then restored):
+
+- C1 AC8 `private list and figures`: hand-off reachable with `--no-private-list` (the check-only stop removed).
+- C2 AC8: the unknown-project message echoes the slug; the alt message echoes the source unredacted.
+- C3 AC9 `hand-off never merges`: the branch created from `HEAD` instead of `origin/main`; the photo folder staged as a directory; `--force` added to the push; the branch-size check removed.
+- W4 AC3 `private path fails clearly`: the "Privacy first" section removed from the skill.
+- W5 AC2: a symbolic-link post file accepted; unreadable file printed as a raw error.
+- W6 AC4 `missing alt fails clearly`: reference-style and `<img>` images skipped; lowercase `todo` accepted; whitespace alt accepted.
+- W7 AC4: the local-path Markdown image accepted without an `image-source` failure; separately (`documented screenshot builds`, real `next build`) the manifest variants no longer recognised as `<Photo>` sources.
+- W8 AC8: file names left out of the private-list scan; binary files decoded as Latin-1 only.
+- W9 AC8: the currency pattern cut back to the earlier codes and symbols.
+- W10 AC9: the pull request link dropped from the output.
+- W11 AC1, AC7: the Photos step's "skip" wording removed; the "keep a supplied date and projectSlug" sentence removed; a failed build ignored on a non-dry run. The untracked-original check and the `gh` shim on `PATH` have no plant: the first inspects the whole checkout after the photo command, the second changes only the test harness.
+- W12 AC3, AC6: denylist rule and schema categories hard-coded in the script.
+- W13 AC10: navigation compared only for 200 responses (the 404 page count assertion fails).
