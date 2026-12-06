@@ -98,10 +98,6 @@ const CALLERS: Record<string, { routes: string[]; images: string }> = {
     routes: ["/work/central-command"],
     images: "main img",
   },
-  "components/home/ProjectCard.tsx": {
-    routes: ["/", "/work"],
-    images: 'img[data-nimg="fill"]',
-  },
   "components/people/TwoOfUs.tsx": {
     routes: [HOME_ROUTE, "/about"],
     images: 'section#people img[data-nimg="1"]',
