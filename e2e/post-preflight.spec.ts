@@ -118,6 +118,35 @@ echo "https://example.test/pull/17"
 `;
 const PR_URL = "https://example.test/pull/17";
 
+/** `git` first on PATH: it records its arguments, then runs the real one. */
+const REAL_GIT = spawnSync("sh", ["-c", "command -v git"], {
+  encoding: "utf8",
+}).stdout.trim();
+const GIT_SHIM = `#!/bin/sh
+dir="$(dirname "$0")"
+printf '%s\\n' "$*" >> "$dir/git-calls.log"
+exec ${REAL_GIT} "$@"
+`;
+const gitCalls = (c: Checkout) =>
+  existsSync(path.join(c.bin, "git-calls.log"))
+    ? readFileSync(path.join(c.bin, "git-calls.log"), "utf8")
+        .split("\n")
+        .filter(Boolean)
+    : [];
+
+/** Whether any file under `dir` (ignored ones included) holds exactly these bytes. */
+function holdsBytes(dir: string, bytes: Buffer): boolean {
+  const want = sha(bytes);
+  const walk = (at: string): boolean =>
+    readdirSync(at, { withFileTypes: true }).some((e) => {
+      if (e.name === "node_modules" || e.name === ".git") return false;
+      const full = path.join(at, e.name);
+      if (e.isDirectory()) return walk(full);
+      return e.isFile() && sha(readFileSync(full)) === want;
+    });
+  return walk(dir);
+}
+
 function checkout(): Checkout {
   const t = throwawayRepo(COPIED, "prv17-");
   checkouts.push(t);
@@ -128,6 +157,7 @@ function checkout(): Checkout {
   mkdirSync(originals);
   mkdirSync(bin);
   writeFileSync(path.join(bin, "gh"), GH_SHIM, { mode: 0o755 });
+  writeFileSync(path.join(bin, "git"), GIT_SHIM, { mode: 0o755 });
   const privateList = path.join(root, "private-list.txt");
   writeFileSync(privateList, "# made-up literals\nzz-no-such-literal\n");
   const scripts = (
@@ -319,14 +349,13 @@ test("dry run strips and passes", async ({}, testInfo) => {
     expect(problems, name).toEqual([]);
   }
   expect(sha(readFileSync(original))).toBe(before);
-  // The original is nowhere in the checkout, tracked or not.
-  const everything = life.t
-    .git(["ls-files", "--cached", "--others", "--exclude-standard"])
-    .split("\n");
-  expect(everything.some((f) => f.endsWith("lantern.jpg"))).toBe(false);
-  expect(
-    life.t.git(["status", "--porcelain", "--untracked-files=all"])
-  ).not.toContain("lantern.jpg");
+  // The original's bytes are nowhere in the checkout: not tracked, untracked,
+  // ignored or under another name. The detector is shown to see such a copy.
+  expect(holdsBytes(life.dir, readFileSync(original))).toBe(false);
+  const copy = checkout();
+  copy.t.write(".gitignore", "node_modules\nrenamed.dat\n");
+  copy.t.write("renamed.dat", dirtyPhoto());
+  expect(holdsBytes(copy.dir, dirtyPhoto())).toBe(true);
   const manifest = JSON.parse(
     readFileSync(path.join(folder, "photos.json"), "utf8")
   ) as {
@@ -432,7 +461,7 @@ test("incomplete input and failed steps stop the flow", async ({}, testInfo) => 
   const noPost = npm(missing, "preflight", [LIFE]);
   expect(noPost.status).not.toBe(0);
   expect(noPost.output).toContain(
-    `${postFile(LIFE)}:1: file-access: the post file does not exist`
+    `post:1: file-access: the post file does not exist`
   );
   const noSlug = npm(missing, "preflight", []);
   expect(noSlug.status).not.toBe(0);
@@ -450,7 +479,7 @@ test("incomplete input and failed steps stop the flow", async ({}, testInfo) => 
   const viaLink = npm(linked, "preflight", [WORK, "--dry-run"]);
   expect(viaLink.status).not.toBe(0);
   expect(viaLink.output).toContain(
-    `${postFile(WORK)}:1: file-access: the post file is, or sits inside, a symbolic link`
+    `post:1: file-access: the post file is, or sits inside, a symbolic link`
   );
   const dirLink = lifeDraft();
   const real = path.join(dirLink.dir, "public/blog", LIFE);
@@ -460,16 +489,41 @@ test("incomplete input and failed steps stop the flow", async ({}, testInfo) => 
   const viaDir = npm(dirLink, "preflight", [LIFE, "--dry-run"]);
   expect(viaDir.status).not.toBe(0);
   expect(viaDir.output).toContain(
-    `public/blog/${LIFE}:0: file-access: the photo folder is, or sits inside, a symbolic link`
+    `photos:0: file-access: the photo folder is, or sits inside, a symbolic link`
   );
   expect(buildRan(dirLink)).toBe(false);
+  const linkedManifest = lifeDraft();
+  const manifestFile = path.join(
+    linkedManifest.dir,
+    `public/blog/${LIFE}/photos.json`
+  );
+  renameSync(manifestFile, path.join(linkedManifest.dir, "manifest-real.json"));
+  symlinkSync(
+    path.join(linkedManifest.dir, "manifest-real.json"),
+    manifestFile
+  );
+  const viaManifest = npm(linkedManifest, "preflight", [LIFE, "--dry-run"]);
+  expect(viaManifest.status).not.toBe(0);
+  expect(viaManifest.output).toContain(
+    "manifest:0: staging: photos.json is, or sits inside, a symbolic link"
+  );
+  const dangling = lifeDraft();
+  const photoDir = path.join(dangling.dir, "public/blog", LIFE);
+  rmSync(photoDir, { recursive: true });
+  symlinkSync(path.join(dangling.dir, "no-such-folder"), photoDir);
+  const viaDangling = npm(dangling, "preflight", [LIFE, "--dry-run"]);
+  expect(viaDangling.status).not.toBe(0);
+  expect(viaDangling.output).toContain(
+    "photos:0: file-access: the photo folder is, or sits inside, a symbolic link"
+  );
+  expect(buildRan(dangling)).toBe(false);
   const locked = workDraft();
   chmodSync(path.join(locked.dir, postFile(WORK)), 0o000);
   const unreadable = npm(locked, "preflight", [WORK, "--dry-run"]);
   chmodSync(path.join(locked.dir, postFile(WORK)), 0o644);
   expect(unreadable.status).not.toBe(0);
   expect(unreadable.output).toContain(
-    `${postFile(WORK)}:1: file-access: the post file cannot be read`
+    `post:1: file-access: the post file cannot be read`
   );
   expect(unreadable.output).not.toMatch(/EACCES|at .*node:|\/tmp\//);
 
@@ -491,11 +545,11 @@ test("incomplete input and failed steps stop the flow", async ({}, testInfo) => 
 // AC3: the denylist, through the shared scanner.
 
 // The owner's ruling allows a CV-listed client project at CV level: its name,
-// the role, the stack and what was done. The name is the studio's own CV
-// entry; no figures, keys or client data appear.
+// the role, the stack and what was done. This is taken from the public /seth
+// profile (content/people.ts), so a blanket ban on client names fails it.
 const CLOUD_URL_RE = /https:\/\/res\.cloudinary\.com\/[^\s)]+/;
 const CV_FACTS =
-  "At GSS, our client work included a booking tool built in React, as listed on our CVs.";
+  "At Space Reserve I was the lead engineer and solutions architect, on NestJS, PostgreSQL, Next.js, React Native and Google Cloud.";
 
 test("private path fails clearly", async ({}, testInfo) => {
   chromiumOnly(testInfo, 240);
@@ -535,7 +589,7 @@ test("private path fails clearly", async ({}, testInfo) => {
       );
       const label = `${rule.name} (${mode.label})`;
       expect(run.status, label).not.toBe(0);
-      const want = `${file}:${line}: denylist: matches the denylist rule "${rule.name}"`;
+      const want = `post:${line}: denylist: matches the denylist rule "${rule.name}"`;
       expect(run.output, label).toContain(want);
       expect(
         run.output.includes(match),
@@ -560,27 +614,60 @@ test("private path fails clearly", async ({}, testInfo) => {
   }
   expect(section(doc, "2. Photos")).toMatch(/privacy rules above/i);
 
-  // The checks follow the shared denylist: change one rule in the checkout's copy.
-  const probe = "One more note about quillwick-rule.";
-  const before = workDraft((t) => `${t}\n${probe}\n`);
-  expect(npm(before, "preflight", [WORK, "--dry-run"]).status).toBe(0);
-  const varied = workDraft((t) => `${t}\n${probe}\n`);
+  // The checks follow the shared denylist: swap one rule's pattern in the
+  // checkout's copy. The old token must now pass and the new one fail, so a
+  // stale local copy of the old rule cannot hide behind the shared one.
+  const both = (t: string) =>
+    `${t}\nOld token ${["LAB", "DOMAIN"].join("_")} here.\nNew token quillwick-rule here.\n`;
+  const lineOfIn = (c: Checkout, needle: string) =>
+    lineOf(readFileSync(path.join(c.dir, file), "utf8"), needle);
+  const original = workDraft(both);
+  const origRun = npm(original, "preflight", [WORK, "--dry-run"]);
+  expect(origRun.output).toContain(
+    `post:${lineOfIn(original, "Old token")}: denylist: matches the denylist rule "lab domain"`
+  );
+  expect(origRun.output).not.toContain(
+    `post:${lineOfIn(original, "New token")}: denylist`
+  );
+  const swapped = workDraft(both);
   const shared = readFileSync(
-    path.join(varied.dir, "e2e/support/denylist.ts"),
+    path.join(swapped.dir, "e2e/support/denylist.ts"),
     "utf8"
   );
   expect(shared).toContain("/\\bLAB_DOMAIN\\b/");
-  varied.t.write(
+  swapped.t.write(
     "e2e/support/denylist.ts",
-    shared.replace(
-      "/\\bLAB_DOMAIN\\b/",
-      "/\\bLAB_DOMAIN\\b|\\bquillwick-rule\\b/"
-    )
+    shared.replace("/\\bLAB_DOMAIN\\b/", "/\\bquillwick-rule\\b/")
   );
-  const followed = npm(varied, "preflight", [WORK, "--dry-run"]);
+  const followed = npm(swapped, "preflight", [WORK, "--dry-run"]);
   expect(followed.status).not.toBe(0);
   expect(followed.output).toContain(
-    `${file}:${lineOf(readFileSync(path.join(varied.dir, file), "utf8"), "quillwick-rule")}: denylist: matches the denylist rule "lab domain"`
+    `post:${lineOfIn(swapped, "New token")}: denylist: matches the denylist rule "lab domain"`
+  );
+  expect(followed.output).not.toContain(
+    `post:${lineOfIn(swapped, "Old token")}: denylist`
+  );
+
+  // A NUL byte never switches the text checks off: the draft fails, and no hand-off follows.
+  const nul = workDraft(
+    (t) => `${t}\nA path at /${"srv"}/private/place.\n\u0000\n`
+  );
+  const nulRun = npm(nul, "preflight", [WORK]);
+  expect(nulRun.status).not.toBe(0);
+  expect(nulRun.output).toContain("post:1: encoding:");
+  expect(buildRan(nul)).toBe(false);
+  expect(branches(nul)).toBe("main");
+  expect(ghCalls(nul)).toBe("");
+  const badBytes = workDraft();
+  writeFileSync(
+    path.join(badBytes.dir, postFile(WORK)),
+    Buffer.concat([
+      readFileSync(path.join(badBytes.dir, postFile(WORK))),
+      Buffer.from([0xff, 0xfe, 0x41]),
+    ])
+  );
+  expect(npm(badBytes, "preflight", [WORK, "--dry-run"]).output).toContain(
+    "post:1: encoding:"
   );
 
   // CV-level client facts pass in both modes.
@@ -693,9 +780,6 @@ test("missing alt fails clearly", async ({}, testInfo) => {
     site === "cover" || site === "Photo"
       ? site
       : FORMS.find((f) => f.name === site)!.kind;
-  const shownOf = (site: string) =>
-    site === "cover" || site === "Photo" ? LANTERN : CLOUD(site);
-
   const control = lifeDraft(() => build(allOk));
   const ok = npm(control, "preflight", [LIFE, "--dry-run"]);
   expect(ok.status, ok.output).toBe(0);
@@ -713,7 +797,7 @@ test("missing alt fails clearly", async ({}, testInfo) => {
         .split("\n")
         .filter((l) => l.includes(": alt: "));
       expect(altLines.length, `${label}: ${run.output}`).toBe(1);
-      const want = `${postFile(LIFE)}:${marker(site, text)}: alt: ${kindOf(site)} ${shownOf(site)}`;
+      const want = `post:${marker(site, text)}: alt: ${kindOf(site)} `;
       expect(altLines[0], label).toContain(want);
       expect(buildRan(c), label).toBe(false);
     }
@@ -725,6 +809,49 @@ test("missing alt fails clearly", async ({}, testInfo) => {
   expect(todo.status).not.toBe(0);
   expect(todo.output).toContain("still has a TODO caption");
 
+  // A lowercase placeholder fails anywhere in the value, not only at its start.
+  const mid = lifeDraft(() =>
+    build({ ...allOk, Photo: "Our todo list on the table" })
+  );
+  const midRun = npm(mid, "preflight", [LIFE, "--dry-run"]);
+  expect(midRun.status).not.toBe(0);
+  expect(midRun.output).toContain(": alt: Photo still has TODO alt text");
+
+  // A repeated property is refused: what renders is not what was checked.
+  const dupAlt = lifeDraft(() =>
+    build(allOk).replace(
+      'caption="The lantern"',
+      'caption="The lantern" alt=""'
+    )
+  );
+  const dupRun = npm(dupAlt, "preflight", [LIFE, "--dry-run"]);
+  expect(dupRun.status).not.toBe(0);
+  expect(dupRun.output).toContain(
+    ": image-source: Photo repeats or spreads its properties"
+  );
+  const spread = lifeDraft(() =>
+    build(allOk).replace('caption="The lantern"', "{...extra}")
+  );
+  expect(npm(spread, "preflight", [LIFE, "--dry-run"]).output).toContain(
+    "repeats or spreads its properties"
+  );
+
+  // The first definition of a reference label is the one that renders.
+  const refs = (first: string, second: string) =>
+    lifeDraft(
+      () =>
+        `${build(allOk)}\n![A made-up description][dup]\n\n[dup]: ${first}\n[dup]: ${second}\n`
+    );
+  const firstGood = refs(CLOUD("dup"), "/work/elsewhere.png");
+  const goodRun = npm(firstGood, "preflight", [LIFE, "--dry-run"]);
+  expect(goodRun.status, goodRun.output).toBe(0);
+  const firstBad = refs("/work/elsewhere.png", CLOUD("dup"));
+  const badRun = npm(firstBad, "preflight", [LIFE, "--dry-run"]);
+  expect(badRun.status).not.toBe(0);
+  expect(badRun.output).toContain(
+    "image-source: Markdown image source is a local file"
+  );
+
   // An image the site cannot render is refused with its own rule, not passed.
   const local = lifeDraft(() =>
     build(allOk).replace(CLOUD("inline"), "/work/fixture-project/shot.png")
@@ -732,7 +859,7 @@ test("missing alt fails clearly", async ({}, testInfo) => {
   const refused = npm(local, "preflight", [LIFE, "--dry-run"]);
   expect(refused.status).not.toBe(0);
   expect(refused.output).toContain(
-    ": image-source: Markdown image /work/fixture-project/shot.png is a local file"
+    ": image-source: Markdown image source is a local file"
   );
   expect(buildRan(local)).toBe(false);
   const remote = lifeDraft(() =>
@@ -741,7 +868,7 @@ test("missing alt fails clearly", async ({}, testInfo) => {
   const other = npm(remote, "preflight", [LIFE, "--dry-run"]);
   expect(other.status).not.toBe(0);
   expect(other.output).toContain(
-    ": image-source: Markdown image https://images.example.test/a.png cannot be verified"
+    ": image-source: Markdown image source cannot be verified"
   );
 });
 
@@ -770,9 +897,7 @@ test("dirty images fail", async ({}, testInfo) => {
     expect(run.status, form.name).not.toBe(0);
     const text = readFileSync(path.join(c.dir, postFile(WORK)), "utf8");
     const line = lineOf(text, `Form: ${form.name}.`) + 2;
-    expect(run.output, form.name).toContain(
-      `${postFile(WORK)}:${line}: image-metadata: ${shot}:`
-    );
+    expect(run.output, form.name).toContain(`post:${line}: image-metadata:`);
     expect(buildRan(c), form.name).toBe(false);
   }
 
@@ -781,10 +906,8 @@ test("dirty images fail", async ({}, testInfo) => {
   stray.t.write(`public/blog/${WORK}/stray.jpg`, dirtyJpeg);
   const second = npm(stray, "preflight", [WORK, "--dry-run"]);
   expect(second.status).not.toBe(0);
-  expect(second.output).toContain(
-    `public/blog/${WORK}/stray.jpg:0: image-metadata: public/blog/${WORK}/stray.jpg:`
-  );
-  expect(second.output).toContain(`public/blog/${WORK}/stray.jpg:0: staging:`);
+  expect(second.output).toContain(`photo-1:0: image-metadata:`);
+  expect(second.output).toContain(`photo-1:0: staging:`);
   expect(second.output).not.toContain(shot);
   expect(buildRan(stray)).toBe(false);
   const clean = workDraft();
@@ -792,7 +915,37 @@ test("dirty images fail", async ({}, testInfo) => {
   const third = npm(clean, "preflight", [WORK, "--dry-run"]);
   expect(third.status).not.toBe(0);
   expect(third.output).not.toContain("image-metadata");
-  expect(third.output).toContain(`public/blog/${WORK}/stray.jpg:0: staging:`);
+  expect(third.output).toContain(`photo-1:0: staging:`);
+
+  // The manifest authorises only this post's .webp variants, and every one must exist.
+  const listsText = lifeDraft();
+  const listed = path.join(listsText.dir, `public/blog/${LIFE}/photos.json`);
+  const doc = JSON.parse(readFileSync(listed, "utf8")) as {
+    photos: Record<
+      string,
+      { variants: { src: string; width: number; height: number }[] }
+    >;
+  };
+  doc.photos.lantern.variants.push({
+    src: `/blog/${LIFE}/notes.txt`,
+    width: 10,
+    height: 10,
+  });
+  listsText.t.write(`public/blog/${LIFE}/photos.json`, JSON.stringify(doc));
+  listsText.t.write(`public/blog/${LIFE}/notes.txt`, "an unrelated note\n");
+  const unrelated = npm(listsText, "preflight", [LIFE, "--dry-run"]);
+  expect(unrelated.status).not.toBe(0);
+  expect(unrelated.output).toContain(
+    "manifest:0: staging: a variant in photos.json is not a .webp in this post's folder"
+  );
+  const missing = lifeDraft();
+  rmSync(path.join(missing.dir, `public/blog/${LIFE}/lantern-800.webp`));
+  const gone = npm(missing, "preflight", [LIFE, "--dry-run"]);
+  expect(gone.status).not.toBe(0);
+  expect(gone.output).toContain(
+    "manifest:0: staging: a variant listed in photos.json is missing from the folder"
+  );
+  expect(buildRan(missing)).toBe(false);
 
   // A listed variant that is dirty fails; a clean one passes (the life flow).
   const life = lifeDraft();
@@ -802,7 +955,7 @@ test("dirty images fail", async ({}, testInfo) => {
   life.t.write(variant, Buffer.concat([good, Buffer.from("Exif\0\0made-up")]));
   const dirty = npm(life, "preflight", [LIFE, "--dry-run"]);
   expect(dirty.status).not.toBe(0);
-  expect(dirty.output).toContain(`${variant}:`);
+  expect(dirty.output).toContain("photo-2:0: image-metadata:");
   life.t.write(variant, good);
   const restored = npm(life, "preflight", [LIFE, "--dry-run"]);
   expect(restored.status, restored.output).toBe(0);
@@ -848,7 +1001,7 @@ test("bad category fails", async ({}, testInfo) => {
       .split("\n")
       .filter((l) => l.includes(": frontmatter: "));
     expect(lines.length, `${item.label}: ${run.output}`).toBe(1);
-    expect(lines[0], item.label).toContain(`${postFile(WORK)}:`);
+    expect(lines[0], item.label).toContain(`post:`);
     expect(lines[0], item.label).toContain(`: frontmatter: ${item.field}`);
     if (item.extra) expect(lines[0], item.label).toContain(item.extra);
     expect(buildRan(c), item.label).toBe(false);
@@ -877,7 +1030,7 @@ test("bad category fails", async ({}, testInfo) => {
   const noCover = lifeDraft((t) => t.replace(/cover:\n(  .*\n)+/, ""));
   const run = npm(noCover, "preflight", [LIFE]);
   expect(run.status).not.toBe(0);
-  expect(run.output).toContain(`${postFile(LIFE)}:`);
+  expect(run.output).toContain(`post:`);
   expect(run.output).toContain(
     "frontmatter: cover: is required on a life post"
   );
@@ -989,7 +1142,7 @@ test("private list and figures", async ({}, testInfo) => {
   });
   expect(hit.status).not.toBe(0);
   expect(hit.output).toContain(
-    `${postFile(WORK)}:${line}: private-list: matches a private list entry on line 2`
+    `post:${line}: private-list: matches a private list entry on line 2`
   );
   expect(hit.output.toLowerCase()).not.toContain("annex");
   expect(buildRan(leaky)).toBe(false);
@@ -1059,6 +1212,49 @@ test("private list and figures", async ({}, testInfo) => {
   expect(broken.output).toContain("frontmatter:");
   expect(broken.output.toLowerCase()).not.toContain("quillwick");
 
+  // A private slug, a private chunk name in an image and a failing child command are never echoed.
+  const slugRun = npm(
+    workDraft(),
+    "preflight",
+    ["quillwick-annex", "--dry-run"],
+    {
+      PREFLIGHT_PRIVATE_LIST: secretList(echo),
+    }
+  );
+  expect(slugRun.status).not.toBe(0);
+  expect(slugRun.output).toContain(
+    "post:1: file-access: the post file does not exist"
+  );
+  expect(slugRun.output.toLowerCase()).not.toContain("quillwick");
+  const noList = npm(
+    workDraft(),
+    "preflight",
+    ["quillwick-annex", "--dry-run"],
+    {
+      PREFLIGHT_PRIVATE_LIST: undefined,
+    }
+  );
+  expect(noList.output).toContain("post:0: private-list:");
+  expect(noList.output.toLowerCase()).not.toContain("quillwick");
+  const chunk = workDraft((t) =>
+    t.replace(CLOUD_URL_RE, "/work/fixture-project/shot.png")
+  );
+  chunk.t.write(
+    "public/work/fixture-project/shot.png",
+    pngWithChunk(
+      fixture("case-shot.png"),
+      pngChunk("qwkx", Buffer.from("made-up", "latin1"))
+    )
+  );
+  const chunkList = path.join(chunk.root, "chunk-list.txt");
+  writeFileSync(chunkList, "# synthetic\nqwkx\n");
+  const chunkRun = npm(chunk, "preflight", [WORK, "--dry-run"], {
+    PREFLIGHT_PRIVATE_LIST: chunkList,
+  });
+  expect(chunkRun.status).not.toBe(0);
+  expect(chunkRun.output).toContain("image-metadata:");
+  expect(chunkRun.output.toLowerCase()).not.toContain("qwkx");
+
   // A literal in a file name, in a listed file's bytes, or in UTF-8 text inside a binary.
   const names = workDraft();
   names.t.write(`public/blog/${WORK}/quillwick-annex.bin`, Buffer.from("x"));
@@ -1074,10 +1270,10 @@ test("private list and figures", async ({}, testInfo) => {
   });
   expect(found.status).not.toBe(0);
   expect(found.output).toContain(
-    "[withheld]:0: private-list: the file name matches a private list entry on line 2"
+    "photo-2:0: private-list: the file name matches a private list entry on line 2"
   );
   expect(found.output).toContain(
-    `public/blog/${WORK}/other.bin:0: private-list: matches a private list entry on line 3`
+    "photo-1:0: private-list: matches a private list entry on line 3"
   );
   expect(found.output.toLowerCase()).not.toContain("quillwick");
   expect(found.output.toLowerCase()).not.toContain("ünnex");
@@ -1100,6 +1296,10 @@ test("private list and figures", async ({}, testInfo) => {
     "It was 50 pounds each.",
     "We saw EUR  75 on the sign.",
     "The total was EUR 1.200,50 in the end.",
+    "It cost 24 € at the door.",
+    "About 500 RUB each.",
+    "Nearly 12.5 million dollars in all.",
+    "We saw US$ 24 on the board.",
   ];
   const modes = [[], ["--no-private-list"]];
   for (const amount of amounts)
@@ -1113,9 +1313,7 @@ test("private list and figures", async ({}, testInfo) => {
       );
       const run = npm(fig, "preflight", [WORK, "--dry-run", ...flags], env);
       expect(run.status, label).not.toBe(0);
-      expect(run.output, label).toContain(
-        `${postFile(WORK)}:${figLine}: currency:`
-      );
+      expect(run.output, label).toContain(`post:${figLine}: currency:`);
       const explicit = workDraft(
         (t) =>
           `${t.replace('author: "Seth"', 'author: "Seth"\nmadeUpFigures: false')}\n${amount}\n`
@@ -1133,7 +1331,7 @@ test("private list and figures", async ({}, testInfo) => {
 
   // The detector lists every amount completely, repeats included.
   const listed = findAmounts(
-    "EUR 1.200,50 then EUR 1.200,50 and CHF 50, 50 pounds, USD  40, $12.50, 300 pesos, ₱1,200."
+    "EUR 1.200,50 then EUR 1.200,50 and CHF 50, 50 pounds, USD  40, $12.50, 300 pesos, ₱1,200, 24 €, 500 RUB, 12.5 million dollars, US$ 24."
   ).map((a) => a.text);
   expect(listed).toEqual([
     "EUR 1.200,50",
@@ -1144,6 +1342,10 @@ test("private list and figures", async ({}, testInfo) => {
     "$12.50",
     "300 pesos",
     "₱1,200",
+    "24 €",
+    "500 RUB",
+    "12.5 million dollars",
+    "US$ 24",
   ]);
 });
 
@@ -1216,6 +1418,18 @@ test("hand-off never merges", async ({}, testInfo) => {
     /^pr create --title add the lantern-walk post --body-file -$/
   );
   expect(ghCalls(life)).not.toMatch(/merge/);
+  // What git was asked to do: exact paths, an explicit fetch, a one-branch push.
+  const gcalls = gitCalls(life);
+  const add = gcalls.find((l) => / add -- /.test(l)) ?? "";
+  expect(add.split(" add -- ")[1]?.split(" ").sort()).toEqual(files);
+  const fetchCall = gcalls.find((l) => / fetch /.test(l)) ?? "";
+  expect(fetchCall).toContain("--no-tags");
+  expect(fetchCall).toContain("refs/heads/main");
+  const pushCall = gcalls.find((l) => / push /.test(l)) ?? "";
+  expect(pushCall).toContain("push.followTags=false");
+  expect(pushCall).toContain("--no-follow-tags");
+  expect(pushCall).toContain(`refs/heads/${branch}:refs/heads/${branch}`);
+  expect(pushCall).not.toMatch(/--force|--mirror| -f /);
   const body = readFileSync(path.join(life.bin, "gh-body.txt"), "utf8");
   expect(body).toContain("for your read");
   expect(body).toContain("Made-up figures");
@@ -1276,7 +1490,7 @@ test("hand-off never merges", async ({}, testInfo) => {
   extra.t.write(`public/blog/${LIFE}/notes.txt`, "an unrelated note\n");
   const blocked = npm(extra, "preflight", [LIFE], withBin(extra));
   expect(blocked.status).not.toBe(0);
-  expect(blocked.output).toContain(`public/blog/${LIFE}/notes.txt:0: staging:`);
+  expect(blocked.output).toContain("photo-3:0: staging:");
   expect(branches(extra)).toBe("main");
   expect(ghCalls(extra)).toBe("");
   expect(remoteRefs(extra)).not.toContain("seth/post-");
@@ -1292,6 +1506,82 @@ test("hand-off never merges", async ({}, testInfo) => {
   expect(remoteRefs(diverged)).toBe(tip);
   expect(branches(diverged)).toBe("main");
   expect(ghCalls(diverged)).toBe("");
+  // A build that rewrites the draft after it was validated stops the hand-off.
+  const rewrite = workDraft();
+  rewrite.t.write(
+    "build-rewrite.js",
+    `require("fs").appendFileSync("content/blog/${WORK}.mdx", "\\nAdded by the build.\\n");\n`
+  );
+  const rewritten = npm(rewrite, "preflight", [WORK], {
+    ...withBin(rewrite),
+    PREFLIGHT_BUILD_CMD: "node build-rewrite.js",
+  });
+  expect(rewritten.status).not.toBe(0);
+  expect(rewritten.output).toContain("changed after it was validated");
+  expect(branches(rewrite)).toBe("main");
+  expect(remoteRefs(rewrite)).toBe("");
+  expect(ghCalls(rewrite)).toBe("");
+
+  // A stale tracking ref, a narrow fetch mapping and followTags change nothing:
+  // the commit's only parent is the fetched tip, and no tag is pushed.
+  const stale = workDraft();
+  const oldTip = stale.t.git(["rev-parse", "HEAD"]).trim();
+  stale.t.write("newer.txt", "newer\n");
+  stale.t.git(["add", "newer.txt"]);
+  stale.t.git(["commit", "-q", "-m", "a newer commit on origin"]);
+  const newTip = stale.t.git(["rev-parse", "HEAD"]).trim();
+  stale.t.git(["push", "-q", "origin", "main"]);
+  stale.t.git(["reset", "-q", "--hard", oldTip]);
+  stale.t.git(["update-ref", "refs/remotes/origin/main", oldTip]);
+  stale.t.git([
+    "config",
+    "remote.origin.fetch",
+    "+refs/heads/other:refs/remotes/origin/other",
+  ]);
+  stale.t.git(["config", "push.followTags", "true"]);
+  stale.t.git(["tag", "-a", "v1", "-m", "a local tag"]);
+  const fresh = npm(stale, "preflight", [WORK], withBin(stale));
+  expect(fresh.status, fresh.output).toBe(0);
+  expect(
+    stale.t
+      .git(["rev-list", "--parents", "-n", "1", "HEAD"])
+      .trim()
+      .split(" ")[1]
+  ).toBe(newTip);
+  expect(
+    spawnSync("git", ["--git-dir", stale.remote, "for-each-ref", "refs/tags"], {
+      encoding: "utf8",
+    }).stdout.trim()
+  ).toBe("");
+  expect(remoteRefs(stale)).toContain(`refs/heads/seth/post-${WORK}`);
+
+  // A commit whose bytes are not the validated bytes (a clean filter here) is refused before the push.
+  const filtered = workDraft();
+  filtered.t.write(".gitattributes", "content/blog/*.mdx filter=mut\n");
+  filtered.t.git(["add", ".gitattributes"]);
+  filtered.t.git(["commit", "-q", "-m", "add a filter"]);
+  filtered.t.git(["push", "-q", "origin", "main"]);
+  filtered.t.git(["config", "filter.mut.clean", "sed s/ticket/tick3t/"]);
+  const changed = npm(filtered, "preflight", [WORK], withBin(filtered));
+  expect(changed.status).not.toBe(0);
+  expect(changed.output).toContain("differ from the validated files");
+  expect(remoteRefs(filtered)).toBe("");
+  expect(branches(filtered)).toBe("main");
+  expect(ghCalls(filtered)).toBe("");
+
+  // A failing git command is reported without its own output or paths.
+  const broken = workDraft();
+  broken.t.git([
+    "remote",
+    "set-url",
+    "origin",
+    path.join(broken.root, "quillwick-annex.git"),
+  ]);
+  const fetchFail = npm(broken, "preflight", [WORK], withBin(broken));
+  expect(fetchFail.status).not.toBe(0);
+  expect(fetchFail.output).toContain("origin main could not be fetched");
+  expect(fetchFail.output.toLowerCase()).not.toContain("quillwick");
+  expect(ghCalls(broken)).toBe("");
   expect(read("scripts/post-preflight.ts")).not.toMatch(
     /--force|--force-with-lease|push[^\n]*\s-f\b/
   );
