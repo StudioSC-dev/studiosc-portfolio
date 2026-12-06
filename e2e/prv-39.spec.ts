@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
@@ -134,62 +133,67 @@ interface Build {
 
 /** The text the turntable's code alone carries in a chunk. */
 const TURNTABLE_MARK = "data-cube";
+/** The text the Range client (RangeSwitch, which loads the turntable) alone carries. */
+const RANGE_MARK = "Range controls must sit inside RangeSwitch";
 
 /**
- * How the head's build differs from the base's beyond the turntable. A
- * chunk that carries the turntable may change, and with it its content-hashed
- * name; so may any chunk that differs only by naming a renamed one, and so,
- * in turn, its name. Every other chunk, the set of chunks, and every server
- * HTML page must match once those renames are undone. `renamed` collects the
- * renames, base name to head name.
+ * How the head's build differs from the base's beyond the turntable. The
+ * one chunk that carries the turntable may change, and with it its
+ * content-hashed name. The one chunk that carries the Range client may
+ * change only by naming the turntable's new chunk, and with it its own
+ * name. Every other chunk is the same, byte for byte, under the same name,
+ * and every server HTML page is the same once those two renames are
+ * undone. `renamed` collects the renames, base name to head name.
  */
 function buildProblems(
   base: Build,
   head: Build,
   renamed: Map<string, string> = new Map()
 ): string[] {
-  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+  const problems: string[] = [];
+  const name = (p: string) => path.basename(p);
   const undo = (text: string) => {
     let out = text;
     for (const [was, now] of renamed) out = out.split(now).join(was);
     return out;
   };
-  const name = (p: string) => path.basename(p);
-  const onlyBase = () =>
-    [...base.chunks.keys()].filter(
-      (p) => !head.chunks.has(p) && ![...renamed.keys()].includes(name(p))
+  const pinned = { base: new Set<string>(), head: new Set<string>() };
+  /** The one chunk on each side that carries `mark`. */
+  const pin = (label: string, mark: string) => {
+    const [b, h] = [base, head].map((side) =>
+      [...side.chunks.keys()].filter((p) => side.chunks.get(p)!.includes(mark))
     );
-  const onlyHead = () =>
-    [...head.chunks.keys()].filter(
-      (p) => !base.chunks.has(p) && ![...renamed.values()].includes(name(p))
-    );
-  // The turntable's own chunk: one on each side that carries it.
-  const marked = (b: Build, ps: string[]) =>
-    ps.filter((p) => b.chunks.get(p)!.includes(TURNTABLE_MARK));
-  const [tb, th] = [marked(base, onlyBase()), marked(head, onlyHead())];
-  if (tb.length === 1 && th.length === 1) renamed.set(name(tb[0]), name(th[0]));
-  // Chunks that differ only by naming a renamed chunk, until none is left.
-  for (let found = true; found; ) {
-    found = false;
-    for (const h of onlyHead()) {
-      const same = onlyBase().find(
-        (b) => sha(base.chunks.get(b)!) === sha(undo(head.chunks.get(h)!))
+    if (b.length !== 1 || h.length !== 1) {
+      problems.push(
+        `${label}: in ${b.length} base and ${h.length} head chunks, not one each`
       );
-      if (same) {
-        renamed.set(name(same), name(h));
-        found = true;
-      }
+      return null;
     }
+    pinned.base.add(b[0]);
+    pinned.head.add(h[0]);
+    return [b[0], h[0]] as const;
+  };
+  const turntable = pin("the turntable", TURNTABLE_MARK);
+  if (turntable && name(turntable[0]) !== name(turntable[1]))
+    renamed.set(name(turntable[0]), name(turntable[1]));
+  const range = pin("the Range client", RANGE_MARK);
+  if (range) {
+    if (undo(head.chunks.get(range[1])!) !== base.chunks.get(range[0]))
+      problems.push(
+        `chunk ${range[0]}: changed besides naming the turntable's chunk`
+      );
+    else if (name(range[0]) !== name(range[1]))
+      renamed.set(name(range[0]), name(range[1]));
   }
-  const problems: string[] = [];
-  for (const p of onlyBase()) problems.push(`chunk ${p}: only in the base`);
-  for (const p of onlyHead()) problems.push(`chunk ${p}: only in the head`);
   for (const [p, text] of base.chunks) {
+    if (pinned.base.has(p)) continue;
     const now = head.chunks.get(p);
-    if (now === undefined || now === text) continue;
-    if (text.includes(TURNTABLE_MARK) && now.includes(TURNTABLE_MARK)) continue;
-    if (undo(now) !== text) problems.push(`chunk ${p}: changed`);
+    if (now === undefined) problems.push(`chunk ${p}: only in the base`);
+    else if (now !== text) problems.push(`chunk ${p}: changed`);
   }
+  for (const p of head.chunks.keys())
+    if (!pinned.head.has(p) && !base.chunks.has(p))
+      problems.push(`chunk ${p}: only in the head`);
   for (const p of new Set([...base.html.keys(), ...head.html.keys()])) {
     const was = base.html.get(p);
     const now = head.html.get(p);
@@ -386,19 +390,26 @@ test.describe("prv-39", () => {
     chunks: new Map(Object.entries(chunks)),
     html: new Map(Object.entries(html)),
   });
+  const R = (load: string) => `${RANGE_MARK} load("${load}")`;
   const base = B(
-    { "a.js": "shared", "t1.js": "turn data-cube 1", "r1.js": 'load("t1.js")' },
+    {
+      "a.js": "shared",
+      "t1.js": "turn data-cube 1",
+      "r1.js": R("t1.js"),
+      "u1.js": "other",
+    },
     { "index.html": '<script src="r1.js"></script>' }
   );
   const builds: [string, Build, string[]][] = [
     ["the same build", base, []],
     [
-      "the turntable changed, with the chunk that names it",
+      "the turntable changed, with the Range client that names it",
       B(
         {
           "a.js": "shared",
           "t2.js": "turn data-cube 2",
-          "r2.js": 'load("t2.js")',
+          "r2.js": R("t2.js"),
+          "u1.js": "other",
         },
         { "index.html": '<script src="r2.js"></script>' }
       ),
@@ -410,26 +421,54 @@ test.describe("prv-39", () => {
         {
           "a.js": "shared!",
           "t1.js": "turn data-cube 1",
-          "r1.js": 'load("t1.js")',
+          "r1.js": R("t1.js"),
+          "u1.js": "other",
         },
         { "index.html": '<script src="r1.js"></script>' }
       ),
       ["chunk a.js: changed"],
     ],
     [
-      "a renamed chunk that changed besides the name",
+      "a Range client that changed besides the name",
       B(
         {
           "a.js": "shared",
           "t2.js": "turn data-cube 2",
-          "r2.js": 'load("t2.js");x',
+          "r2.js": `${R("t2.js")};x`,
+          "u1.js": "other",
         },
         { "index.html": '<script src="r2.js"></script>' }
       ),
       [
-        "chunk r1.js: only in the base",
-        "chunk r2.js: only in the head",
+        "chunk r1.js: changed besides naming the turntable's chunk",
         "html index.html: changed",
+      ],
+    ],
+    [
+      "another importer renamed in place of the Range client",
+      B(
+        {
+          "a.js": "shared",
+          "t2.js": "turn data-cube 2",
+          "r1.js": R("t1.js"),
+          "u2.js": 'other load("t2.js")',
+        },
+        { "index.html": '<script src="r1.js"></script>' }
+      ),
+      ["chunk u1.js: only in the base", "chunk u2.js: only in the head"],
+    ],
+    [
+      "the Range client in two chunks",
+      B(
+        {
+          ...Object.fromEntries(base.chunks),
+          "r9.js": R("t1.js"),
+        },
+        Object.fromEntries(base.html)
+      ),
+      [
+        "the Range client: in 1 base and 2 head chunks, not one each",
+        "chunk r9.js: only in the head",
       ],
     ],
     [
