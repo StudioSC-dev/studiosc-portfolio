@@ -13,6 +13,10 @@ const FACES = [
   "rotateX(-90deg)",
 ] as const;
 
+/** How far into its turn (ms) the cube's animation is. */
+const angle = (turn: Animation) =>
+  Number(turn.currentTime) - Number(turn.effect?.getTiming().delay ?? 0);
+
 /**
  * The turntable scene (range-light-desktop, range-phone): a six-face CSS cube
  * that turns once every 14 seconds, only while its plate is open and playing.
@@ -29,18 +33,20 @@ export default function Turntable({ variant, active }: LabDemoProps) {
   const [run, setRun] = useState({ active, from: 0 });
   if (run.active !== active) setRun({ active, from: paused ? held : 0 });
   // A pause takes hold a frame after the click: the angle is read once it
-  // has, so an opened plate starts exactly where the cube stopped.
+  // has, so an opened plate starts exactly where the cube stopped. Until
+  // then the angle at the click stands; a plate closed first cancels the
+  // turn, and with it the pause.
   useEffect(() => {
     if (!paused || !active) return;
     const [turn] = cube.current?.getAnimations() ?? [];
     if (!turn) return;
     let live = true;
-    turn.ready.then(() => {
-      if (live)
-        setHeld(
-          Number(turn.currentTime) - Number(turn.effect?.getTiming().delay ?? 0)
-        );
-    });
+    turn.ready.then(
+      () => {
+        if (live) setHeld(angle(turn));
+      },
+      () => {}
+    );
     return () => {
       live = false;
     };
@@ -90,7 +96,11 @@ export default function Turntable({ variant, active }: LabDemoProps) {
       <button
         type="button"
         aria-pressed={paused}
-        onClick={() => setPaused(!paused)}
+        onClick={() => {
+          const [turn] = cube.current?.getAnimations() ?? [];
+          if (!paused && turn) setHeld(angle(turn));
+          setPaused(!paused);
+        }}
         className={`absolute bottom-3 min-h-10 appearance-none rounded-[6px] border border-[var(--frag-turntable-control-line)] bg-[var(--frag-turntable-stage)] px-[0.875rem] text-[0.875rem] leading-5 font-semibold text-[var(--frag-turntable-control-ink)] ${phone ? "left-1/2 -translate-x-1/2" : "right-3"}`}
       >
         {paused ? "Play" : "Pause"}
