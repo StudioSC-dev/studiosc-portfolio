@@ -659,6 +659,7 @@ const SCOPE = [
   "e2e/real-plates.spec.ts",
   "e2e/people.spec.ts",
   "e2e/photo-bundle.spec.ts",
+  "docs/tickets/PRV-11.md",
   SECTIONS,
   MERGED,
 ];
