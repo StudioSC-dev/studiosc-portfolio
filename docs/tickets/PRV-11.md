@@ -69,3 +69,14 @@ PRV-11
      width that no board draws is skipped and listed in the PR for QA. The named scenario verifies that no
      section-map row still points to `/preview/home`. T: `home.spec.ts › PRV-11 fidelity rows`.
   10. On the audited production build, remeasure first-load JavaScript for `/` and `/work` using PRV-1's Chromium method. Each corresponding `current` entry in `perf-baseline.json` equals the measured byte count. Preserve `original` and update `measured_sha` under the inherited PR binding rule. T: `home.spec.ts › recorded JS matches measurements` for byte equality and `guards.spec.ts › JS within baseline` for the ceiling and PR binding.
+
+## Amendment (orchestrator, 2026-12-07)
+
+- **Why:** the cutover removes `/preview/home` and the pre-cutover flag, so specs that still assert them fail for a
+  reason this ticket causes. They are retargeted under the same rule as `range.spec.ts`, `lab.spec.ts` and
+  `outcomes.spec.ts`.
+- **Change:** the Files scope bullet also allows `e2e/real-plates.spec.ts` and any of `e2e/people.spec.ts`,
+  `e2e/photo-bundle.spec.ts`, `e2e/holly.spec.ts` and `e2e/cv.spec.ts` that assert `/preview/home` or the
+  pre-cutover flag. In each, continuing coverage is retargeted to `/`, preview-only assertions are replaced with the
+  cutover checks, and existing behaviour coverage is preserved. No other line of those specs changes.
+- **AC8 extended:** `home.spec.ts › changes stay within PRV-11 scope` allows exactly those specs and no wider.
