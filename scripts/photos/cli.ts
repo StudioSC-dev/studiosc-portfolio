@@ -136,6 +136,17 @@ function snippet(photos: { variants: Variant[] }[]): string {
   return `<Gallery>\n${lines.join("\n")}\n</Gallery>\n`;
 }
 
+/** Staging and backup folders a stopped run can leave beside a post folder. */
+function leftoverNames(parent: string, slug: string): string[] {
+  try {
+    return readdirSync(parent)
+      .filter((name) => name.startsWith(`.${slug}.new-`))
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
 export async function runPhotos(options: RunOptions): Promise<number> {
   const { cwd, args, out, err } = options;
   const check = options.check ?? checkImage;
@@ -234,8 +245,11 @@ export async function runPhotos(options: RunOptions): Promise<number> {
       closeSync(openSync(lock, "wx"));
       lockHeld = true;
     } catch {
+      const left = [`.${slug}.photos-lock`, ...leftoverNames(parent, slug)];
       return refuse(
-        `another run is publishing ${POST_PUBLIC}/${slug} (or one stopped early): if none is running, delete ${POST_PUBLIC}/.${slug}.photos-lock and run this again`
+        `another run is publishing ${POST_PUBLIC}/${slug} (or one stopped early): if none is running, delete ${left
+          .map((name) => `${POST_PUBLIC}/${name}`)
+          .join(", ")} and run this again`
       );
     }
 
