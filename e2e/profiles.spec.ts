@@ -773,13 +773,15 @@ function cvFixture(ready: Record<Person, boolean>): string {
   const file = path.join(dir, "content/people.ts");
   let source = readFileSync(file, "utf8");
   for (const id of PERSONS) {
-    const was = `cv: { path: "/cv/${id}.pdf", ready: false }`;
+    // The shipped state is ready (PRV-19); an unready fixture turns it off.
+    const was = `cv: { path: "/cv/${id}.pdf", ready: true }`;
     expect(source, id).toContain(was);
-    if (ready[id]) {
+    if (!ready[id]) {
       source = source.replace(
         was,
-        `cv: { path: "/cv/${id}.pdf", ready: true }`
+        `cv: { path: "/cv/${id}.pdf", ready: false }`
       );
+    } else {
       mkdirSync(path.join(dir, "public/cv"), { recursive: true });
       writeFileSync(
         path.join(dir, "public/cv", `${id}.pdf`),
@@ -825,8 +827,8 @@ test("no stale CVs", async ({ browser, request, baseURL }, testInfo) => {
     );
   }
 
-  // Both CVs unready (the build under test): no Download CV, and the one
-  // /cv/ link on each profile is the Highlights line, to its own route.
+  // Both CVs ready (the build under test, PRV-19): each profile shows
+  // Download CV in its header and the Highlights line, both to its own PDF.
   const context = await browser.newContext();
   try {
     const page = await context.newPage();
@@ -841,16 +843,17 @@ test("no stale CVs", async ({ browser, request, baseURL }, testInfo) => {
           }))
         );
         expect(links, `/${id} at ${width}`).toEqual([
+          { text: DOWNLOAD, href: personOf(id).cv.path, inHighlights: false },
           { text: HISTORY, href: personOf(id).cv.path, inHighlights: true },
         ]);
-        await expect(page.getByText(DOWNLOAD)).toHaveCount(0);
       }
   } finally {
     await context.close();
   }
 
-  // Fixtures: Seth alone ready, Christine alone ready, both ready.
+  // Fixtures: neither ready, Seth alone ready, Christine alone ready, both ready.
   const cases: Record<Person, boolean>[] = [
+    { seth: false, christine: false },
     { seth: true, christine: false },
     { seth: false, christine: true },
     { seth: true, christine: true },
