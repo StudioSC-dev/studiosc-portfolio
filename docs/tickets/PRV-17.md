@@ -107,6 +107,10 @@ PRV-17
 11. **Currency.** Amounts cover symbols, ISO codes before or after a number, currency words, thousands and decimal separators in either convention, and extra spaces; the PR body lists every amount, repeats included.
 12. **Privacy guidance.** SKILL.md has a "Privacy first" section before photos and drafting, including the CV-level client exception, and tells the agent not to relay a failed command's output or original paths.
 
+13. **Final fix pass.** Diagnostics now name a file only by role (`post`, `manifest`, `photos`, `photo-<n>` in name order) and never print text from a file, a file name or the slug; the image-metadata message is fixed text. The hand-off hashes every file at validation, re-checks the hashes after the build, fetches `origin main` with an explicit refspec and `--no-tags`, branches from the fetched commit, neutralises `push.followTags`, mirror and prune settings on the command line, verifies the staged and committed blobs, pushes one explicit refspec and confirms the remote ref equals the commit. A refusal after the branch is made removes the local branch. A commit hook that changes bytes now stops the hand-off; format the file first.
+14. **Manifest and encoding.** A file is publishable only if it is a `.webp` listed in this post's `photos.json` with whole-number dimensions and it exists; a listed variant that is missing fails. The draft and the manifest must be plain UTF-8 with no NUL byte (rule `encoding`), so a NUL cannot switch the text checks off. The folder and manifest types are checked with `lstat` before anything is read, so a linked manifest or a dangling folder link fails.
+15. **Images and currency.** The first definition of a reference label wins; an image element that repeats or spreads a property fails; `todo` in any case anywhere in alt text or a caption fails (stricter than PRV-16 on purpose). Currency adds suffix symbols (`24 €`), more ISO codes (`500 RUB`), regional dollar prefixes (`US$ 24`) and magnitude words (`12.5 million dollars`); the list is a fixed bounded regex.
+
 ## Plants
 
 Each check was shown failing against broken code, then the code was restored (logs in the writer's scratch folder, run with the build-less config; the passing run is the full PR-mode run).
@@ -137,3 +141,16 @@ Fix-round plants (each fails its test on the broken code, then restored):
 - W11 AC1, AC7: the Photos step's "skip" wording removed; the "keep a supplied date and projectSlug" sentence removed; a failed build ignored on a non-dry run. The untracked-original check and the `gh` shim on `PATH` have no plant: the first inspects the whole checkout after the photo command, the second changes only the test harness.
 - W12 AC3, AC6: denylist rule and schema categories hard-coded in the script.
 - W13 AC10: navigation compared only for 200 responses (the 404 page count assertion fails).
+
+Final-pass plants (each fails its test on the broken code, then restored; logs `plant3-<id>.log`):
+
+- D1 AC8: the image-metadata message echoes the checker's own text. D2: the post is named by its path. D3: a failed fetch echoes the remote URL. D4: files are named by their paths.
+- H1 AC9: the post-build hash re-check removed (a build that rewrites the draft is published). H2: the blob comparison removed (a clean filter changes the staged bytes). H3: the commit's file-list check removed (a hook adds a file).
+- G1 AC9: the base taken from the local `origin/main` instead of the fetched commit. G2: `push.followTags` left on and `--no-follow-tags` removed.
+- M1 AC5: the manifest accepts any listed file, not only `.webp`. M2: a missing listed variant ignored.
+- N1 AC3: a NUL byte in the draft accepted. N2: invalid UTF-8 accepted.
+- L1 AC2: a dangling photo-folder link treated as absent. L2: the manifest opened before its type is checked.
+- U1 AC4: the last definition of a reference label used. U2: duplicate or spread image properties accepted. U3: `todo` matched only at the start.
+- X1 to X4 AC8: `million`, `RUB`, suffix symbols and the `US$` prefix removed from the currency pattern.
+
+The untracked, ignored and renamed original check uses a detector shown to see an ignored, renamed copy, so it has no plant.
