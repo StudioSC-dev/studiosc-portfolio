@@ -122,7 +122,7 @@ export const PEOPLE: Person[] = [
     linkedIn: LINKEDIN.seth,
     gitHub: "https://github.com/smpalileo",
     photo: { src: "/img/seth", alt: "Seth Palileo" },
-    cv: { path: "/cv/seth.pdf", ready: false },
+    cv: { path: "/cv/seth.pdf", ready: true },
     profile: {
       headline: "Lead Software Engineer: full stack, cloud and AI",
       work: [
@@ -314,7 +314,7 @@ export const PEOPLE: Person[] = [
     linkedIn: LINKEDIN.christine,
     gitHub: "https://github.com/cdtncr",
     photo: { src: "/img/christine", alt: "Christine Nacar-Palileo" },
-    cv: { path: "/cv/christine.pdf", ready: false },
+    cv: { path: "/cv/christine.pdf", ready: true },
     profile: {
       work: [
         {

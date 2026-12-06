@@ -6701,7 +6701,12 @@ test.describe("fidelity harness", () => {
 
   test("expiry-stage variants hide only pending rows", () => {
     chromiumOnly();
-    const boards = loadBoards(BOARDS);
+    const live = loadBoards(BOARDS);
+    // Today's merged list holds every checked variant to the rules. Once the
+    // last expiring ticket has merged it has no pending rows left to read, so
+    // the scenario below is built on the pre-expiry list, whatever merges.
+    expect(expiryVariantChecks(live).problems).toEqual([]);
+    const boards = { ...live, merged: PRV30_PRE_EXPIRY_MERGED };
     const { sections, spec, deviations } = boards;
     const tickets = laterTickets(deviations, boards.merged);
     const byId = (id: string) => deviations.find((d) => d.id === id)!;
@@ -6720,7 +6725,7 @@ test.describe("fidelity harness", () => {
     // A planted wrong-stage shot (Sol's case): light/tab-finance+pre-D14
     // given the home/range shot of light/tab-finance+pre-D11+D13+D14, read
     // before any expiring ticket merges.
-    const preExpiry = { ...boards, merged: PRV30_PRE_EXPIRY_MERGED };
+    const preExpiry = boards;
     expect(laterTickets(deviations, preExpiry.merged)).toEqual([
       "PRV-10",
       "PRV-19",
