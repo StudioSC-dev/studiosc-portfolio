@@ -1114,6 +1114,72 @@ test.describe("fidelity harness", () => {
     }
   });
 
+  /**
+   * PRV-39: the motion a gallery's photo swap leaves, as "key direction
+   * duration". Its photos swap with `transition`, and the motion is taken
+   * before the swap's animations begin, while they run, or once they have
+   * ended. With `twice`, a first swap settles before the second, as
+   * runStepsAtRest does.
+   */
+  async function swapMotion(
+    browser: Browser,
+    transition: string,
+    wait: "none" | "frames" | "end",
+    twice: boolean
+  ): Promise<string[]> {
+    const img = (id: string, off: boolean) =>
+      `<img id="${id}"${off ? ' class="off"' : ""} alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">`;
+    const page = await framePage(
+      browser,
+      `<style>img{position:absolute;inset:0;width:40px;height:40px;transition:${transition}}.off{opacity:0}</style>` +
+        `<section id="r"><figure style="position:relative;height:80px">${img("z", true)}${img("a", false)}${img("b", true)}${img("c", true)}</figure></section>`
+    );
+    try {
+      const motion = await page.evaluate(
+        async ({ row, keys, wait, twice }) => {
+          const f = (
+            window as unknown as {
+              __fidelity: {
+                motionStart(): void;
+                motionSweep(): void;
+                settle(): Promise<void>;
+                motionTake(s: unknown): Motion[];
+              };
+            }
+          ).__fidelity;
+          const frame = () => new Promise((r) => requestAnimationFrame(r));
+          const swap = (from: string, to: string) => {
+            document.getElementById(from)!.classList.add("off");
+            document.getElementById(to)!.classList.remove("off");
+          };
+          f.motionStart();
+          swap("a", "b");
+          if (twice) {
+            await frame();
+            f.motionSweep();
+            await f.settle();
+            swap("b", "c");
+          }
+          if (wait === "frames") for (let i = 0; i < 3; i++) await frame();
+          if (wait === "end") {
+            await Promise.all(document.getAnimations().map((a) => a.finished));
+            await frame();
+          }
+          return f.motionTake({ rows: [row], keys });
+        },
+        {
+          row: { id: "r", selector: "#r", exclude: [], named: [] },
+          keys: FRAME_KEYS,
+          wait,
+          twice,
+        }
+      );
+      return motion.map((m) => `${m.key} ${m.direction} ${m.duration}`);
+    } finally {
+      await page.close();
+    }
+  }
+
   for (const [swaps, expected] of [
     ["one swap", ["image:0 fade-out 200", "image:1 fade-in 200"]],
     [
@@ -1143,62 +1209,13 @@ test.describe("fidelity harness", () => {
         // the photo that swap faded out has ended hidden on every host, so
         // it is no key and its fade goes to the frame. The idle photo,
         // hidden with no fade, is no key either.
-        const img = (id: string, off: boolean) =>
-          `<img id="${id}"${off ? ' class="off"' : ""} alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">`;
-        const page = await framePage(
+        const got = await swapMotion(
           browser,
-          "<style>img{position:absolute;inset:0;width:40px;height:40px;transition:opacity 200ms}.off{opacity:0}</style>" +
-            `<section id="r"><figure style="position:relative;height:80px">${img("z", true)}${img("a", false)}${img("b", true)}${img("c", true)}</figure></section>`
+          "opacity 200ms",
+          wait,
+          swaps !== "one swap"
         );
-        try {
-          const motion = await page.evaluate(
-            async ({ row, keys, wait, twice }) => {
-              const f = (
-                window as unknown as {
-                  __fidelity: {
-                    motionStart(): void;
-                    motionSweep(): void;
-                    settle(): Promise<void>;
-                    motionTake(s: unknown): Motion[];
-                  };
-                }
-              ).__fidelity;
-              const frame = () => new Promise((r) => requestAnimationFrame(r));
-              const swap = (from: string, to: string) => {
-                document.getElementById(from)!.classList.add("off");
-                document.getElementById(to)!.classList.remove("off");
-              };
-              f.motionStart();
-              swap("a", "b");
-              if (twice) {
-                await frame();
-                f.motionSweep();
-                await f.settle();
-                swap("b", "c");
-              }
-              if (wait === "frames") for (let i = 0; i < 3; i++) await frame();
-              if (wait === "end") {
-                await Promise.all(
-                  document.getAnimations().map((a) => a.finished)
-                );
-                await frame();
-              }
-              return f.motionTake({ rows: [row], keys });
-            },
-            {
-              row: { id: "r", selector: "#r", exclude: [], named: [] },
-              keys: FRAME_KEYS,
-              wait,
-              twice: swaps !== "one swap",
-            }
-          );
-          const got = motion.map(
-            (m) => `${m.key} ${m.direction} ${m.duration}`
-          );
-          expect(got).toEqual(expected);
-        } finally {
-          await page.close();
-        }
+        expect(got).toEqual(expected);
       });
 
   test("a frame's copy is left out, root or not", async ({ browser }) => {
