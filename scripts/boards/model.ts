@@ -314,14 +314,19 @@ export interface Capture {
 
 /**
  * A rows-omitted row as a reference records it: the deviation, the section
- * it was signed for, its row selector and marker, and the paths of the rows
- * it left out.
+ * it was signed for and that section's board element, its row selector and
+ * marker, the hash of the signed register line (registerHash in plan.ts),
+ * the path from the section's element to each list its rows were in, and
+ * the paths of the rows it left out.
  */
 export interface RowsOmittedRecord {
   id: string;
   section: string;
+  root: string;
   selector: string;
   marker: string;
+  register: string;
+  lists: string[];
   rows: string[];
 }
 

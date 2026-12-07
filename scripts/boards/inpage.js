@@ -1322,16 +1322,21 @@
      * scripts/boards/plan.ts), once a state is reached and before reduce.
      * Each entry names its section's board element (`root`, one element),
      * a row selector (a list and its rows, joined by `>`), the other
-     * sections the board draws here, and `marks`: each path of the board's
-     * data with its marker. The selector's matches within the section are
-     * the rows. Each must be one of its list's repeated rows: its whole
-     * chain inside the section and outside every other section, and every
-     * element its list holds a match too (so no wrapper, and no part of a
-     * row, is one). Each row's links, read as rowPath in plan.ts reads them,
-     * name exactly one entry of the data, and no two rows name the same
-     * one. Each row whose entry holds the marker true is left out with its
-     * space. Anything else throws, naming the deviation. Returns, per entry,
-     * what it was and the paths of the rows it left out.
+     * sections the board draws here, the other elements the harness tracks
+     * (`tracked`, each within its row's element), the paths a row may
+     * credit, and `marks`: each path of the board's data with its marker.
+     * The selector's matches within the section are the rows. Each must be
+     * one of its list's repeated project rows: its whole chain inside the
+     * section; neither inside another section nor holding one, nor holding
+     * a tracked element; and every element its list holds a match too (so
+     * no wrapper, and no part of a row, is one). Each row's links, read as
+     * rowPath in plan.ts reads them, name exactly one entry of the data,
+     * every one of them that entry or a credit, and no two rows name the
+     * same entry. Each row whose entry holds the marker true is left out
+     * with its space. Anything else throws, naming the deviation. Returns,
+     * per entry, what it was (the section's root and the signed line's hash
+     * with it), the path of each list from the root, and the paths of the
+     * rows it left out.
      */
     omitRows(spec) {
       const pathOf = (href) => {
@@ -1362,8 +1367,21 @@
           stop(`${entry.selector} matches no row in ${entry.section}`);
         const depth = entry.selector.split(">").length - 1;
         const inner = (entry.others || []).flatMap((o) =>
-          [...root.querySelectorAll(o.board)].map((el) => [o.id, el])
+          [...root.querySelectorAll(o.board)].map((el) => [
+            `${o.id}, another section`,
+            el,
+          ])
         );
+        const held = [
+          ...inner,
+          ...(entry.tracked || []).flatMap((t) =>
+            [...document.querySelectorAll(t.within)]
+              .flatMap((w) => [...w.querySelectorAll(t.selector)])
+              .filter((el) => root.contains(el))
+              .map((el) => [t.what, el])
+          ),
+        ];
+        const credits = new Set(entry.credits || []);
         const matched = new Set(rows);
         for (const row of rows) {
           let top = row;
@@ -1373,10 +1391,10 @@
               `${entry.selector} matches a row whose list is not inside ${entry.section}`
             );
           const other = inner.find(([, el]) => el.contains(row));
-          if (other)
-            stop(
-              `${entry.selector} matches a row inside ${other[0]}, another section`
-            );
+          if (other) stop(`${entry.selector} matches a row inside ${other[0]}`);
+          const holds = held.find(([, el]) => row.contains(el));
+          if (holds)
+            stop(`${entry.selector} matches a row that holds ${holds[0]}`);
           for (const sibling of row.parentElement.children)
             if (!matched.has(sibling))
               stop(
@@ -1402,6 +1420,16 @@
                 named.length ? named.join(", ") : "no entry"
               } of the board's data, not one entry`
             );
+          const loose = links.find((a) => {
+            const p = pathOf(a.getAttribute("href"));
+            return p !== named[0] && !credits.has(p);
+          });
+          if (loose)
+            stop(
+              `${entry.selector} matches a row with a link to ${loose.getAttribute(
+                "href"
+              )}, which names neither its entry ${named[0]} nor a credit`
+            );
           if (byPath.has(named[0]))
             stop(`${entry.selector} matches two rows that name ${named[0]}`);
           byPath.set(named[0], row);
@@ -1414,11 +1442,26 @@
             row.style.setProperty("display", "none", "important");
             left.push(p);
           }
+        const pathFrom = (el) => {
+          const steps = [];
+          for (let at = el; at && at !== root; at = at.parentElement)
+            steps.unshift(
+              `${at.tagName.toLowerCase()}:nth-child(${
+                [...at.parentElement.children].indexOf(at) + 1
+              })`
+            );
+          return steps.join(" > ") || ":scope";
+        };
         return {
           id: entry.id,
           section: entry.section,
+          root: entry.root,
           selector: entry.selector,
           marker: entry.marker,
+          register: entry.register,
+          lists: [
+            ...new Set(rows.map((r) => pathFrom(r.parentElement))),
+          ].sort(),
           rows: left.sort(),
         };
       });

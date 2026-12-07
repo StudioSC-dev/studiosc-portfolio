@@ -3,10 +3,12 @@
  * check reads (for the fidelity spec). Both sides use the same plan, so a
  * reference always exists for what the check asks for.
  */
+import ts from "typescript";
 import {
   THEMES,
   activeDeviations,
   isAccepted,
+  sha256,
   stateName,
   type BoardsDir,
   type Deviation,
@@ -67,14 +69,20 @@ export interface Hide {
   /**
    * rows-omitted: the deviation's id, the section (row id) it is signed for
    * and that section's board element, the other sections the board draws
-   * here (a row inside one of them is not this section's), and the marker
-   * its rows' data holds.
+   * here (a row inside one of them, or holding one, is not this section's),
+   * the other elements the harness tracks here, each within its row's
+   * board element (a row holding one is not a project row), the marker its
+   * rows' data holds, the paths a row may credit besides its own entry, and
+   * the signed register line's hash (registerHash).
    */
   id?: string;
   section?: string;
   root?: string;
   others?: { id: string; board: string }[];
+  tracked?: { what: string; within: string; selector: string }[];
   marker?: string;
+  credits?: string[];
+  register?: string;
   /**
    * rows-omitted, added by regen from the board's markup (markRows): each
    * path the board's data names, and whether its entry holds the marker
@@ -228,9 +236,15 @@ export function omittedFor(
 
 /**
  * The markers a `rows-omitted` row may name, each with the array in the
- * board's script whose entries hold it: a boolean field of each entry.
+ * board's script whose entries hold it (a boolean field of each entry) and
+ * the paths on the board's site a row may link to besides its own entry.
  */
-export const ROW_MARKERS: Record<string, string> = { sample: "projects" };
+export const ROW_MARKERS: Record<string, { data: string; credits: string[] }> =
+  {
+    // A work row credits the people who built and tested it: their pages
+    // are the only links a row may hold besides its own project's.
+    sample: { data: "projects", credits: ["/seth", "/christine"] },
+  };
 
 /** What a `rows-omitted` row's cells must read. */
 export const ROWS_OMITTED_FORM =
@@ -317,11 +331,52 @@ export const rowsOmittedIn = (
   );
 
 /**
+ * A register row's hash: every cell of the line as the register reads it,
+ * so a reference records exactly which signed line reduced it.
+ */
+export const registerHash = (d: Deviation) =>
+  sha256(
+    JSON.stringify([
+      d.id,
+      d.section,
+      d.state,
+      d.width,
+      d.theme,
+      d.property,
+      d.board,
+      d.built,
+      d.from,
+      d.accepted,
+      d.expires,
+    ])
+  ).slice(0, 16);
+
+/**
+ * The elements the harness tracks on a board besides the sections
+ * themselves: every row's named keys and the links it opens views by, each
+ * within its row's board element.
+ */
+const trackedIn = (rows: Row[]) =>
+  rows.flatMap((r) => [
+    ...Object.entries(r.keys ?? {}).map(([name, k]) => ({
+      what: `key ${name} of ${r.id}`,
+      within: r.board,
+      selector: k.board,
+    })),
+    ...(r.links ?? []).map((l) => ({
+      what: `link ${l.selector} of ${r.id}`,
+      within: r.board,
+      selector: l.selector,
+    })),
+  ]);
+
+/**
  * The board rows the signed `rows-omitted` rows in force here leave out:
  * for each section (of `rows`, every section the board draws here) a
  * readable deviation names here, its row selector, scoped in the page to
- * that section's board element and kept out of the other sections. A row
- * that cannot be read leaves nothing out (the check names it).
+ * that section's board element and kept apart from the other sections and
+ * the elements the harness tracks. A row that cannot be read leaves nothing
+ * out (the check names it).
  */
 export function rowsOmittedFor(
   active: Deviation[],
@@ -342,7 +397,10 @@ export function rowsOmittedFor(
               others: rows
                 .filter((o) => o.id !== row.id)
                 .map((o) => ({ id: o.id, board: o.board })),
+              tracked: trackedIn(rows),
               marker: r.marker,
+              credits: ROW_MARKERS[r.marker].credits,
+              register: registerHash(d),
             },
           ]
         : [];
@@ -352,18 +410,21 @@ export function rowsOmittedFor(
 
 /**
  * The rows-omitted entries among a capture's hides, as the capture records
- * what left rows out of it (RowsOmittedRecord), without the rows.
+ * what left rows out of it (RowsOmittedRecord), without what only the
+ * rendered board tells: the lists and the rows left out.
  */
 export const rowsOmittedPlan = (
   hides: Hide[]
-): Omit<RowsOmittedRecord, "rows">[] =>
+): Omit<RowsOmittedRecord, "rows" | "lists">[] =>
   hides
     .filter((h) => h.mode === "rows-omitted")
     .map((h) => ({
       id: h.id ?? "",
       section: h.section ?? "",
+      root: h.root ?? "",
       selector: h.selector,
       marker: h.marker ?? "",
+      register: h.register ?? "",
     }));
 
 /**
@@ -384,34 +445,120 @@ export function rowPath(href: string): string | null {
   }
 }
 
+/** Array methods that change the array they are called on. */
+const MUTATORS = new Set([
+  "copyWithin",
+  "fill",
+  "pop",
+  "push",
+  "reverse",
+  "shift",
+  "sort",
+  "splice",
+  "unshift",
+]);
+
 /**
- * Where the array literal starting at `at` in `js` ends (just past its
- * closing bracket), reading double-quoted strings as JSON does, or -1.
+ * A literal value of the board's data as the script holds it: a string,
+ * number, true, false or null, or an array or object literal of those.
+ * Anything else (a spread, a computed or method property, a key given
+ * twice, a call, a name, an expression) throws `at` with why.
  */
-function arrayEnd(js: string, at: number): number {
-  if (js[at] !== "[") return -1;
-  let depth = 0;
-  for (let i = at; i < js.length; i++) {
-    const c = js[i];
-    if (c === '"') {
-      for (i++; i < js.length && js[i] !== '"'; i++) if (js[i] === "\\") i++;
-      if (i >= js.length) return -1;
-    } else if (c === "[" || c === "{") depth++;
-    else if (c === "]" || c === "}") {
-      depth--;
-      if (depth === 0) return c === "]" ? i + 1 : -1;
+function literalValue(node: ts.Expression, at: string): unknown {
+  if (ts.isStringLiteral(node)) return node.text;
+  if (ts.isNumericLiteral(node)) return Number(node.text);
+  if (
+    ts.isPrefixUnaryExpression(node) &&
+    node.operator === ts.SyntaxKind.MinusToken &&
+    ts.isNumericLiteral(node.operand)
+  )
+    return -Number(node.operand.text);
+  if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+  if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
+  if (node.kind === ts.SyntaxKind.NullKeyword) return null;
+  if (ts.isArrayLiteralExpression(node))
+    return node.elements.map((e, i) => literalValue(e, `${at}[${i}]`));
+  if (ts.isObjectLiteralExpression(node)) {
+    const out: Record<string, unknown> = {};
+    for (const prop of node.properties) {
+      const name =
+        ts.isPropertyAssignment(prop) &&
+        (ts.isIdentifier(prop.name) ||
+          ts.isStringLiteral(prop.name) ||
+          ts.isNumericLiteral(prop.name))
+          ? prop.name.text
+          : null;
+      if (name === null || !ts.isPropertyAssignment(prop))
+        throw new Error(`${at} has a property that is not a plain key: value`);
+      if (name === "__proto__" || Object.hasOwn(out, name))
+        throw new Error(`${at} gives ${name} twice or as a prototype`);
+      out[name] = literalValue(prop.initializer, `${at}.${name}`);
     }
+    return out;
   }
-  return -1;
+  throw new Error(`${at} is ${ts.SyntaxKind[node.kind]}, not a literal value`);
+}
+
+/**
+ * Whether a node is a reference to `name` (not a property name, a key or a
+ * label).
+ */
+function refersTo(node: ts.Node, name: string): boolean {
+  if (!ts.isIdentifier(node) || node.text !== name) return false;
+  const p = node.parent;
+  if (ts.isPropertyAccessExpression(p) && p.name === node) return false;
+  if (
+    (ts.isPropertyAssignment(p) ||
+      ts.isPropertyDeclaration(p) ||
+      ts.isMethodDeclaration(p) ||
+      ts.isGetAccessorDeclaration(p) ||
+      ts.isSetAccessorDeclaration(p) ||
+      ts.isPropertySignature(p)) &&
+    p.name === node
+  )
+    return false;
+  if (ts.isBindingElement(p) && p.propertyName === node) return false;
+  if (ts.isLabeledStatement(p) || ts.isBreakOrContinueStatement(p))
+    return false;
+  return true;
+}
+
+/** Whether a node declares `name`. */
+function declares(node: ts.Node, name: string): boolean {
+  if (!ts.isIdentifier(node) || node.text !== name) return false;
+  const p = node.parent;
+  return (
+    (ts.isVariableDeclaration(p) ||
+      ts.isParameter(p) ||
+      ts.isBindingElement(p) ||
+      ts.isFunctionDeclaration(p) ||
+      ts.isFunctionExpression(p) ||
+      ts.isClassDeclaration(p) ||
+      ts.isClassExpression(p) ||
+      ts.isImportClause(p) ||
+      ts.isImportSpecifier(p) ||
+      ts.isNamespaceImport(p)) &&
+    p.name === node
+  );
+}
+
+/** Whether `node` holds a reference to `name` anywhere within it. */
+function holdsRef(node: ts.Node, name: string): boolean {
+  if (refersTo(node, name) && !declares(node, name)) return true;
+  return ts.forEachChild(node, (c) => holdsRef(c, name) || undefined) ?? false;
 }
 
 /**
  * The board's row data for a marker, read from its markup as data, not
- * text: the one array its scripts declare under the marker's name (the
- * work boards' `projects`), parsed as JSON. Every entry is an object with an
- * `href` on the board's own site and the marker as `true` or `false`, and no
- * two entries name one path. Returns each path with its entry's marker;
- * anything else stops here.
+ * text: its scripts are parsed as JavaScript (the TypeScript compiler's
+ * parser), so a comment or a string is never read as code. They declare
+ * the marker's array (the work boards' `projects`) exactly once, its
+ * initializer a bare array literal of object literals whose values are
+ * literals (literalValue), and nothing changes it later: no assignment to
+ * it or into it, no update or delete, and none of its mutating methods
+ * called. Every entry has an `href` on the board's own site and the marker
+ * as `true` or `false`, and no two entries name one path. Returns each path
+ * with its entry's marker; anything else stops here.
  */
 export function boardMarks(
   html: string,
@@ -419,36 +566,83 @@ export function boardMarks(
 ): Record<string, boolean> {
   if (!Object.hasOwn(ROW_MARKERS, marker))
     throw new Error(`unknown marker ${marker}`);
-  const name = ROW_MARKERS[marker];
+  const name = ROW_MARKERS[marker].data;
   const scripts = [
     ...html
       .replace(/<!--[\s\S]*?-->/g, "")
       .matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi),
   ].map((m) => m[1]);
-  const decl = new RegExp(`\\b(?:const|let|var)\\s+${name}\\s*=\\s*`, "g");
-  const found = scripts.flatMap((js) =>
-    [...js.matchAll(decl)].map((m) => ({ js, at: m.index + m[0].length }))
-  );
-  if (found.length !== 1)
+  const decls: ts.Node[] = [];
+  const changes: string[] = [];
+  scripts.forEach((js, i) => {
+    const file = ts.createSourceFile(
+      `board-script-${i + 1}.js`,
+      js,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.JS
+    ) as ts.SourceFile & { parseDiagnostics?: ts.Diagnostic[] };
+    const bad = file.parseDiagnostics?.[0];
+    if (bad)
+      throw new Error(
+        `the board's script ${i + 1} does not parse: ${ts.flattenDiagnosticMessageText(bad.messageText, " ")}`
+      );
+    const visit = (node: ts.Node): void => {
+      if (declares(node, name)) decls.push(node.parent);
+      if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+        holdsRef(node.left, name)
+      )
+        changes.push(`an assignment (${node.getText(file)})`);
+      if (
+        (ts.isPrefixUnaryExpression(node) ||
+          ts.isPostfixUnaryExpression(node)) &&
+        (node.operator === ts.SyntaxKind.PlusPlusToken ||
+          node.operator === ts.SyntaxKind.MinusMinusToken) &&
+        holdsRef(node.operand, name)
+      )
+        changes.push(`an update (${node.getText(file)})`);
+      if (ts.isDeleteExpression(node) && holdsRef(node.expression, name))
+        changes.push(`a delete (${node.getText(file)})`);
+      if (
+        (ts.isForOfStatement(node) || ts.isForInStatement(node)) &&
+        !ts.isVariableDeclarationList(node.initializer) &&
+        holdsRef(node.initializer, name)
+      )
+        changes.push(`a loop that assigns it`);
+      if (
+        ts.isCallExpression(node) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        refersTo(node.expression.expression, name) &&
+        MUTATORS.has(node.expression.name.text)
+      )
+        changes.push(`a call to ${node.expression.name.text}`);
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+  });
+  if (decls.length !== 1)
     throw new Error(
-      `the board's scripts declare ${name} ${found.length} times, not once`
+      `the board's scripts declare ${name} ${decls.length} times, not once`
     );
-  const { js, at } = found[0];
-  const end = arrayEnd(js, at);
-  let data: unknown = null;
-  try {
-    data = end < 0 ? null : JSON.parse(js.slice(at, end));
-  } catch {
-    data = null;
-  }
-  if (!Array.isArray(data))
-    throw new Error(`the board's ${name} is not a JSON array`);
+  if (changes.length)
+    throw new Error(
+      `the board's scripts change ${name} after declaring it: ${changes[0]}`
+    );
+  const decl = decls[0];
+  const init = ts.isVariableDeclaration(decl) ? decl.initializer : undefined;
+  if (!init || !ts.isArrayLiteralExpression(init))
+    throw new Error(
+      `the board's ${name} is ${init ? ts.SyntaxKind[init.kind] : "not set by its declaration"}, not a bare array literal`
+    );
   const out: Record<string, boolean> = {};
   const at0: Record<string, number> = {};
-  data.forEach((e: unknown, i) => {
-    if (typeof e !== "object" || e === null || Array.isArray(e))
-      throw new Error(`${name}[${i}] is not an object`);
-    const entry = e as Record<string, unknown>;
+  init.elements.forEach((el, i) => {
+    if (!ts.isObjectLiteralExpression(el))
+      throw new Error(`${name}[${i}] is not an object literal`);
+    const entry = literalValue(el, `${name}[${i}]`) as Record<string, unknown>;
     const p = typeof entry.href === "string" ? rowPath(entry.href) : null;
     if (p === null)
       throw new Error(`${name}[${i}] has no href on the board's own site`);

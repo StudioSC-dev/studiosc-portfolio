@@ -77,6 +77,7 @@ import {
 } from "./model";
 import {
   ROWS_OMITTED_FORM,
+  boardMarks,
   boardThemes,
   hiddenFor,
   pendingFor,
@@ -87,25 +88,36 @@ import {
   rowsOmittedProblem,
 } from "./plan";
 
-type RowsOmittedUse = Omit<RowsOmittedRecord, "rows">;
+type RowsOmittedUse = Omit<RowsOmittedRecord, "rows" | "lists">;
 
-/** A list of rows-omitted rows as one comparable value. */
-const usesKey = (uses: RowsOmittedUse[]) =>
+/**
+ * A list of rows-omitted rows as one comparable value: each row's id, its
+ * section and that section's board element, its selector and marker, and
+ * the hash of its signed register line.
+ */
+export const usesKey = (uses: RowsOmittedUse[]) =>
   JSON.stringify(
     uses
-      .map(({ id, section, selector, marker }) => [
+      .map(({ id, section, root, selector, marker, register }) => [
         id,
         section,
+        root,
         selector,
         marker,
+        register,
       ])
       .sort()
   );
 
 /** A list of rows-omitted rows as a failure reads it. */
-const usesSay = (uses: RowsOmittedUse[]) =>
+export const usesSay = (uses: RowsOmittedUse[]) =>
   uses.length
-    ? uses.map((u) => `${u.id} in ${u.section}`).join(", ")
+    ? uses
+        .map(
+          (u) =>
+            `${u.id} in ${u.section} at ${u.root}, register line ${u.register}`
+        )
+        .join("; ")
     : "no rows-omitted row";
 
 /**
@@ -866,6 +878,8 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
   /** The site's posts, /blog/<slug>, from its content beside the boards. */
   const posts = sitePosts(opts.dir);
   const totals = new Map<string, number | null>();
+  /** Each board's row data per marker (rows-omitted), or why it is unread. */
+  const marksBy = new Map<string, Record<string, boolean> | string>();
 
   for (const g of groups(boards, built, only, result.undrawn)) {
     const ref0 = spec.boards[g.board];
@@ -883,6 +897,19 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
     ].filter(stateOk);
     const siteBy: Record<string, Capture> = {};
     const refBy: Record<string, Capture> = {};
+    const boardMarksOf = (board: string, marker: string) => {
+      const key = `${board}|${marker}`;
+      if (!marksBy.has(key))
+        try {
+          marksBy.set(
+            key,
+            boardMarks(readFileSync(path.join(opts.dir, board), "utf8"), marker)
+          );
+        } catch (e) {
+          marksBy.set(key, (e as Error).message);
+        }
+      return marksBy.get(key)!;
+    };
     const omitPlans = rowsOmittedPlans(
       sections,
       boards,
@@ -951,9 +978,24 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
               });
           }
         // The reference was rendered with exactly the rows-omitted rows
-        // regen plans for it today: one left reduced by a row since
-        // unsigned, narrowed, expired or removed (or not yet reduced by one
-        // since signed) fails until regenerated.
+        // regen plans for its capture today, in any section of the board,
+        // and left out only rows the board's data marks: one left reduced
+        // by a row since unsigned, narrowed, expired, removed or edited, or
+        // whose section's board element has changed (or not yet reduced by
+        // one since signed) fails until regenerated. A row left out moves
+        // everything after it and shrinks every section around it, so the
+        // whole capture is stale, and every row checked from it fails,
+        // whichever rows this run checks.
+        const staleAll = (expected: string, actual: string) => {
+          for (const r of rowsHere)
+            failures.push({
+              section: r.id,
+              ...where,
+              property: "rows-omitted",
+              expected,
+              actual,
+            });
+        };
         if (typeof omitPlans === "string") {
           const named = new Set([
             ...(ref.omitted ?? []).map((u) => u.section),
@@ -961,30 +1003,33 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
               .filter((d) => d.property === "rows-omitted")
               .flatMap((d) => d.section),
           ]);
-          for (const r of rowsHere)
-            if (named.has(r.id))
-              failures.push({
-                section: r.id,
-                ...where,
-                property: "rows-omitted",
-                expected: "a reference regen can plan",
-                actual: omitPlans,
-              });
+          if (allOnBoard.some((r) => named.has(r.id)))
+            staleAll("a reference regen can plan", omitPlans);
         } else if (omitPlans) {
           const want = omitPlans.get(refKey) ?? [];
           const had = ref.omitted ?? [];
-          for (const r of rowsHere) {
-            const w = want.filter((u) => u.section === r.id);
-            const h = had.filter((u) => u.section === r.id);
-            if (usesKey(w) !== usesKey(h))
-              failures.push({
-                section: r.id,
-                ...where,
-                property: "rows-omitted",
-                expected: `a reference rendered with ${usesSay(w)}`,
-                actual: `rendered with ${usesSay(h)} (run boards:regen)`,
-              });
-          }
+          if (usesKey(want) !== usesKey(had))
+            staleAll(
+              `a reference rendered with ${usesSay(want)}`,
+              `rendered with ${usesSay(had)} (run boards:regen)`
+            );
+          else
+            for (const u of had) {
+              const marks = boardMarksOf(g.board, u.marker);
+              const off =
+                typeof marks === "string"
+                  ? marks
+                  : u.rows.find((p) => marks[p] !== true);
+              if (off !== undefined) {
+                staleAll(
+                  `${u.id} leaving out only rows the board's data marks ${u.marker}`,
+                  typeof marks === "string"
+                    ? marks
+                    : `it left out ${off} (run boards:regen)`
+                );
+                break;
+              }
+            }
         }
         // The frame rows in force here (PRV-34), by row: each compares one
         // element on each side as a frame and leaves out what is inside it.

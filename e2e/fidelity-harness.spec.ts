@@ -28,6 +28,7 @@ import {
   checkSite,
   pairName,
   stillRow,
+  usesKey,
   type Only,
 } from "../scripts/boards/check";
 import {
@@ -130,6 +131,7 @@ import {
   omittedFor,
   pendingFor,
   plannedCaptures,
+  registerHash,
   rowStates,
   rowsOmittedFor,
   rowsOmittedProblem,
@@ -8487,13 +8489,17 @@ test.describe("fidelity harness", () => {
     // The kept rows close up as the site's do: the rest of the section, row
     // by row, and the gap line to `n` all match.
     expect(signed.lines).toEqual([]);
-    // The capture records the row and what it left out.
+    // The capture records the row (its section's element and the signed
+    // line with it), the list its rows were in and what it left out.
     expect(signed.recorded).toEqual([
       {
         id: "O1",
         section: "s",
+        root: "#s",
         selector: "ol > li",
         marker: "sample",
+        register: registerHash(OMIT_ROW),
+        lists: ["ol:nth-child(3)"],
         rows: ["/work/x", "/work/y", "/work/z"],
       },
     ]);
@@ -8533,7 +8539,10 @@ test.describe("fidelity harness", () => {
         section: "s",
         root: "#s",
         others: [{ id: "n", board: "#n" }],
+        tracked: [],
         marker: "sample",
+        credits: ["/seth", "/christine"],
+        register: registerHash(OMIT_ROW),
         marks: boardMarks(html, "sample"),
       },
     ]);
@@ -8808,6 +8817,56 @@ test.describe("fidelity harness", () => {
     expect(await stops({ projects: OMIT_BOARD, nested: true })).toMatch(
       /rows-omitted O1: ol > li matches a row inside n, another section/
     );
+    // A match that holds a tracked section (the audit's case): `section >
+    // div` matches the two wrappers that are all the section holds, each
+    // naming one entry, and the marked one also holds section `n`.
+    const wrapperHtml =
+      '<section id="s"><div><h2><a href="/work/x">Project X</a></h2>' +
+      '<section id="n"><h2>More</h2><p>Another list</p></section></div>' +
+      '<div><h2><a href="/work/a">Project A</a></h2></div></section>' +
+      omitData([omitProject("x", true), omitProject("a", false)]);
+    const wrapper = {
+      ...OMIT_ROW,
+      board: "`section > div` where `sample` is true",
+    };
+    await expect(
+      omitCapture(
+        browser,
+        wrapperHtml,
+        "board",
+        markRows(rowsOmittedFor([wrapper], OMIT_ROWS, OMIT_WHERE), wrapperHtml)
+      )
+    ).rejects.toThrow(
+      /rows-omitted O1: section > div matches a row that holds n, another section/
+    );
+    // A match that holds an element the harness tracks: a key of `s`.
+    const keyed = OMIT_ROWS.map((r) =>
+      r.id === "s"
+        ? { ...r, keys: { lead: { board: ".lead", site: ".lead" } } }
+        : r
+    );
+    const keyHtml = omitHtml(swap("x", { extra: '<p class="lead">Lead</p>' }), {
+      count: "6 projects",
+    });
+    await expect(
+      omitCapture(
+        browser,
+        keyHtml,
+        "board",
+        markRows(rowsOmittedFor([OMIT_ROW], keyed, OMIT_WHERE), keyHtml)
+      )
+    ).rejects.toThrow(
+      /rows-omitted O1: ol > li matches a row that holds key lead of s/
+    );
+    // A row with a link that is neither its entry nor a credit: content
+    // that is not the project's.
+    expect(
+      await stops({
+        projects: swap("x", { extra: '<a href="/contact">Write to us</a>' }),
+      })
+    ).toMatch(
+      /rows-omitted O1: ol > li matches a row with a link to \/contact, which names neither its entry \/work\/x nor a credit/
+    );
     // The selector matches no row.
     expect(
       await stops(
@@ -8825,6 +8884,72 @@ test.describe("fidelity harness", () => {
     ).toMatch(
       /rows-omitted O1: projects\[0\] \(\/work\/a\) gives sample nothing, not true or false/
     );
+    // The board's scripts are parsed, not scanned (the audit's cases): a
+    // declaration in a comment or a string declares nothing, and an array
+    // changed on its way into the declaration, or after it, is not read.
+    const marked = '[{"href": "/work/a", "sample": true}]';
+    const read = (js: string) => {
+      try {
+        return JSON.stringify(
+          boardMarks(
+            `<script type="text/x-dc" data-dc-script>${js}</script>`,
+            "sample"
+          )
+        );
+      } catch (e) {
+        return (e as Error).message;
+      }
+    };
+    expect(read(`const projects = ${marked};`)).toBe('{"/work/a":true}');
+    const none = "the board's scripts declare projects 0 times, not once";
+    const changed = "the board's scripts change projects after declaring it: ";
+    for (const [js, why] of [
+      [`// const projects = ${marked};`, none],
+      [`/* const projects = ${marked}; */`, none],
+      [`const note = 'const projects = ${marked}';`, none],
+      [`const note = \`const projects = ${marked}\`;`, none],
+      [
+        `const projects = ${marked}.map((p) => ({ ...p, sample: false }));`,
+        "the board's projects is CallExpression, not a bare array literal",
+      ],
+      [
+        `let projects = ${marked};\nprojects = projects.map((p) => ({ ...p, sample: false }));`,
+        `${changed}an assignment (projects = projects.map((p) => ({ ...p, sample: false })))`,
+      ],
+      [
+        `const projects = ${marked};\nprojects[0].sample = false;`,
+        `${changed}an assignment (projects[0].sample = false)`,
+      ],
+      [
+        `const projects = ${marked};\nprojects.splice(0, 1, { href: "/work/a", sample: false });`,
+        `${changed}a call to splice`,
+      ],
+      [
+        `const projects = [...${marked}];`,
+        "projects[0] is not an object literal",
+      ],
+      [
+        `const projects = [{ "href": "/work/a", ...{ "sample": false } }];`,
+        "projects[0] has a property that is not a plain key: value",
+      ],
+      [
+        `const projects = [{ "href": "/work/a", ["sample"]: true }];`,
+        "projects[0] has a property that is not a plain key: value",
+      ],
+      [
+        `const projects = [{ "href": "/work/a", "sample": true, "sample": false }];`,
+        "projects[0] gives sample twice or as a prototype",
+      ],
+      [
+        `const projects = [{ "href": "/work/a", "sample": !0 }];`,
+        "projects[0].sample is PrefixUnaryExpression, not a literal value",
+      ],
+      [
+        `const projects = ${marked}; function f(projects) {}`,
+        "the board's scripts declare projects 2 times, not once",
+      ],
+    ] as [string, string][])
+      expect.soft(read(js), js).toBe(why);
     const script = (entries: string) =>
       `<script type="text/x-dc" data-dc-script>const projects = [${entries}];</script>`;
     const entries = (sample: string) =>
@@ -8846,7 +8971,9 @@ test.describe("fidelity harness", () => {
         projects: OMIT_BOARD,
         script: script(entries("true && false")),
       })
-    ).toMatch(/rows-omitted O1: the board's projects is not a JSON array/);
+    ).toMatch(
+      /rows-omitted O1: projects\[0\]\.sample is BinaryExpression, not a literal value/
+    );
     // Two entries that name one path, whatever their markers.
     for (const sample of [false, true])
       expect(
@@ -9061,40 +9188,45 @@ test.describe("fidelity harness", () => {
     browser,
   }) => {
     chromiumOnly();
-    test.setTimeout(30 * 60_000);
+    test.setTimeout(45 * 60_000);
     // AC1–AC3 end to end: a register on a copy of the fixture canvas signs
-    // a rows-omitted row for one list, in the light theme only; boards:regen
-    // renders the board in every state, theme and motion setting the rows
-    // have; the check compares the fixture site, which ships the real rows.
+    // a rows-omitted row for one list, in the light theme only, at both
+    // widths; boards:regen renders the boards in every state, theme and
+    // motion setting the rows have; the check compares the fixture site,
+    // which ships the real rows.
     const server = await startFixtureServer();
     const dir = tmp("fidelity-prv43-");
     const work = path.join(dir, "canvas");
     try {
       cpSync(CANVAS, work, { recursive: true });
-      const board = readFileSync(
-        path.join(CANVAS, "fx-desktop.dc.html"),
-        "utf8"
-      )
-        .replace("</head>", `<style>${FX_OMIT_CSS}</style>\n</head>`)
-        .replace(
-          '<section id="holly"',
-          `${fxOmitSections(FX_OMIT, FX_OMIT_NEXT)}  <section id="holly"`
-        )
-        .replace(
-          '<script src="./support.js">',
-          `${omitData(
-            [...FX_OMIT, ...FX_OMIT_NEXT].map((p) =>
-              omitProject(p.slug, p.sample)
-            )
-          )}\n<script src="./support.js">`
-        );
-      writeFileSync(path.join(work, FX_OMIT_BOARD), board);
+      const data = omitData(
+        [...FX_OMIT, ...FX_OMIT_NEXT].map((p) => omitProject(p.slug, p.sample))
+      );
+      const withOmit = (from: string) =>
+        readFileSync(path.join(CANVAS, from), "utf8")
+          .replace("</head>", `<style>${FX_OMIT_CSS}</style>\n</head>`)
+          .replace(
+            '<section id="holly"',
+            `${fxOmitSections(FX_OMIT, FX_OMIT_NEXT)}  <section id="holly"`
+          )
+          .replace(
+            '<script src="./support.js">',
+            `${data}\n<script src="./support.js">`
+          );
       const manifestFile = path.join(work, "manifest.json");
       const manifest = readJson<Manifest>(manifestFile);
-      manifest.boards[FX_OMIT_BOARD] = {
-        ...manifest.boards["fx-desktop.dc.html"],
-        sha256: sha256(board),
-      };
+      const boardFiles: Record<string, string> = {};
+      for (const [file, from] of [
+        [FX_OMIT_BOARD, "fx-desktop.dc.html"],
+        [FX_OMIT_PHONE, "fx-phone.dc.html"],
+      ]) {
+        boardFiles[file] = withOmit(from);
+        writeFileSync(path.join(work, file), boardFiles[file]);
+        manifest.boards[file] = {
+          ...manifest.boards[from],
+          sha256: sha256(boardFiles[file]),
+        };
+      }
       writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
       const sectionsFile = path.join(work, "sections.json");
       const sections = readJson<Sections>(sectionsFile);
@@ -9114,41 +9246,58 @@ test.describe("fidelity harness", () => {
           BOARDS_CACHE: path.join(dir, "cache"),
           BOARDS_RUNTIME_BASE: server.url,
         },
-        ["--board", FX_OMIT_BOARD]
+        ["--board", FX_OMIT_BOARD, "--board", FX_OMIT_PHONE]
       );
       expect(run.status, run.stderr).toBe(0);
-      // Only the captures the row is signed for leave rows out, and each
-      // records the row and the rows it left out: in the Live filter the
-      // Draft sample is hidden by the board itself, and still bound.
-      const spec = loadBoards(work).spec.boards[FX_OMIT_BOARD];
-      const recorded = Object.fromEntries(
-        Object.entries(spec.captures).map(([key, c]) => [
-          key,
-          (c.omitted ?? []).map(
-            (o) => `${o.id} ${o.section} ${o.rows.join(" ")}`
-          ),
-        ])
-      );
-      expect(recorded).toEqual({
-        "light/default": ["O1 fx/omit /work/x /work/y"],
-        "light/default-rm": ["O1 fx/omit /work/x /work/y"],
-        "light/filter-live": ["O1 fx/omit /work/x /work/y"],
-        "light/filter-live-rm": ["O1 fx/omit /work/x /work/y"],
-        "dark/default": [],
-        "dark/default-rm": [],
-        "dark/filter-live": [],
-        "dark/filter-live-rm": [],
-      });
-      // The kept rows close up: the light list is two rows shorter than the
-      // dark one, which draws every row.
-      const height = (key: string, row: string) =>
-        spec.captures[key].rows[row]!.box[3];
-      expect(height("dark/default", "fx/omit")).toBeGreaterThan(
-        height("light/default", "fx/omit")
-      );
-      expect(height("light/default", "fx/omit-next")).toBe(
-        height("dark/default", "fx/omit-next")
-      );
+      // Only the captures the row is signed for leave rows out, at each
+      // width, and each records the row, its section's element, the signed
+      // line and the rows it left out: in the Live filter the Draft sample
+      // is hidden by the board itself, and still bound.
+      const hash = registerHash(FX_OMIT_ROW);
+      for (const file of [FX_OMIT_BOARD, FX_OMIT_PHONE]) {
+        const spec = loadBoards(work).spec.boards[file];
+        const recorded = Object.fromEntries(
+          Object.entries(spec.captures).map(([key, c]) => [
+            key,
+            (c.omitted ?? []).map(
+              (o) =>
+                `${o.id} ${o.section} ${o.root} ${o.register} ${o.lists.join(",")} ${o.rows.join(" ")}`
+            ),
+          ])
+        );
+        const light = [
+          `O1 fx/omit #omit ${hash} ol:nth-child(2) /work/x /work/y`,
+        ];
+        expect(recorded, file).toEqual({
+          "light/default": light,
+          "light/default-rm": light,
+          "light/filter-live": light,
+          "light/filter-live-rm": light,
+          "dark/default": [],
+          "dark/default-rm": [],
+          "dark/filter-live": [],
+          "dark/filter-live-rm": [],
+        });
+        // The kept rows close up: the light list (and its parent) is two
+        // rows shorter than the dark one, which draws every row, and the
+        // light list renders the real rows alone.
+        const row = (key: string, id: string) => spec.captures[key].rows[id]!;
+        for (const id of ["fx/omit", "fx/omit-page"])
+          expect(
+            row("dark/default", id).box[3],
+            `${file} ${id}`
+          ).toBeGreaterThan(row("light/default", id).box[3]);
+        expect(row("light/default", "fx/omit-next").box[3], file).toBe(
+          row("dark/default", "fx/omit-next").box[3]
+        );
+        const copy = row("light/default", "fx/omit").copy;
+        for (const kept of ["Project A", "Project B", "Project C"])
+          expect(copy, `${file} ${kept}`).toContain(kept);
+        for (const gone of ["Project X", "Project Y"]) {
+          expect(copy, `${file} ${gone}`).not.toContain(gone);
+          expect(row("dark/default", "fx/omit").copy, file).toContain(gone);
+        }
+      }
       // Every other board's references are as committed.
       for (const other of Object.keys(loadBoards(CANVAS).spec.boards))
         expect(loadBoards(work).spec.boards[other], other).toEqual(
@@ -9165,10 +9314,10 @@ test.describe("fidelity harness", () => {
         css: FX_OMIT_CSS + css,
       });
       const real = FX_OMIT.filter((p) => !p.sample);
-      const check = async (
-        only: Partial<Only>,
-        boards: Partial<Pick<BoardsDir, "deviations" | "merged">> = {}
-      ) =>
+      type Override = Partial<
+        Pick<BoardsDir, "deviations" | "merged" | "sections">
+      >;
+      const check = async (only: Partial<Only>, boards: Override = {}) =>
         (
           await checkSite({
             dir: work,
@@ -9182,24 +9331,96 @@ test.describe("fidelity harness", () => {
             ...(Object.keys(boards).length ? { boards } : {}),
           })
         ).failures.map(describeFailure);
-      // AC1: in the light theme, every state and both motion settings, the
-      // site's real rows pass, and the next list (its own sample shipped)
-      // with them.
+      const omitLinesOf = (lines: string[]) =>
+        lines.filter((l) => l.includes("rows-omitted"));
+      // AC1: in the light theme, every state and both motion settings, at
+      // each width, the site's real rows pass, the next list (its own
+      // sample shipped) and the parent with them.
       server.setDrift(site(real, FX_OMIT_NEXT));
-      expect(await check({ themes: ["light"] })).toEqual([]);
-      // AC2: the dark theme is not signed: its reference draws every row,
-      // and the same site fails there.
       expect(
-        (
-          await check({ themes: ["dark"], states: ["default"], rm: false })
-        ).some((l) => l.startsWith("fx/omit [default, 1440, dark] "))
-      ).toBe(true);
+        await check({
+          themes: ["light"],
+          widths: ["1440", "390"],
+          rows: ["fx/omit-page", "fx/omit", "fx/omit-next"],
+        })
+      ).toEqual([]);
+      // AC2: the dark theme is not signed: its reference draws every row,
+      // and the same site fails there, at each width.
+      const dark = await check({
+        themes: ["dark"],
+        widths: ["1440", "390"],
+        states: ["default"],
+        rm: false,
+      });
+      for (const width of ["1440", "390"])
+        expect(
+          dark.some((l) => l.startsWith(`fx/omit [default, ${width}, dark] `)),
+          width
+        ).toBe(true);
       // AC2: a reference regen reduced fails once the row no longer applies
-      // there: unsigned, expired, narrowed or removed. The check reads what
-      // regen would plan today, not the reduced reference.
-      const stale = (state: string) =>
-        `fx/omit [${state}, 1440, light] rows-omitted: expected a reference rendered with no rows-omitted row, got rendered with O1 in fx/omit (run boards:regen)`;
+      // there: unsigned, expired, narrowed or removed, in every section
+      // checked from it. The check reads what regen would plan today, not
+      // the reduced reference.
+      const say = (d: Deviation | null, root = "#omit") =>
+        d
+          ? `O1 in fx/omit at ${root}, register line ${registerHash(d)}`
+          : "no rows-omitted row";
+      const stale = (
+        state: string,
+        want: string,
+        had = say(FX_OMIT_ROW),
+        rows = ["fx/omit", "fx/omit-next"]
+      ) =>
+        rows.map(
+          (r) =>
+            `${r} [${state}, 1440, light] rows-omitted: expected a reference rendered with ${want}, got rendered with ${had} (run boards:regen)`
+        );
       const light = { themes: ["light" as Theme], rm: false };
+      // A parent-only check (the audit's case): the parent's boxes were
+      // measured from the reduced capture, so once its child's row is
+      // revoked the parent fails too; with the row signed it passes.
+      const parent = { ...light, rows: ["fx/omit-page"], states: ["default"] };
+      expect(await check(parent)).toEqual([]);
+      expect(omitLinesOf(await check(parent, { deviations: [] }))).toEqual(
+        stale("default", say(null), say(FX_OMIT_ROW), ["fx/omit-page"])
+      );
+      // The section's board element remapped (the audit's case): the same
+      // row, selector and marker would leave rows out of another list, so
+      // the reference is stale.
+      const remapped = {
+        ...sections,
+        rows: sections.rows.map((r) =>
+          r.id === "fx/omit" ? { ...r, board: "#omit-next" } : r
+        ),
+      };
+      expect(
+        omitLinesOf(
+          await check({ ...light, states: ["default"] }, { sections: remapped })
+        )
+      ).toEqual(stale("default", say(FX_OMIT_ROW, "#omit-next")));
+      expect(
+        usesKey([
+          {
+            id: "O1",
+            section: "s",
+            root: "#first-list",
+            selector: "ol > li",
+            marker: "sample",
+            register: hash,
+          },
+        ])
+      ).not.toBe(
+        usesKey([
+          {
+            id: "O1",
+            section: "s",
+            root: "#second-list",
+            selector: "ol > li",
+            marker: "sample",
+            register: hash,
+          },
+        ])
+      );
       for (const [why, boards] of [
         ["unsigned", { deviations: [{ ...FX_OMIT_ROW, accepted: "" }] }],
         [
@@ -9210,38 +9431,56 @@ test.describe("fidelity harness", () => {
           },
         ],
         ["removed", { deviations: [] }],
-      ] as [string, Partial<Pick<BoardsDir, "deviations" | "merged">>][])
-        expect(
-          (await check(light, boards)).filter((l) =>
-            l.includes("rows-omitted")
-          ),
-          why
-        ).toEqual([stale("default"), stale("filter-live")]);
+      ] as [string, Override][])
+        expect(omitLinesOf(await check(light, boards)), why).toEqual([
+          ...stale("default", say(null)),
+          ...stale("filter-live", say(null)),
+        ]);
+      // Narrowed: where it no longer applies, and where it does, since the
+      // reference records the line it was signed under.
+      const narrowed = { ...FX_OMIT_ROW, state: ["default", "default-rm"] };
       expect(
-        (
-          await check(light, {
-            deviations: [{ ...FX_OMIT_ROW, state: ["default", "default-rm"] }],
-          })
-        ).filter((l) => l.includes("rows-omitted"))
-      ).toEqual([stale("filter-live")]);
+        omitLinesOf(await check(light, { deviations: [narrowed] }))
+      ).toEqual([
+        ...stale("default", say(narrowed)),
+        ...stale("filter-live", say(null)),
+      ]);
       // A row signed since the reference was made fails until regenerated.
+      const since = { ...FX_OMIT_ROW, id: "O2", section: ["fx/omit-next"] };
       expect(
-        (
-          await check(light, {
-            deviations: [
-              FX_OMIT_ROW,
-              { ...FX_OMIT_ROW, id: "O2", section: ["fx/omit-next"] },
-            ],
-          })
-        ).filter((l) => l.includes("rows-omitted"))
+        omitLinesOf(await check(light, { deviations: [FX_OMIT_ROW, since] }))
       ).toEqual(
-        ["default", "filter-live"].map(
-          (s) =>
-            `fx/omit-next [${s}, 1440, light] rows-omitted: expected a reference rendered with O2 in fx/omit-next, got rendered with no rows-omitted row (run boards:regen)`
+        ["default", "filter-live"].flatMap((s) =>
+          stale(
+            s,
+            `${say(FX_OMIT_ROW)}; O2 in fx/omit-next at #omit-next, register line ${registerHash(since)}`
+          )
         )
       );
+      // The rows a reference left out must be rows the board's data marks:
+      // data changed under it (its pin aside) fails until regenerated.
+      const boardFile = path.join(work, FX_OMIT_BOARD);
+      const unmarked = boardFiles[FX_OMIT_BOARD].replace(
+        '{"name":"Project X","href":"/work/x","sample":true}',
+        '{"name":"Project X","href":"/work/x","sample":false}'
+      );
+      expect(unmarked).not.toBe(boardFiles[FX_OMIT_BOARD]);
+      writeFileSync(boardFile, unmarked);
+      try {
+        expect(
+          omitLinesOf(await check({ ...light, states: ["default"] }))
+        ).toEqual(
+          ["fx/omit", "fx/omit-next"].map(
+            (r) =>
+              `${r} [default, 1440, light] rows-omitted: expected O1 leaving out only rows the board's data marks sample, got it left out /work/x (run boards:regen)`
+          )
+        );
+      } finally {
+        writeFileSync(boardFile, boardFiles[FX_OMIT_BOARD]);
+      }
       // AC3: a kept row that differs still fails, and the next section's gap
-      // is still checked.
+      // is still checked: moved down by a margin outside it, its own box
+      // unchanged, it fails on the gap after `fx/omit` alone.
       server.setDrift(
         site(
           real.map((p) => (p.slug === "c" ? { ...p, slug: "d" } : p)),
@@ -9254,13 +9493,16 @@ test.describe("fidelity harness", () => {
         )
       ).toBe(true);
       server.setDrift(
-        site(real, FX_OMIT_NEXT, " #omit-next { padding-top: 40px; }")
+        site(real, FX_OMIT_NEXT, " #omit-next { margin-top: 40px; }")
       );
       const gap = await check({ ...light, states: ["default"] });
-      expect(
-        gap.some((l) => l.includes("fx/omit-next")),
-        gap.join("\n")
-      ).toBe(true);
+      const gapLine = gap.find((l) =>
+        l.startsWith("fx/omit-next [default, 1440, light] gap after fx/omit: ")
+      );
+      expect(gapLine, gap.join("\n")).toBeDefined();
+      const [, was, now] =
+        /expected (-?[\d.]+), got (-?[\d.]+)$/.exec(gapLine!) ?? [];
+      expect(Number(now) - Number(was), gapLine).toBeCloseTo(40, 0);
       // A site that drops a real row fails too: only marked rows are left
       // out.
       server.setDrift(
@@ -11687,9 +11929,9 @@ async function omitLines(
 /**
  * The fixture canvas's work list for the regen scenario (PRV-43): a list of
  * projects in a section of its own (`fx/omit`) and a second list in the
- * same markup after it (`fx/omit-next`), each row filtered by the canvas's
- * own Live and Draft buttons. The board draws every project; the site
- * ships the real ones.
+ * same markup after it (`fx/omit-next`), both in one parent section
+ * (`fx/omit-page`), each row filtered by the canvas's own Live and Draft
+ * buttons. The board draws every project; the site ships the real ones.
  */
 interface FxProject {
   slug: string;
@@ -11715,37 +11957,45 @@ const fxRow = (p: FxProject) =>
   `<li data-kind="${p.kind}"><a href="/work/${p.slug}">Project ${p.slug.toUpperCase()}</a>` +
   `<span>${p.kind === "live" ? "Live" : "Draft"}</span><a href="/seth">Seth</a></li>`;
 const fxOmitSections = (rows: FxProject[], next: FxProject[]) =>
+  `<div id="omit-page" data-board-section="fx/omit-page"><p class="omit-lead">Work</p>` +
   `<section id="omit" aria-labelledby="omit-title" data-board-section="fx/omit">` +
   `<h2 id="omit-title">Every project</h2><ol class="omit-list">${rows.map(fxRow).join("")}</ol></section>\n` +
   `  <section id="omit-next" aria-labelledby="omit-next-title" data-board-section="fx/omit-next">` +
-  `<h2 id="omit-next-title">More projects</h2><ol class="omit-list">${next.map(fxRow).join("")}</ol></section>\n`;
+  `<h2 id="omit-next-title">More projects</h2><ol class="omit-list">${next.map(fxRow).join("")}</ol></section></div>\n`;
 const FX_OMIT_BOARD = "fx-omit.dc.html";
-const FX_OMIT_ROWS: Row[] = ["fx/omit", "fx/omit-next"].map((id) => ({
-  id,
-  section: id.slice(3),
-  route: "/",
-  ticket: "PRV-95",
-  built: true,
-  board: `#${id.slice(3)}`,
-  site: `[data-board-section="${id}"]`,
-  sources: {
-    "1440": {
-      light: { board: FX_OMIT_BOARD, theme: "drawn" },
-      dark: { board: FX_OMIT_BOARD, theme: "toggle" },
+const FX_OMIT_PHONE = "fx-omit-phone.dc.html";
+const FX_OMIT_ROWS: Row[] = ["fx/omit-page", "fx/omit", "fx/omit-next"].map(
+  (id) => ({
+    id,
+    section: id.slice(3),
+    route: "/",
+    ticket: "PRV-95",
+    built: true,
+    board: `#${id.slice(3)}`,
+    site: `[data-board-section="${id}"]`,
+    ...(id === "fx/omit-page" ? {} : { parent: "fx/omit-page" }),
+    sources: {
+      "1440": {
+        light: { board: FX_OMIT_BOARD, theme: "drawn" },
+        dark: { board: FX_OMIT_BOARD, theme: "toggle" },
+      },
+      "390": {
+        light: { board: FX_OMIT_PHONE, theme: "drawn" },
+        dark: { board: FX_OMIT_PHONE, theme: "toggle" },
+      },
     },
-    "390": null,
-  },
-  states: ["default", "filter-live"],
-}));
+    states: ["default", "filter-live"],
+  })
+);
 /**
  * The register row the regen scenario signs: `fx/omit`'s samples, in the
- * light theme only, in every state the row has.
+ * light theme only, at both widths, in every state the row has.
  */
 const FX_OMIT_ROW: Deviation = {
   id: "O1",
   section: ["fx/omit"],
   state: ["default", "default-rm", "filter-live", "filter-live-rm"],
-  width: ["1440"],
+  width: ["1440", "390"],
   theme: ["light"],
   property: "rows-omitted",
   board: "`ol > li` where `sample` is true",
