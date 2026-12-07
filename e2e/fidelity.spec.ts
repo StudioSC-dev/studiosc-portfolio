@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./support/test";
 import { checkSite, type Only } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
 import { readJson, type Sections } from "../scripts/boards/model";

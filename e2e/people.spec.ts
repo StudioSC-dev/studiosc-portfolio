@@ -15,11 +15,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   expect,
-  test,
   type Browser,
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { test } from "./support/test";
 import sharp from "sharp";
 import loader, { nearestVariant } from "../lib/image-loader";
 import { RANGE_CATEGORIES } from "../content/range";

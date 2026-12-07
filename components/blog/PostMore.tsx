@@ -34,7 +34,8 @@ const TITLE =
 
 /**
  * Older and newer post within the post's own view, and the way back to the
- * view's list. A missing neighbour leaves its place empty.
+ * view's list. A missing neighbour leaves its place empty: an empty cell,
+ * which on the phone is the row the board draws (pages-post-life-phone).
  */
 export default function PostMore({
   view,
@@ -66,6 +67,7 @@ export default function PostMore({
             <span className={TITLE}>{older.title}</span>
           </Link>
         )}
+        {!older && <div />}
         {newer && (
           <Link
             href={`/blog/${newer.slug}`}
@@ -78,6 +80,7 @@ export default function PostMore({
             <span className={TITLE}>{newer.title}</span>
           </Link>
         )}
+        {!newer && <div />}
       </div>
       <p className="m-0 mt-6 md:mt-8">
         <Link

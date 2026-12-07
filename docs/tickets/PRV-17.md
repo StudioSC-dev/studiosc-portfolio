@@ -90,3 +90,67 @@ PRV-17
      shared navigation links; routes that later tickets build may still answer 404. T: `post-preflight.spec.ts ›
      changes stay within PRV-17 scope`.
 - **No ui-verify:** no page changes.
+
+## Amendment (writer, 2026-12-06)
+
+1. **Stacked on PRV-16.** PRV-16 (`npm run photos`, `<Photo>`, the variant manifest) is not on main, so this branch sits on PRV-16's head `37d708c` by the orchestrator's ruling. Local PR runs use `PR_BASE_SHA=37d708cf83205c3e1082f7a35a9dad9f4d5d74ce`. AC10 reads the base from `PR_BASE_SHA` and the merge base, never a fixed commit. The branch is rebased onto main after PRV-16 merges; the orchestrator does that.
+2. **The hand-off is part of the script.** `npm run preflight -- <slug>` without `--dry-run` runs pre-flight and then the hand-off (branch `seth/post-<slug>`, one-line commit `add the <slug> post`, push, `gh pr create --body-file -`). A script is the only way a test can prove "failed pre-flight stops before hand-off" and "zero merge commands". It refuses when something else is already staged or the branch exists. SKILL.md step 5 documents it.
+3. **How the tests drive the flow.** The model-driven steps (asking once, drafting) cannot be run deterministically. The tests run the documented commands in the documented order against fixture drafts (`e2e/fixtures/post-skill/`) in a throwaway git checkout with the build stubbed, and assert the wording of `SKILL.md` and `voice-guide.md` for the steps no script performs. AC9 pushes to a real local bare repository, which proves the push and is stronger than a stub, and puts a `gh` shim first on `PATH` that records its arguments and body.
+4. **AC10 scope.** `docs/tickets/PRV-17.md` (this record) is allowed. `e2e/fixtures/` may gain files but not change one, so `urls.json` and every earlier fixture are untouched. The URL and navigation comparison builds the PR base and serves it on a port in 4900-4999, as PRV-16's scope test does.
+5. **Placeholder check.** Pre-flight rejects `TODO` anywhere in an alt text or caption (PRV-16's build rejects it at the start of one). Stricter on purpose: the owner can edit a drafted value, never ship a half-filled one.
+6. **Scanned files.** The denylist and the private list scan the post and every text file in `public/blog/<slug>/` (the manifest); the private list also scans binary photos. Output names the rule and line, never the matched text.
+7. **Output format.** One line per failure: `<file>:<line>: <rule>: <message>`, with rules `frontmatter`, `image-metadata`, `alt`, `denylist`, `private-list`, `currency`. A failure of the build prints `build step failed: <command> exited <n>` and exits with that code.
+
+8. **Fix round (audit at a7bbae4).** The hand-off is now fail-closed: it runs only after every check, the private list included, ran and passed in the same invocation. `--no-private-list` is check-only CI mode and never hands off. Failure lines carry the rule and line only; a path or address from the draft is printed only when no rule matches it (otherwise `[withheld]`), and parser and schema messages are replaced by fixed text. The hand-off branches `seth/post-<slug>` from a freshly fetched `origin/main`, stages the exact files (the post, `photos.json` and the variants it lists), refuses when tracked files are changed, when the branch exists here or on origin, or when the finished branch holds anything but that one commit and those files, and never forces a push. It prints the pull request link `gh` returns.
+9. **New rules.** `file-access` (the draft or an asset is missing, unreadable, or reached through a symbolic link), `image-source` (an image the site cannot render: `<Photo>` and the cover must be variants in `photos.json`; a Markdown image or `<img>` must be on the studio's Cloudinary account) and `staging` (a file in `public/blog/<slug>/` that `photos.json` does not list). Images are found by parsing the MDX tree, so reference-style, multiline and angle-bracket forms and `<img>` are checked, and `todo` in any case is a placeholder.
+10. **Documented screenshots.** A case screenshot is processed with `npm run photos` and embedded as `<Photo>`, because the site renders a local-path Markdown image nowhere (its image loader accepts only the studio's Cloudinary account). AC4's work fixture uses a Cloudinary Markdown image. The documented `<Photo>` case is built by the real renderer in the `documented screenshot builds` scenario under AC4.
+11. **Currency.** Amounts cover symbols, ISO codes before or after a number, currency words, thousands and decimal separators in either convention, and extra spaces; the PR body lists every amount, repeats included.
+12. **Privacy guidance.** SKILL.md has a "Privacy first" section before photos and drafting, including the CV-level client exception, and tells the agent not to relay a failed command's output or original paths.
+
+13. **Final fix pass.** Diagnostics now name a file only by role (`post`, `manifest`, `photos`, `photo-<n>` in name order) and never print text from a file, a file name or the slug; the image-metadata message is fixed text. The hand-off hashes every file at validation, re-checks the hashes after the build, fetches `origin main` with an explicit refspec and `--no-tags`, branches from the fetched commit, neutralises `push.followTags`, mirror and prune settings on the command line, verifies the staged and committed blobs, pushes one explicit refspec and confirms the remote ref equals the commit. A refusal after the branch is made removes the local branch. A commit hook that changes bytes now stops the hand-off; format the file first.
+14. **Manifest and encoding.** A file is publishable only if it is a `.webp` listed in this post's `photos.json` with whole-number dimensions and it exists; a listed variant that is missing fails. The draft and the manifest must be plain UTF-8 with no NUL byte (rule `encoding`), so a NUL cannot switch the text checks off. The folder and manifest types are checked with `lstat` before anything is read, so a linked manifest or a dangling folder link fails.
+15. **Images and currency.** The first definition of a reference label wins; an image element that repeats or spreads a property fails; `todo` in any case anywhere in alt text or a caption fails (stricter than PRV-16 on purpose). Currency adds suffix symbols (`24 €`), more ISO codes (`500 RUB`), regional dollar prefixes (`US$ 24`) and magnitude words (`12.5 million dollars`); the list is a fixed bounded regex.
+
+## Plants
+
+Each check was shown failing against broken code, then the code was restored (logs in the writer's scratch folder, run with the build-less config; the passing run is the full PR-mode run).
+
+- AC1 `dry run strips and passes`: the `--dry-run` stop disabled (the flow reaches the hand-off); the "Colon lists" ban removed from `voice-guide.md`; the `voice-guide.md` reference removed from step 3b of `SKILL.md`.
+- AC2 `incomplete input and failed steps stop the flow`: pre-flight failures no longer stop the run (the build runs and the missing post passes); "ask once" changed to "ask twice" in `SKILL.md`.
+- AC3 `private path fails clearly`: the denylist scan removed from the script.
+- AC4 `missing alt fails clearly`: blank alt text accepted.
+- AC5 `dirty images fail`: the scan of `public/blog/<slug>/` removed; separately, the check of referenced images removed.
+- AC6 `bad category fails`: the list of allowed categories dropped from the message.
+- AC7 `build gate`: the default build command replaced with `true`.
+- AC8 `private list and figures`: an unset `PREFLIGHT_PRIVATE_LIST` treated as a skip; separately, the currency check turned off.
+- AC9 `hand-off never merges`: `--auto` added to the `gh pr create` call.
+- AC10 `changes stay within PRV-17 scope`: a stray `app/plant.txt` commit; separately, a `package.json` version bump commit.
+
+Fix-round plants (each fails its test on the broken code, then restored):
+
+- C1 AC8 `private list and figures`: hand-off reachable with `--no-private-list` (the check-only stop removed).
+- C2 AC8: the unknown-project message echoes the slug; the alt message echoes the source unredacted.
+- C3 AC9 `hand-off never merges`: the branch created from `HEAD` instead of `origin/main`; the photo folder staged as a directory; `--force` added to the push; the branch-size check removed.
+- W4 AC3 `private path fails clearly`: the "Privacy first" section removed from the skill.
+- W5 AC2: a symbolic-link post file accepted; unreadable file printed as a raw error.
+- W6 AC4 `missing alt fails clearly`: reference-style and `<img>` images skipped; lowercase `todo` accepted; whitespace alt accepted.
+- W7 AC4: the local-path Markdown image accepted without an `image-source` failure; separately (`documented screenshot builds`, real `next build`) the manifest variants no longer recognised as `<Photo>` sources.
+- W8 AC8: file names left out of the private-list scan; binary files decoded as Latin-1 only.
+- W9 AC8: the currency pattern cut back to the earlier codes and symbols.
+- W10 AC9: the pull request link dropped from the output.
+- W11 AC1, AC7: the Photos step's "skip" wording removed; the "keep a supplied date and projectSlug" sentence removed; a failed build ignored on a non-dry run. The untracked-original check and the `gh` shim on `PATH` have no plant: the first inspects the whole checkout after the photo command, the second changes only the test harness.
+- W12 AC3, AC6: denylist rule and schema categories hard-coded in the script.
+- W13 AC10: navigation compared only for 200 responses (the 404 page count assertion fails).
+
+Final-pass plants (each fails its test on the broken code, then restored; logs `plant3-<id>.log`):
+
+- D1 AC8: the image-metadata message echoes the checker's own text. D2: the post is named by its path. D3: a failed fetch echoes the remote URL. D4: files are named by their paths.
+- H1 AC9: the post-build hash re-check removed (a build that rewrites the draft is published). H2: the blob comparison removed (a clean filter changes the staged bytes). H3: the commit's file-list check removed (a hook adds a file).
+- G1 AC9: the base taken from the local `origin/main` instead of the fetched commit. G2: `push.followTags` left on and `--no-follow-tags` removed.
+- M1 AC5: the manifest accepts any listed file, not only `.webp`. M2: a missing listed variant ignored.
+- N1 AC3: a NUL byte in the draft accepted. N2: invalid UTF-8 accepted.
+- L1 AC2: a dangling photo-folder link treated as absent. L2: the manifest opened before its type is checked.
+- U1 AC4: the last definition of a reference label used. U2: duplicate or spread image properties accepted. U3: `todo` matched only at the start.
+- X1 to X4 AC8: `million`, `RUB`, suffix symbols and the `US$` prefix removed from the currency pattern.
+
+The untracked, ignored and renamed original check uses a detector shown to see an ignored, renamed copy, so it has no plant.

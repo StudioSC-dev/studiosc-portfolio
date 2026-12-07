@@ -88,3 +88,60 @@ PRV-16
      the visual look only: layout, spacing, type, colour, copy, image frames, section order, visible motion and
      both themes. It does not cover demo behaviour or exact easing. A width that no board draws is skipped and
      listed in the PR for QA. T: `photos.spec.ts › PRV-16 fidelity rows`.
+
+## Amendment (orchestrator, 2026-12-05)
+
+- **Scope test.** `photos.spec.ts › changes stay within PRV-16 scope` also allows `docs/tickets/PRV-16.md`, plus every path named under "Corrections" below.
+- **Corrections (orchestrator-approved, mechanical; found by checking this ticket, written 2026-11-24, against main at 8467e44).**
+  1. The MDX component registry is the inline `components` object in `app/blog/[slug]/page.tsx`; there is no separate registry file. That file is in scope, limited to registering `Gallery` and `Photo`, dropping `SocialPost`, and the life-post layout in correction 6.
+  2. Dropping `SocialPost` also changes `components/blog/ClientComponents.tsx`, the only other file that mentions it, limited to that export.
+  3. Removing PRV-1's `marathon post embeds as links` scenario also removes what only it used in `e2e/guards.spec.ts` (the `marathonCard` import and any import no other test needs), and deletes `e2e/fixtures/marathon-card.json`.
+  4. PRV-10's Gallery draws the profile frame (40 rem wide, 1.25 rem above). `pages-post-life-*` draws 56 rem wide and 2.5 rem above, labelled "Gallery", with `data-board-section`. `components/gallery/Gallery.tsx` takes optional props for those, and the profile output stays byte-identical. The server wrapper that reads `<Gallery>`/`<Photo>` is `components/gallery/PostGallery.tsx`.
+  5. PRV-8's `scripts/photos/core.ts` enlarges a narrow source to each width. This ticket never makes a variant wider than its source, so `writeVariants` gains an opt-in `enlarge: false`; site photos keep enlarging. The post variant manifest is `public/blog/<slug>/photos.json`, and `lib/image-loader.ts` reads it for `/blog/<slug>/...` sources only.
+  6. The board draws a life post's article at the full 75 rem measure (text 46 rem, gallery 56 rem, no rail), and its text at 1.125 rem/1.875 rem from 768 px, with the "Valentines date idea" list as drawn (struck-through "Steak night?" and a bold "Run a full marathon", each with an icon and a visually hidden No/Yes). The post's emoji lines and "(Swipe right to see her enjoying the cold plunge)" line, which only made sense for the Instagram carousel, change to match the board; the board wins.
+  7. **AC4 test method (orchestrator-approved correction, 2026-12-05).** `photos.spec.ts › gallery props checked` runs each case through `parsePhoto()` in `components/gallery/PostGallery.tsx`, the check the build runs, in-process, one test per case. One real `npm run build` with a single planted bad photo proves the build wires the check in. A full build per case is too dear on the shared machine.
+  8. `pages-post-life-phone` draws an empty cell where a post has no newer (or older) neighbour, which is a 20 px row on the phone. `components/blog/PostMore.tsx` renders that empty cell (no change at 1440, where it is a grid column). Mechanical: the board wins. PostMore is shared with PRV-14's posts, so the full `fidelity.spec › built rows match the boards` run must show every post-work and post-technical row still passing; `PostMore.tsx` is allowed in the scope test.
+  9. **Orchestrator-approved, narrowed.** `e2e/writing.spec.ts › still, and old specs pass` flags any element in `main` with opacity 0 on `/blog/<first life post>`, which is now `first-marathon` with a gallery. The gallery stacks its photos and shows one, so its inactive layers (`img[data-gallery-photo][alt=""]`) are opacity 0 by the board's design. Only those are exempt; the active photo, caption and controls are not. The same test asserts every gallery has exactly one active photo with opacity 1. Plant: `opacity-0` on the gallery `figcaption` made the test fail (`FIGCAPTION` flagged); reverted. `e2e/writing.spec.ts` is allowed in the scope test.
+  10. `lib/image-loader.ts` reads the post manifest through `process.getBuiltinModule("node:fs")` at call time, not a static `node:fs` import, so the planted client bundles in `photo-bundle.spec` still build (a static import made them fail to build before the check ran). The reads carry `turbopackIgnore` so the build trace stays narrow.
+- **Addition (orchestrator-approved, 2026-12-05).** A `<Photo>` whose `alt` or `caption` still starts with `TODO` fails the build, so the command's placeholders cannot ship on the public site. It is tested in-process like the other prop cases.
+
+## Known gaps
+
+- `content/blog/portfolio-site.mdx` still mentions a `<SocialPost />` component in prose. It is outside this ticket's Files scope, so it is left for a content follow-up (orchestrator decision, 2026-12-05).
+- A local `next start` serves a crash leftover that is still in `public/` (for example `public/blog/.<slug>.new-xxxx/photos.json`), and a dot-named lock file there makes Next answer 500 for `/blog/.<slug>.photos-lock`. Both are existing Next behaviour, need a crashed run, and never reach the deployed site: Vercel deploys from git, which ignores those paths (orchestrator decision, 2026-12-06). The test checks that git ignores them and that `.next` holds none.
+- `fidelity.spec › built rows match the boards` does not pass in a full-row run: the `post-life/gallery` rows at 390 px show motion lines (image:0 fade-in where fade-out is expected, image:1 "does not run", `frame:0` fade-out 200ms), in a different subset of states each run. The same four post-life rows pass in isolation. A quiet trace of the post gallery at 390 px shows two real 200 ms opacity transitions on the two photos and none on the figure. This is the capture-timing problem PRV-39 is fixing in `scripts/boards/capture.ts`; rerun the full test once PRV-39 merges.
+
+## Plants
+
+Each new check was shown failing against broken code, then the code was reverted.
+
+- `photos.spec › strips, orients, sizes` (8 cases): metadata kept with `.withMetadata()`, and the `.rotate()` call removed.
+- `photos.spec › snippet renders`: variant widths 800 and 1400 instead of 800 and 1600.
+- `photos.spec › clear refusals › a generated photo the checker rejects`: `checkImage` replaced with an empty check.
+- `photos.spec › gallery props checked` (width and height zero and fractional) and `the production build fails on a planted bad photo`: the pixel pattern loosened to accept fractions.
+- `photos.spec › the loader returns the variant for each width`: loader always returns the first variant.
+- `photos.spec › changes stay within PRV-16 scope`: a stray `README.md` commit.
+- `fidelity.spec` rows `post-life/more`: the empty cells in `PostMore.tsx` removed (box height 190, expected 210).
+- `writing.spec › still, and old specs pass`: `opacity-0` on the gallery caption.
+
+## Audit fixes (Sol, diff audit at fbc1902) and their plants
+
+Each new check failed against broken code and passed on the fix.
+
+- Wide photo offered at its real width (`PostGallery` srcset and sizes): `twelve wide photos › a 390 px screen at 2.15x loads the 800 px file` and the other width and density cases. Plant: the srcset override removed.
+- Symbolic links on the output path refused: `clear refusals › a symbolic link at the …` (3 cases). Plant: the check off.
+- Atomic publish and lock: `a failed publish leaves the folder and manifest as they were`, `a failed first publish leaves nothing behind`, `a run refuses while another is publishing the same post`, `overlapping runs never drop each other's photos`. Plants: the restore of the old folder removed; the lock off.
+- `TODO` prefix: `gallery props checked` cases for alt and caption (joined to a word, underscore, lower case, after spaces) and the control `TODO away from the start of a value passes`. Plant: the word boundary restored.
+- Thumbnails fit narrow screens: `twelve wide photos › the gallery fits a … px screen` and `the marathon gallery fits a … px screen`. Plant: wrapping removed. A first version put a Tailwind class against a `${`, which dropped `md:gap-2`; the strip now builds its classes with an array join.
+- Real CLI checker: `the real checker rejects a generated photo that carries metadata`. Plant: the default checker replaced by an empty one.
+- Each photo shows its own file: `snippet renders`. Plant: every photo given the first photo's srcset.
+- Both sides of the crossfade: `gallery as drawn › … with standard motion`. Plant: the fade on the active layer only.
+- Scope fixtures: `changes stay within PRV-16 scope`. Plant: a stray `e2e/fixtures/perf-baseline.json` edit.
+- Merge base: `changes stay within PRV-16 scope` with main's tip as the PR base. Plant: comparing with the tip.
+
+### Final fix pass (Sol recheck at 37d708c)
+
+- `npm run photos` now takes one lock file, `public/blog/.<slug>.photos-lock`, created exclusively beside the post folder, stages into a uniquely named `.<slug>.new-…` folder in the same parent, re-checks that the output path is plain right before staging and before the swap, swaps with renames, removes only paths it created, and keeps the previous folder (printing where) when it cannot be put back.
+- Each equal-width pair of variants offers one `srcset` candidate per width.
+- **Addition (orchestrator-approved).** `.gitignore` lists `/public/blog/.*.photos-lock` and `/public/blog/.*.new-*`, so what a crashed run leaves is never committed. `.gitignore` is allowed in the scope test. `photos.spec › leftovers of a crashed run` asserts `git check-ignore` matches the lock, a staging folder and a backup folder (and not a post's own photos), and that a production build with those files present copies none of them under `.next`. The refusal message of a run that finds a stopped run's lock names the lock and every staging and backup folder (`… whatever its temp folder`). Plant: the two `.gitignore` lines removed.
+- Plants for the final pass, each failing its test and passing on the fix: parent folders removed recursively (`a failed first publish removes only what it made`), the backup removed before the restore is confirmed (`a restore that fails keeps the previous folder and says where`), the lock in the temp folder (`… whatever its temp folder`), the output re-check off (`a folder swapped for a symbolic link during encoding is not followed`), the raw `srcset` (`every srcset offers each width once`), and the `.gitignore` lines removed (`git ignores …`, 3 cases).

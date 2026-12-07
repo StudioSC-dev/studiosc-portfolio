@@ -13,11 +13,11 @@ import path from "node:path";
 import { deflateSync } from "node:zlib";
 import {
   expect,
-  test,
   type Browser,
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { test } from "./support/test";
 import { PDFDocument, PDFName, PDFString, StandardFonts } from "pdf-lib";
 import { PEOPLE } from "../content/people";
 import { checkSite } from "../scripts/boards/check";
