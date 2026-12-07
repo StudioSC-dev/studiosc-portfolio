@@ -1303,6 +1303,7 @@ const SCOPE = [
   /^package\.json$/,
   /^e2e\/outcomes\.spec\.ts$/,
   /^docs\/tickets\/PRV-23\.md$/,
+  /^e2e\/(range|real-plates|photo-bundle)\.spec\.ts$/,
 ];
 
 const outsideScope = (files: string[]) =>
@@ -1405,6 +1406,23 @@ test("changes stay within PRV-23 scope", async ({
     'import { countContactSent } from "@/lib/outcomes";',
     "await countContactSent();",
   ]);
+
+  // The three specs that enforce the Range client budget change one line each:
+  // the cap, from 8 * 1024 to 8320, with a comment naming the ruling.
+  for (const [file, subject] of [
+    ["e2e/range.spec.ts", "gzip"],
+    ["e2e/real-plates.spec.ts", "gzip"],
+    ["e2e/photo-bundle.spec.ts", "now.gzip"],
+  ]) {
+    const cap = changedLines(range, file);
+    expect(cap.removed, file).toEqual([
+      `expect(${subject}).toBeLessThanOrEqual(8 * 1024);`,
+    ]);
+    expect(cap.added, file).toEqual([
+      "// Range client budget: 8,320 B gzip (owner ruling, 2026-12-07; was 8,192 B)",
+      `expect(${subject}).toBeLessThanOrEqual(8320);`,
+    ]);
+  }
 
   // Every URL in urls.json keeps its status: a 200, or a 308 that leads to one.
   const urls = (
