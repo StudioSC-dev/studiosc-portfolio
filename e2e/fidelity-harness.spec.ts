@@ -5529,14 +5529,15 @@ test.describe("fidelity harness", () => {
     ]);
     const d19 = deviations.find((d) => d.id === "D19")!;
     expect(isAccepted(d19), "D19 is signed").toBe(true);
-    // The signed line, once, after D16: the register's last row.
+    // The signed line, once, after D16; the register's last row only in
+    // PRV-36's own PR, since a later PR appends rows after it (PRV-44).
     const lines = (
       range
         ? git(["show", `${range.head}:docs/boards/deviations.md`])
         : readFileSync(path.join(BOARDS, "deviations.md"), "utf8")
     ).split("\n");
     expect(lines.filter((l) => l === D19_ROW)).toHaveLength(1);
-    expect(d19PlaceProblems(lines)).toEqual([]);
+    expect(d19PlaceProblems(lines, onPrv36(range))).toEqual([]);
     // Its sections and states are the derived cells: each interior's drawn
     // states at both widths, the lab interiors left out.
     for (const id of D19_INTERIORS) {
@@ -13478,16 +13479,17 @@ function d19Problems(deviations: Deviation[]): string[] {
 }
 
 /**
- * Where D19's line sits: after D16's, as the register's last row (rows
- * added before it, such as PRV-34's D17, keep their place).
+ * Where D19's line sits: after D16's, and, when `last` is set (PRV-36's own
+ * PR), as the register's last row (rows added before it, such as PRV-34's
+ * D17, keep their place).
  */
-function d19PlaceProblems(lines: string[]): string[] {
+function d19PlaceProblems(lines: string[], last: boolean): string[] {
   const at = lines.indexOf(D19_ROW);
   const d16 = lines.findIndex((l) => l.startsWith("| D16 |"));
   const out: string[] = [];
   if (at < 0) return ["deviations.md: D19's signed line is missing"];
   if (d16 < 0 || d16 > at) out.push("deviations.md: D19 does not follow D16");
-  if (lines[at + 1]?.startsWith("|"))
+  if (last && lines[at + 1]?.startsWith("|"))
     out.push("deviations.md: D19 is not the register's last row");
   return out;
 }
@@ -13929,7 +13931,7 @@ function prv36ScopeProblems(diff: {
   const at = now.indexOf(D19_ROW);
   if (at < 0 || now.lastIndexOf(D19_ROW) !== at)
     out.push("deviations.md: D19's signed line is not there once");
-  else out.push(...d19PlaceProblems(now));
+  else out.push(...d19PlaceProblems(now, true));
   if (JSON.stringify(now.filter((l) => l !== D19_ROW)) !== JSON.stringify(was))
     out.push("deviations.md: changes beyond D19's line");
   for (const id of D19_INTERIORS) {
