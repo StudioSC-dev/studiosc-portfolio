@@ -15,6 +15,9 @@ import cloudinaryLoader, { unsupported } from "./cloudinary-loader";
  * - a local photo (`/img/<name>`) gets the narrowest committed variant at
  *   least as wide as asked, or the widest there is, from the manifest
  *   scripts/image-variants.ts writes;
+ * - a post photo (`/blog/<slug>/<file>`) gets the same choice from the post's
+ *   own variant manifest, `public/blog/<slug>/photos.json`, which
+ *   scripts/photos/cli.ts writes (PRV-16);
  * - a Cloudinary image on the studio's account goes to lib/cloudinary-loader.ts,
  *   the site-wide `next/image` loader (next.config.ts `images.loaderFile`);
  * - anything else throws, which fails the build on the page that uses it.
@@ -36,8 +39,39 @@ interface Manifest {
 
 const manifest: Manifest = manifestJson;
 
+/** A post's variant manifest: each photo's variants, narrowest first. */
+interface PostManifest {
+  photos: Record<string, { variants: Variant[] }>;
+}
+
+/**
+ * The variants of the post photo `src` is one file of, narrowest first, from
+ * the post's manifest under `root` (the repo, by default). A source that is
+ * not a variant the manifest lists is unsupported.
+ */
+export function postVariantsOf(
+  src: string,
+  root = /*turbopackIgnore: true*/ process.cwd()
+): Variant[] {
+  const slug = /^\/blog\/([a-z0-9]+(?:-[a-z0-9]+)*)\/[^/]+$/.exec(src)?.[1];
+  // Loaded at call time, not imported, so a client bundle that pulls this
+  // file in still builds (and photo-bundle's planted bundles stay buildable).
+  const fs = process.getBuiltinModule("node:fs");
+  const file = slug && `${root}/public/blog/${slug}/photos.json`;
+  if (!file || !fs.existsSync(/*turbopackIgnore: true*/ file)) unsupported(src);
+  const { photos } = JSON.parse(
+    fs.readFileSync(/*turbopackIgnore: true*/ file, "utf8")
+  ) as PostManifest;
+  const entry = Object.values(photos).find((p) =>
+    p.variants.some((v) => v.src === src)
+  );
+  if (!entry) unsupported(src);
+  return entry.variants;
+}
+
 /** The committed variants of a local photo, narrowest first (as written). */
 export function variantsOf(src: string): Variant[] {
+  if (src.startsWith("/blog/")) return postVariantsOf(src);
   const entry = manifest.images[src];
   if (!entry) unsupported(src);
   return entry.variants;

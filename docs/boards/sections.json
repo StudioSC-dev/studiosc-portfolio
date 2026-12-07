@@ -2760,7 +2760,7 @@
       "section": "header",
       "route": "/blog/first-marathon",
       "ticket": "PRV-16",
-      "built": false,
+      "built": true,
       "board": "main > header",
       "site": "[data-board-section=\"post-life/header\"]",
       "sources": {
@@ -2794,7 +2794,7 @@
       "section": "article",
       "route": "/blog/first-marathon",
       "ticket": "PRV-16",
-      "built": false,
+      "built": true,
       "board": "article",
       "site": "[data-board-section=\"post-life/article\"]",
       "sources": {
@@ -2828,7 +2828,7 @@
       "section": "gallery",
       "route": "/blog/first-marathon",
       "ticket": "PRV-16",
-      "built": false,
+      "built": true,
       "board": "figure[aria-label=\"Gallery\"]",
       "site": "[data-board-section=\"post-life/gallery\"]",
       "sources": {
@@ -2874,7 +2874,7 @@
       "section": "more",
       "route": "/blog/first-marathon",
       "ticket": "PRV-16",
-      "built": false,
+      "built": true,
       "board": "nav[aria-label=\"More posts\"]",
       "site": "[data-board-section=\"post-life/more\"]",
       "sources": {

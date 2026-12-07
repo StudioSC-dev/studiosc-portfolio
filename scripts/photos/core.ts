@@ -36,14 +36,16 @@ export async function upright(input: Buffer | string): Promise<Buffer> {
  * Writes `<name>-<width>.webp` into `outDir` for each width and returns the
  * variants, narrowest first. `urlBase` is the public path of `outDir`.
  * A source narrower than a width is enlarged to it, so every variant has the
- * width its name declares.
+ * width its name declares; with `enlarge: false` (post photos) no variant is
+ * wider than the upright source, so a name's width is the most it can be.
  */
 export async function writeVariants(
   input: Buffer | string,
   name: string,
   outDir: string,
   urlBase: string,
-  widths: readonly number[] = VARIANT_WIDTHS
+  widths: readonly number[] = VARIANT_WIDTHS,
+  { enlarge = true }: { enlarge?: boolean } = {}
 ): Promise<Variant[]> {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name))
     throw new Error(`photo name "${name}" must be lowercase words and dashes`);
@@ -52,7 +54,7 @@ export async function writeVariants(
   const variants: Variant[] = [];
   for (const width of [...widths].sort((a, b) => a - b)) {
     const { data, info } = await sharp(source)
-      .resize({ width })
+      .resize({ width, withoutEnlargement: !enlarge })
       .webp({ quality: WEBP_QUALITY })
       .toBuffer({ resolveWithObject: true });
     const file = `${name}-${width}.webp`;
