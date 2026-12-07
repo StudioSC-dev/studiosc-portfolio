@@ -83,3 +83,5 @@ PRV-11
 - **Range measurement (orchestrator, 2026-12-07):** `range.spec.ts › small client` aborts router prefetch requests while
   it measures. The cutover makes the baseline page prefetch `/`, which hid the Range chunk and measured 3,167 B instead
   of 8,182 B. This restores the check; it does not loosen it, and the 8,192 B cap is unchanged.
+  The same adjustment applies to `real-plates.spec.ts › static, phone-fit, small` and to `photo-bundle.spec.ts`'s
+  `initialRangeJs` helper, which share the baseline-page pattern (a cutover consequence, not a retarget).
