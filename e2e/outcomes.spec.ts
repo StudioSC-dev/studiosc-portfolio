@@ -13,11 +13,11 @@ import path from "node:path";
 import { gzipSync } from "node:zlib";
 import {
   expect,
-  test as base,
   type Browser,
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { test } from "./support/test";
 import { RANGE_CATEGORIES } from "../content/range";
 import { PEOPLE } from "../content/people";
 import { git, prRange, ROOT, type PrRange } from "./support/git";
@@ -34,7 +34,7 @@ import perfBaseline from "./fixtures/perf-baseline.json";
  */
 
 // One worker runs the whole file, in order, so the copy is built once.
-base.describe.configure({ mode: "default" });
+test.describe.configure({ mode: "default" });
 
 const PORT_DOUBLE = 5101;
 const PORT_FIXTURE = 5120;
@@ -129,7 +129,7 @@ function reset(double: Double) {
   double.calls.length = 0;
 }
 
-const test = base.extend<
+const outcome = test.extend<
   object,
   { fixture: { url: string; dir: string }; double: Double }
 >({
@@ -154,7 +154,7 @@ const test = base.extend<
   ],
 });
 
-test.afterEach(() => {
+outcome.afterEach(() => {
   setEnv(original as Partial<Record<(typeof ENV_KEYS)[number], string>>);
   for (const key of ENV_KEYS) {
     if (original[key] === undefined) delete process.env[key];
@@ -164,8 +164,11 @@ test.afterEach(() => {
 });
 
 function chromiumOnly(testInfo: TestInfo) {
-  test.skip(testInfo.project.name !== "chromium", "checked once, in Chromium");
-  test.setTimeout(240_000);
+  outcome.skip(
+    testInfo.project.name !== "chromium",
+    "checked once, in Chromium"
+  );
+  outcome.setTimeout(240_000);
 }
 
 // ---------------------------------------------------------------------------
@@ -242,7 +245,7 @@ function withUpstash(double: Double, extra: Record<string, string> = {}) {
 // ---------------------------------------------------------------------------
 // AC1
 
-test("counter route", async ({ double, request, baseURL }, testInfo) => {
+outcome("counter route", async ({ double, request, baseURL }, testInfo) => {
   chromiumOnly(testInfo);
   reset(double);
   useClock();
@@ -355,7 +358,7 @@ test("counter route", async ({ double, request, baseURL }, testInfo) => {
 // ---------------------------------------------------------------------------
 // AC2
 
-test("bounded before Redis", async ({ double }, testInfo) => {
+outcome("bounded before Redis", async ({ double }, testInfo) => {
   chromiumOnly(testInfo);
   reset(double);
   useClock();
@@ -475,7 +478,7 @@ function send(
   );
 }
 
-test("contact never breaks", async ({ double }, testInfo) => {
+outcome("contact never breaks", async ({ double }, testInfo) => {
   chromiumOnly(testInfo);
   reset(double);
   useClock();
@@ -718,7 +721,7 @@ const ids = RANGE_CATEGORIES.map((category) => category.id);
 // ---------------------------------------------------------------------------
 // AC4
 
-test("recruiter actions", async ({ browser, fixture }, testInfo) => {
+outcome("recruiter actions", async ({ browser, fixture }, testInfo) => {
   chromiumOnly(testInfo);
   const cases = PEOPLE.flatMap((person) => [
     {
@@ -786,282 +789,279 @@ test("recruiter actions", async ({ browser, fixture }, testInfo) => {
 // ---------------------------------------------------------------------------
 // AC5
 
-test("views, depth and reach", async ({
-  browser,
-  fixture,
-  baseURL,
-}, testInfo) => {
-  chromiumOnly(testInfo);
-  const { context, page, sent } = await visit(browser, fixture.url, "/");
-  try {
-    const tab = (i: number) => page.locator("#range-categories button").nth(i);
-    const pick = async (i: number, want: string[]) => {
-      const mark = sent.length;
-      await tab(i).click();
-      await expectSent(page, sent, mark, want);
-    };
-
-    // The load: one home-view, and the plate on load is no pick.
-    await expectSent(page, sent, 0, ["home-view"]);
-
-    await pick(1, [`tab-${ids[1]}`, "depth-2"]);
-    await pick(1, []); // the plate already shown: not a pick
-    await pick(2, [`tab-${ids[2]}`, "depth-3"]);
-    await pick(1, [`tab-${ids[1]}`]); // seen: no depth
-    await pick(0, [`tab-${ids[0]}`]); // the plate on load counts as seen
-    for (let i = 3; i < 7; i++) {
-      await pick(i, [`tab-${ids[i]}`, `depth-${i + 1}`]);
-    }
-    for (let n = 2; n <= 7; n++) {
-      expect(
-        sent.filter((name) => name === `depth-${n}`),
-        `depth-${n}`
-      ).toHaveLength(1);
-    }
-    expect(sent.filter((name) => name === "home-view")).toHaveLength(1);
-
-    // Reach: once, when the marker first enters the viewport.
-    expect(sent).not.toContain("reach-two-of-us");
-    let mark = sent.length;
-    await page.locator("#people-title").scrollIntoViewIfNeeded();
-    await expectSent(page, sent, mark, ["reach-two-of-us"]);
-    mark = sent.length;
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await page.locator("#people-title").scrollIntoViewIfNeeded();
-    await expectSent(page, sent, mark, []);
-
-    // Next and back pick too, wrapping at the ends; every plate is seen by now.
-    await page.getByRole("button", { name: "Next plate" }).click();
-    await expectSent(page, sent, mark, [`tab-${ids[0]}`]);
-    mark = sent.length;
-    await page.getByRole("button", { name: "Previous plate" }).click();
-    await expectSent(page, sent, mark, [`tab-${ids[6]}`]);
-
-    // A pageshow that is not a restore is not a view.
-    mark = sent.length;
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await page.evaluate(() =>
-      window.dispatchEvent(
-        new PageTransitionEvent("pageshow", { persisted: false })
-      )
-    );
-    await expectSent(page, sent, mark, []);
-
-    // A restore (persisted pageshow) is a fresh view: its own home-view, its
-    // own seen plates (the plate showing counts) and its own reach.
-    await page.evaluate(() =>
-      window.dispatchEvent(
-        new PageTransitionEvent("pageshow", { persisted: true })
-      )
-    );
-    await expectSent(page, sent, mark, ["home-view"]);
-    await pick(1, [`tab-${ids[1]}`, "depth-2"]);
-    mark = sent.length;
-    await page.locator("#people-title").scrollIntoViewIfNeeded();
-    await expectSent(page, sent, mark, ["reach-two-of-us"]);
-
-    // A client navigation into `/` is a view.
-    await page.evaluate(
-      () => ((window as unknown as { kept: number }).kept = 1)
-    );
-    mark = sent.length;
-    await page.locator('header a[href="/work"]:visible').first().click();
-    await page.waitForURL(/\/work$/);
-    await expectSent(page, sent, mark, []);
-    await page.locator('header a[href="/"]:visible').first().click();
-    await page.waitForURL((url) => url.pathname === "/");
-    await expectSent(page, sent, mark, ["home-view"]);
-    expect(
-      await page.evaluate(() => (window as unknown as { kept: number }).kept)
-    ).toBe(1);
-  } finally {
-    await context.close();
-  }
-
-  // The new home is not active on the shared build, so its `/` is the legacy
-  // home, and /preview/home is the unlisted copy: neither sends a home counter.
-  for (const [url, route] of [
-    [baseURL!, "/"],
-    [baseURL!, "/preview/home"],
-    [fixture.url, "/preview/home"],
-  ] as const) {
-    const run = await visit(browser, url, route);
+outcome(
+  "views, depth and reach",
+  async ({ browser, fixture, baseURL }, testInfo) => {
+    chromiumOnly(testInfo);
+    const { context, page, sent } = await visit(browser, fixture.url, "/");
     try {
-      if (route === "/preview/home") {
-        await run.page.waitForTimeout(500);
-        await run.page.locator("#range-categories button").nth(1).click();
-        await run.page.getByRole("button", { name: "Next plate" }).click();
-        await run.page.locator("#people-title").scrollIntoViewIfNeeded();
-        for (const link of await run.page
-          .getByRole("link", { name: /^(Download CV|Email )/ })
-          .all()) {
-          await link.evaluate((a) =>
-            a.addEventListener("click", (e) => e.preventDefault())
-          );
-          await link.click();
-        }
-      }
-      await settle(run.page);
-      expect(run.sent, `${url}${route}`).toEqual([]);
-    } finally {
-      await run.context.close();
-    }
-  }
+      const tab = (i: number) =>
+        page.locator("#range-categories button").nth(i);
+      const pick = async (i: number, want: string[]) => {
+        const mark = sent.length;
+        await tab(i).click();
+        await expectSent(page, sent, mark, want);
+      };
 
-  // With the new home active and the CVs on, /about counts nothing.
-  const about = await visit(browser, fixture.url, "/about");
-  try {
-    await about.page.waitForTimeout(500);
-    await about.page.locator("#people-title").scrollIntoViewIfNeeded();
-    await expect(
-      about.page.getByRole("link", { name: /^Download CV/ })
-    ).toHaveCount(2);
-    for (const link of await about.page
-      .locator("#people")
-      .getByRole("link", { name: /^(Download CV|Email )/ })
-      .all()) {
-      await link.evaluate((a) =>
-        a.addEventListener("click", (e) => e.preventDefault())
+      // The load: one home-view, and the plate on load is no pick.
+      await expectSent(page, sent, 0, ["home-view"]);
+
+      await pick(1, [`tab-${ids[1]}`, "depth-2"]);
+      await pick(1, []); // the plate already shown: not a pick
+      await pick(2, [`tab-${ids[2]}`, "depth-3"]);
+      await pick(1, [`tab-${ids[1]}`]); // seen: no depth
+      await pick(0, [`tab-${ids[0]}`]); // the plate on load counts as seen
+      for (let i = 3; i < 7; i++) {
+        await pick(i, [`tab-${ids[i]}`, `depth-${i + 1}`]);
+      }
+      for (let n = 2; n <= 7; n++) {
+        expect(
+          sent.filter((name) => name === `depth-${n}`),
+          `depth-${n}`
+        ).toHaveLength(1);
+      }
+      expect(sent.filter((name) => name === "home-view")).toHaveLength(1);
+
+      // Reach: once, when the marker first enters the viewport.
+      expect(sent).not.toContain("reach-two-of-us");
+      let mark = sent.length;
+      await page.locator("#people-title").scrollIntoViewIfNeeded();
+      await expectSent(page, sent, mark, ["reach-two-of-us"]);
+      mark = sent.length;
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.locator("#people-title").scrollIntoViewIfNeeded();
+      await expectSent(page, sent, mark, []);
+
+      // Next and back pick too, wrapping at the ends; every plate is seen by now.
+      await page.getByRole("button", { name: "Next plate" }).click();
+      await expectSent(page, sent, mark, [`tab-${ids[0]}`]);
+      mark = sent.length;
+      await page.getByRole("button", { name: "Previous plate" }).click();
+      await expectSent(page, sent, mark, [`tab-${ids[6]}`]);
+
+      // A pageshow that is not a restore is not a view.
+      mark = sent.length;
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.evaluate(() =>
+        window.dispatchEvent(
+          new PageTransitionEvent("pageshow", { persisted: false })
+        )
       );
-      await link.click();
+      await expectSent(page, sent, mark, []);
+
+      // A restore (persisted pageshow) is a fresh view: its own home-view, its
+      // own seen plates (the plate showing counts) and its own reach.
+      await page.evaluate(() =>
+        window.dispatchEvent(
+          new PageTransitionEvent("pageshow", { persisted: true })
+        )
+      );
+      await expectSent(page, sent, mark, ["home-view"]);
+      await pick(1, [`tab-${ids[1]}`, "depth-2"]);
+      mark = sent.length;
+      await page.locator("#people-title").scrollIntoViewIfNeeded();
+      await expectSent(page, sent, mark, ["reach-two-of-us"]);
+
+      // A client navigation into `/` is a view.
+      await page.evaluate(
+        () => ((window as unknown as { kept: number }).kept = 1)
+      );
+      mark = sent.length;
+      await page.locator('header a[href="/work"]:visible').first().click();
+      await page.waitForURL(/\/work$/);
+      await expectSent(page, sent, mark, []);
+      await page.locator('header a[href="/"]:visible').first().click();
+      await page.waitForURL((url) => url.pathname === "/");
+      await expectSent(page, sent, mark, ["home-view"]);
+      expect(
+        await page.evaluate(() => (window as unknown as { kept: number }).kept)
+      ).toBe(1);
+    } finally {
+      await context.close();
     }
-    await settle(about.page);
-    expect(about.sent).toEqual([]);
-  } finally {
-    await about.context.close();
+
+    // The new home is not active on the shared build, so its `/` is the legacy
+    // home, and /preview/home is the unlisted copy: neither sends a home counter.
+    for (const [url, route] of [
+      [baseURL!, "/"],
+      [baseURL!, "/preview/home"],
+      [fixture.url, "/preview/home"],
+    ] as const) {
+      const run = await visit(browser, url, route);
+      try {
+        if (route === "/preview/home") {
+          await run.page.waitForTimeout(500);
+          await run.page.locator("#range-categories button").nth(1).click();
+          await run.page.getByRole("button", { name: "Next plate" }).click();
+          await run.page.locator("#people-title").scrollIntoViewIfNeeded();
+          for (const link of await run.page
+            .getByRole("link", { name: /^(Download CV|Email )/ })
+            .all()) {
+            await link.evaluate((a) =>
+              a.addEventListener("click", (e) => e.preventDefault())
+            );
+            await link.click();
+          }
+        }
+        await settle(run.page);
+        expect(run.sent, `${url}${route}`).toEqual([]);
+      } finally {
+        await run.context.close();
+      }
+    }
+
+    // With the new home active and the CVs on, /about counts nothing.
+    const about = await visit(browser, fixture.url, "/about");
+    try {
+      await about.page.waitForTimeout(500);
+      await about.page.locator("#people-title").scrollIntoViewIfNeeded();
+      await expect(
+        about.page.getByRole("link", { name: /^Download CV/ })
+      ).toHaveCount(2);
+      for (const link of await about.page
+        .locator("#people")
+        .getByRole("link", { name: /^(Download CV|Email )/ })
+        .all()) {
+        await link.evaluate((a) =>
+          a.addEventListener("click", (e) => e.preventDefault())
+        );
+        await link.click();
+      }
+      await settle(about.page);
+      expect(about.sent).toEqual([]);
+    } finally {
+      await about.context.close();
+    }
   }
-});
+);
 
 // ---------------------------------------------------------------------------
 // AC6
 
-test("counts only, small", async ({
-  browser,
-  fixture,
-  double,
-  request,
-  baseURL,
-}, testInfo) => {
-  chromiumOnly(testInfo);
-  test.setTimeout(480_000);
+outcome(
+  "counts only, small",
+  async ({ browser, fixture, double, request, baseURL }, testInfo) => {
+    chromiumOnly(testInfo);
+    outcome.setTimeout(480_000);
 
-  // The body is the name and nothing else, and no response sets a cookie.
-  const home = await visit(browser, fixture.url, "/");
-  try {
-    await expectSent(home.page, home.sent, 0, ["home-view"]);
-    await home.page.locator("#range-categories button").nth(1).click();
-    await expectSent(home.page, home.sent, 1, [`tab-${ids[1]}`, "depth-2"]);
-    const headers: Record<string, string>[] = [];
-    home.page.on("response", (r) => {
-      headers.push(r.headers());
-    });
-    await home.page.goto("/seth");
-    await home.page.goto("/about");
-    expect(headers.filter((h) => "set-cookie" in h)).toEqual([]);
-    expect(await home.context.cookies()).toEqual([]);
-    expect(home.sent.every((name) => /^[a-z0-9-]+$/.test(name))).toBe(true);
-  } finally {
-    await home.context.close();
-  }
-  const answered = await request.post(`${fixture.url}${BEACON}`, {
-    headers: {
-      "content-type": "text/plain;charset=UTF-8",
-      "x-forwarded-for": "203.0.113.9",
-    },
-    data: "home-view",
-  });
-  expect(answered.status()).toBe(204);
-  expect(answered.headers()["set-cookie"]).toBeUndefined();
-  const refused = await request.post(`${fixture.url}${BEACON}`, {
-    headers: {
-      "content-type": "text/plain;charset=UTF-8",
-      "x-forwarded-for": "203.0.113.9",
-    },
-    data: "contact-sent",
-  });
-  expect(refused.status()).toBe(400);
-  expect(refused.headers()["set-cookie"]).toBeUndefined();
-
-  // The stored keys hold the name and the month, nothing about the visitor.
-  reset(double);
-  useClock();
-  withUpstash(double);
-  const route = countRoute();
-  double.calls.length = 0;
-  await post(route, "email-seth-page", "203.0.113.200");
-  expect(double.calls).toEqual([["incr", key("email-seth-page")]]);
-  const wire = JSON.stringify(double.calls);
-  expect(wire).not.toContain("203.0.113.200");
-  expect(wire).not.toContain("outcomes-spec-agent");
-  Date.now = realNow;
-
-  // The beacon module is at most 1 KiB gzip.
-  const beacon = readFileSync(path.join(ROOT, "lib/beacon.ts"));
-  expect(gzipSync(beacon).length).toBeLessThanOrEqual(1024);
-
-  // First-load JS on every budget route stays within 1.03 x current.
-  for (const route of BUDGET_ROUTES) {
-    const { status, bytes } = await firstLoadJs(browser, baseURL!, route);
-    expect(status, route).toBe(200);
-    expect(bytes, route).toBeLessThanOrEqual(
-      1.03 * perfBaseline.current[route]
-    );
-  }
-
-  // No dependency or service is added.
-  const range = prRange();
-  if (range) {
-    const at = (sha: string) =>
-      JSON.parse(git(["show", `${sha}:package.json`])) as Record<
-        string,
-        unknown
-      >;
-    const before = at(range.base);
-    const after = at(range.head);
-    for (const field of ["dependencies", "devDependencies", "overrides"]) {
-      expect(after[field], field).toEqual(before[field]);
+    // The body is the name and nothing else, and no response sets a cookie.
+    const home = await visit(browser, fixture.url, "/");
+    try {
+      await expectSent(home.page, home.sent, 0, ["home-view"]);
+      await home.page.locator("#range-categories button").nth(1).click();
+      await expectSent(home.page, home.sent, 1, [`tab-${ids[1]}`, "depth-2"]);
+      const headers: Record<string, string>[] = [];
+      home.page.on("response", (r) => {
+        headers.push(r.headers());
+      });
+      await home.page.goto("/seth");
+      await home.page.goto("/about");
+      expect(headers.filter((h) => "set-cookie" in h)).toEqual([]);
+      expect(await home.context.cookies()).toEqual([]);
+      expect(home.sent.every((name) => /^[a-z0-9-]+$/.test(name))).toBe(true);
+    } finally {
+      await home.context.close();
     }
-    expect(
-      git([
-        "diff",
-        "--name-only",
-        range.base,
-        range.head,
-        "--",
-        "package-lock.json",
-      ]).trim()
-    ).toBe("");
-  }
+    const answered = await request.post(`${fixture.url}${BEACON}`, {
+      headers: {
+        "content-type": "text/plain;charset=UTF-8",
+        "x-forwarded-for": "203.0.113.9",
+      },
+      data: "home-view",
+    });
+    expect(answered.status()).toBe(204);
+    expect(answered.headers()["set-cookie"]).toBeUndefined();
+    const refused = await request.post(`${fixture.url}${BEACON}`, {
+      headers: {
+        "content-type": "text/plain;charset=UTF-8",
+        "x-forwarded-for": "203.0.113.9",
+      },
+      data: "contact-sent",
+    });
+    expect(refused.status()).toBe(400);
+    expect(refused.headers()["set-cookie"]).toBeUndefined();
 
-  // With JavaScript off, the anchors keep their destinations and count nothing.
-  for (const person of PEOPLE) {
-    for (const route of [`/${person.id}`, "/"]) {
-      const off = await visit(browser, fixture.url, route, { js: false });
-      try {
-        const scope = route === "/" ? `#${person.id}` : "main";
-        const cv = off.page
-          .locator(scope)
-          .first()
-          .getByRole("link", { name: /^Download CV/ });
-        const email = off.page
-          .locator(scope)
-          .first()
-          .getByRole("link", { name: /^Email / });
-        await expect(cv, route).toHaveAttribute("href", person.cv.path);
-        await expect(email, route).toHaveAttribute(
-          "href",
-          `mailto:${person.email}`
-        );
-        await cv.click();
-        await off.page.waitForURL(new RegExp(`${person.cv.path}$`));
-        await settle(off.page);
-        expect(off.sent, route).toEqual([]);
-      } finally {
-        await off.context.close();
+    // The stored keys hold the name and the month, nothing about the visitor.
+    reset(double);
+    useClock();
+    withUpstash(double);
+    const route = countRoute();
+    double.calls.length = 0;
+    await post(route, "email-seth-page", "203.0.113.200");
+    expect(double.calls).toEqual([["incr", key("email-seth-page")]]);
+    const wire = JSON.stringify(double.calls);
+    expect(wire).not.toContain("203.0.113.200");
+    expect(wire).not.toContain("outcomes-spec-agent");
+    Date.now = realNow;
+
+    // The beacon module is at most 1 KiB gzip.
+    const beacon = readFileSync(path.join(ROOT, "lib/beacon.ts"));
+    expect(gzipSync(beacon).length).toBeLessThanOrEqual(1024);
+
+    // First-load JS on every budget route stays within 1.03 x current.
+    for (const route of BUDGET_ROUTES) {
+      const { status, bytes } = await firstLoadJs(browser, baseURL!, route);
+      expect(status, route).toBe(200);
+      expect(bytes, route).toBeLessThanOrEqual(
+        1.03 * perfBaseline.current[route]
+      );
+    }
+
+    // No dependency or service is added.
+    const range = prRange();
+    if (range) {
+      const at = (sha: string) =>
+        JSON.parse(git(["show", `${sha}:package.json`])) as Record<
+          string,
+          unknown
+        >;
+      const before = at(range.base);
+      const after = at(range.head);
+      for (const field of ["dependencies", "devDependencies", "overrides"]) {
+        expect(after[field], field).toEqual(before[field]);
+      }
+      expect(
+        git([
+          "diff",
+          "--name-only",
+          range.base,
+          range.head,
+          "--",
+          "package-lock.json",
+        ]).trim()
+      ).toBe("");
+    }
+
+    // With JavaScript off, the anchors keep their destinations and count nothing.
+    for (const person of PEOPLE) {
+      for (const route of [`/${person.id}`, "/"]) {
+        const off = await visit(browser, fixture.url, route, { js: false });
+        try {
+          const scope = route === "/" ? `#${person.id}` : "main";
+          const cv = off.page
+            .locator(scope)
+            .first()
+            .getByRole("link", { name: /^Download CV/ });
+          const email = off.page
+            .locator(scope)
+            .first()
+            .getByRole("link", { name: /^Email / });
+          await expect(cv, route).toHaveAttribute("href", person.cv.path);
+          await expect(email, route).toHaveAttribute(
+            "href",
+            `mailto:${person.email}`
+          );
+          await cv.click();
+          await off.page.waitForURL(new RegExp(`${person.cv.path}$`));
+          await settle(off.page);
+          expect(off.sent, route).toEqual([]);
+        } finally {
+          await off.context.close();
+        }
       }
     }
   }
-});
+);
 
 // ---------------------------------------------------------------------------
 // AC7
@@ -1091,7 +1091,7 @@ function report(
   return { status: run.status, rows, out: `${run.stdout}${run.stderr}` };
 }
 
-test("report and incomplete months", async ({}, testInfo) => {
+outcome("report and incomplete months", async ({}, testInfo) => {
   chromiumOnly(testInfo);
   const dir = mkdtempSync(path.join(tmpdir(), "prv23-report-"));
   try {
@@ -1338,160 +1338,160 @@ function ownPr(): { range: PrRange } | { skip: string } {
   return { range };
 }
 
-test("changes stay within PRV-23 scope", async ({
-  browser,
-  baseURL,
-  request,
-}, testInfo) => {
-  chromiumOnly(testInfo);
-  const own = ownPr();
-  test.skip(
-    "skip" in own,
-    `${"skip" in own ? own.skip : ""}: PRV-23's scope is checked on its own PR.`
-  );
-  const range = (own as { range: PrRange }).range;
-  const { base, head } = range;
+outcome(
+  "changes stay within PRV-23 scope",
+  async ({ browser, baseURL, request }, testInfo) => {
+    chromiumOnly(testInfo);
+    const own = ownPr();
+    outcome.skip(
+      "skip" in own,
+      `${"skip" in own ? own.skip : ""}: PRV-23's scope is checked on its own PR.`
+    );
+    const range = (own as { range: PrRange }).range;
+    const { base, head } = range;
 
-  const files = git(["diff", "--name-only", "--no-renames", base, head])
-    .split("\n")
-    .filter(Boolean);
-  expect(outsideScope(files)).toEqual([]);
-  // Control: the boundary catches what it should.
-  expect(
-    outsideScope([
-      "lib/outcomes.ts",
+    const files = git(["diff", "--name-only", "--no-renames", base, head])
+      .split("\n")
+      .filter(Boolean);
+    expect(outsideScope(files)).toEqual([]);
+    // Control: the boundary catches what it should.
+    expect(
+      outsideScope([
+        "lib/outcomes.ts",
+        "components/layout/Header.tsx",
+        "e2e/fixtures/urls.json",
+        "docs/tickets/PRV-23.md",
+        "docs/tickets/PRV-22.md",
+        "e2e/guards.spec.ts",
+      ])
+    ).toEqual([
       "components/layout/Header.tsx",
       "e2e/fixtures/urls.json",
-      "docs/tickets/PRV-23.md",
       "docs/tickets/PRV-22.md",
       "e2e/guards.spec.ts",
-    ])
-  ).toEqual([
-    "components/layout/Header.tsx",
-    "e2e/fixtures/urls.json",
-    "docs/tickets/PRV-22.md",
-    "e2e/guards.spec.ts",
-  ]);
-
-  // package.json differs from the base only by the added outcomes script.
-  const manifest = (sha: string) =>
-    JSON.parse(git(["show", `${sha}:package.json`])) as {
-      scripts: Record<string, string>;
-    };
-  const before = manifest(base);
-  const after = manifest(head);
-  expect(after.scripts.outcomes).toBe("tsx scripts/outcomes.ts");
-  delete after.scripts.outcomes;
-  expect(after).toEqual(before);
-
-  // lib/rate-limit.ts changes only by the Upstash error fallback.
-  const limiter = changedLines(range, "lib/rate-limit.ts");
-  expect(limiter.removed).toEqual([
-    "const { success } = await ratelimit.limit(key);",
-    "return !success;",
-  ]);
-  expect(limiter.added.filter((line) => !line.startsWith("//"))).toEqual([
-    "try {",
-    "const { success } = await ratelimit.limit(key);",
-    "return !success;",
-    "} catch {",
-    "return isRateLimitedInMemory(key);",
-    "}",
-  ]);
-
-  // The contact route gains the import and the one increment, nothing else.
-  const contact = changedLines(range, "app/api/contact/route.ts");
-  expect(contact.removed).toEqual([]);
-  expect(contact.added).toEqual([
-    'import { countContactSent } from "@/lib/outcomes";',
-    "await countContactSent();",
-  ]);
-
-  // The three specs that enforce the Range client budget change one line each:
-  // the cap, from 8 * 1024 to 8320, with a comment naming the ruling.
-  for (const [file, subject] of [
-    ["e2e/range.spec.ts", "gzip"],
-    ["e2e/real-plates.spec.ts", "gzip"],
-    ["e2e/photo-bundle.spec.ts", "now.gzip"],
-  ]) {
-    const cap = changedLines(range, file);
-    expect(cap.removed, file).toEqual([
-      `expect(${subject}).toBeLessThanOrEqual(8 * 1024);`,
     ]);
-    expect(cap.added, file).toEqual([
-      "// Range client budget: 8,320 B gzip (owner ruling, 2026-12-07; was 8,192 B)",
-      `expect(${subject}).toBeLessThanOrEqual(8320);`,
+
+    // package.json differs from the base only by the added outcomes script.
+    const manifest = (sha: string) =>
+      JSON.parse(git(["show", `${sha}:package.json`])) as {
+        scripts: Record<string, string>;
+      };
+    const before = manifest(base);
+    const after = manifest(head);
+    expect(after.scripts.outcomes).toBe("tsx scripts/outcomes.ts");
+    delete after.scripts.outcomes;
+    expect(after).toEqual(before);
+
+    // lib/rate-limit.ts changes only by the Upstash error fallback.
+    const limiter = changedLines(range, "lib/rate-limit.ts");
+    expect(limiter.removed).toEqual([
+      "const { success } = await ratelimit.limit(key);",
+      "return !success;",
     ]);
-  }
+    expect(limiter.added.filter((line) => !line.startsWith("//"))).toEqual([
+      "try {",
+      "const { success } = await ratelimit.limit(key);",
+      "return !success;",
+      "} catch {",
+      "return isRateLimitedInMemory(key);",
+      "}",
+    ]);
 
-  // Every URL in urls.json keeps its status: a 200, or a 308 that leads to one.
-  const urls = (
-    JSON.parse(git(["show", `${base}:e2e/fixtures/urls.json`])) as {
-      urls: string[];
-    }
-  ).urls;
-  const origin = new URL(baseURL!).origin;
-  const failures: string[] = [];
-  const nav: Record<string, string> = {};
-  for (const url of urls) {
-    let target = new URL(url, origin).href;
-    const statuses: number[] = [];
-    for (let hop = 0; hop < 5; hop++) {
-      const res = await request.get(target, { maxRedirects: 0 });
-      statuses.push(res.status());
-      if (res.status() !== 308) break;
-      target = new URL(res.headers()["location"], target).href;
-    }
-    const last = statuses[statuses.length - 1];
-    if (last !== 200 || !statuses.slice(0, -1).every((s) => s === 308)) {
-      failures.push(`${url}: ${statuses.join(" -> ")}`);
-    }
-  }
-  expect(failures).toEqual([]);
-  // The shared navigation is the same on every page.
-  for (const url of ["/", "/about", "/work", "/blog", "/contact"]) {
-    const html = await (await request.get(`${origin}${url}`)).text();
-    nav[url] = [
-      ...html.matchAll(/<(?:header|footer)[\s\S]*?<\/(?:header|footer)>/g),
-    ]
-      .flatMap((m) => [...m[0].matchAll(/href="([^"]*)"/g)].map((h) => h[1]))
-      .join(" ");
-  }
-  expect(new Set(Object.values(nav)).size).toBe(1);
+    // The contact route gains the import and the one increment, nothing else.
+    const contact = changedLines(range, "app/api/contact/route.ts");
+    expect(contact.removed).toEqual([]);
+    expect(contact.added).toEqual([
+      'import { countContactSent } from "@/lib/outcomes";',
+      "await countContactSent();",
+    ]);
 
-  // With collection off (the beacon blocked), the links and the Range behave as before.
-  const context = await browser.newContext({
-    baseURL,
-    viewport: { width: 1440, height: 900 },
-  });
-  try {
-    const page = await context.newPage();
-    await stubVercelInsights(page);
-    await page.route(`**${BEACON}`, (r) => r.abort());
-    await page.goto("/preview/home", { waitUntil: "load" });
-    const tab = (i: number) => page.locator("#range-categories button").nth(i);
-    await expect(tab(0)).toHaveAttribute("aria-pressed", "true");
-    await expect
-      .poll(async () => {
-        await tab(2).click();
-        return tab(2).getAttribute("aria-pressed");
-      })
-      .toBe("true");
-    await page.getByRole("button", { name: "Next plate" }).click();
-    await expect(tab(3)).toHaveAttribute("aria-pressed", "true");
-    await page.getByRole("button", { name: "Previous plate" }).click();
-    await expect(tab(2)).toHaveAttribute("aria-pressed", "true");
-    for (const person of PEOPLE) {
-      await expect(
-        page.locator(`#${person.id}`).getByRole("link", { name: /^Email / })
-      ).toHaveAttribute("href", `mailto:${person.email}`);
-      await page.goto(`/${person.id}`, { waitUntil: "load" });
-      await expect(
-        page.locator("main").getByRole("link", { name: /^Email / })
-      ).toHaveAttribute("href", `mailto:${person.email}`);
+    // The three specs that enforce the Range client budget change one line each:
+    // the cap, from 8 * 1024 to 8320, with a comment naming the ruling.
+    for (const [file, subject] of [
+      ["e2e/range.spec.ts", "gzip"],
+      ["e2e/real-plates.spec.ts", "gzip"],
+      ["e2e/photo-bundle.spec.ts", "now.gzip"],
+    ]) {
+      const cap = changedLines(range, file);
+      expect(cap.removed, file).toEqual([
+        `expect(${subject}).toBeLessThanOrEqual(8 * 1024);`,
+      ]);
+      expect(cap.added, file).toEqual([
+        "// Range client budget: 8,320 B gzip (owner ruling, 2026-12-07; was 8,192 B)",
+        `expect(${subject}).toBeLessThanOrEqual(8320);`,
+      ]);
+    }
+
+    // Every URL in urls.json keeps its status: a 200, or a 308 that leads to one.
+    const urls = (
+      JSON.parse(git(["show", `${base}:e2e/fixtures/urls.json`])) as {
+        urls: string[];
+      }
+    ).urls;
+    const origin = new URL(baseURL!).origin;
+    const failures: string[] = [];
+    const nav: Record<string, string> = {};
+    for (const url of urls) {
+      let target = new URL(url, origin).href;
+      const statuses: number[] = [];
+      for (let hop = 0; hop < 5; hop++) {
+        const res = await request.get(target, { maxRedirects: 0 });
+        statuses.push(res.status());
+        if (res.status() !== 308) break;
+        target = new URL(res.headers()["location"], target).href;
+      }
+      const last = statuses[statuses.length - 1];
+      if (last !== 200 || !statuses.slice(0, -1).every((s) => s === 308)) {
+        failures.push(`${url}: ${statuses.join(" -> ")}`);
+      }
+    }
+    expect(failures).toEqual([]);
+    // The shared navigation is the same on every page.
+    for (const url of ["/", "/about", "/work", "/blog", "/contact"]) {
+      const html = await (await request.get(`${origin}${url}`)).text();
+      nav[url] = [
+        ...html.matchAll(/<(?:header|footer)[\s\S]*?<\/(?:header|footer)>/g),
+      ]
+        .flatMap((m) => [...m[0].matchAll(/href="([^"]*)"/g)].map((h) => h[1]))
+        .join(" ");
+    }
+    expect(new Set(Object.values(nav)).size).toBe(1);
+
+    // With collection off (the beacon blocked), the links and the Range behave as before.
+    const context = await browser.newContext({
+      baseURL,
+      viewport: { width: 1440, height: 900 },
+    });
+    try {
+      const page = await context.newPage();
+      await stubVercelInsights(page);
+      await page.route(`**${BEACON}`, (r) => r.abort());
       await page.goto("/preview/home", { waitUntil: "load" });
+      const tab = (i: number) =>
+        page.locator("#range-categories button").nth(i);
+      await expect(tab(0)).toHaveAttribute("aria-pressed", "true");
+      await expect
+        .poll(async () => {
+          await tab(2).click();
+          return tab(2).getAttribute("aria-pressed");
+        })
+        .toBe("true");
+      await page.getByRole("button", { name: "Next plate" }).click();
+      await expect(tab(3)).toHaveAttribute("aria-pressed", "true");
+      await page.getByRole("button", { name: "Previous plate" }).click();
+      await expect(tab(2)).toHaveAttribute("aria-pressed", "true");
+      for (const person of PEOPLE) {
+        await expect(
+          page.locator(`#${person.id}`).getByRole("link", { name: /^Email / })
+        ).toHaveAttribute("href", `mailto:${person.email}`);
+        await page.goto(`/${person.id}`, { waitUntil: "load" });
+        await expect(
+          page.locator("main").getByRole("link", { name: /^Email / })
+        ).toHaveAttribute("href", `mailto:${person.email}`);
+        await page.goto("/preview/home", { waitUntil: "load" });
+      }
+    } finally {
+      await context.close();
     }
-  } finally {
-    await context.close();
   }
-});
+);
