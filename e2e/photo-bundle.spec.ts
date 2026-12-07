@@ -913,6 +913,15 @@ async function initialRangeJs(
     const context = await browser.newContext({ baseURL: origin });
     const page = await context.newPage();
     await stubVercelInsights(page);
+    // The router prefetches the pages the layout links to. Since PRV-11 the
+    // baseline page links to "/", which is the Range home, so its prefetch would
+    // load the Range chunks into the baseline and hide them from the count.
+    // Aborting prefetch requests keeps the baseline to what the page itself runs.
+    await page.route("**/*", (route) =>
+      route.request().headers()["next-router-prefetch"]
+        ? route.abort()
+        : route.fallback()
+    );
     const urls = new Set<string>();
     page.on("requestfinished", (r) => {
       if (r.resourceType() === "script" && r.url().includes("/_next/"))
