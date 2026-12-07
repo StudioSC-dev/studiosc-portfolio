@@ -71,3 +71,6 @@ PRV-13
   that ship.
 - **Reason:** the lead and screenshots are the first local case images, and `people.spec.ts › sized variants`
   (PRV-8) predates them: it failed with `/work/tallyandtrace/lead-1440.webp is not a listed variant`.
+- **Srcset:** the case template serves a case's own `/work/` WebP as it is (one file, no srcset), so the lookup
+  also lets a listed `/work/` image have no srcset. The srcset rule for every other local photo and for Cloudinary
+  images is unchanged, and any srcset candidate must still stand for the same source.
