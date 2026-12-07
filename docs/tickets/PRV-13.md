@@ -61,3 +61,13 @@ PRV-13
 - **Scope:** the Files scope bullet adds `docs/boards/deviations.md`, rows D20 to D27 only (no other row added,
   changed or removed), and this ticket file. AC5's scope test checks both.
 
+
+## Amendment (orchestrator, 2026-12-07)
+
+- **Scope:** the Files scope bullet adds `e2e/people.spec.ts`, limited to generalising the local-photo lookup
+  (`postPhotoOf`) so `/work/<slug>/<name>-<w>.webp` is checked against a JSON variant list in
+  `public/work/<slug>/`, exactly as `/blog/` is, and `public/work/tallyandtrace/photos.json`, the variant list for
+  this case study. Nothing the rule checks for `/img/` or `/blog/` is relaxed, and the list names exactly the files
+  that ship.
+- **Reason:** the lead and screenshots are the first local case images, and `people.spec.ts › sized variants`
+  (PRV-8) predates them: it failed with `/work/tallyandtrace/lead-1440.webp is not a listed variant`.
