@@ -20,11 +20,11 @@ import path from "node:path";
 import { gzipSync } from "node:zlib";
 import {
   expect,
-  test,
   type Browser,
   type Request,
   type TestInfo,
 } from "@playwright/test";
+import { test } from "./support/test";
 import {
   cleanEnv,
   existsAt,

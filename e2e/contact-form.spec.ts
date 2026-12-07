@@ -5,11 +5,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   expect,
-  test,
   type Browser,
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { test } from "./support/test";
 import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
 import { stateName, type Sections } from "../scripts/boards/model";

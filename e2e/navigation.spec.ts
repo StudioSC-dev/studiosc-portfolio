@@ -1,5 +1,6 @@
 import path from "node:path";
-import { test, expect, type Browser, type Page } from "@playwright/test";
+import { expect, type Browser, type Page } from "@playwright/test";
+import { test } from "./support/test";
 import { THEME_STORAGE_KEY, type Theme } from "../lib/theme";
 import { readJson } from "../scripts/boards/model";
 import { ROOT } from "./support/git";

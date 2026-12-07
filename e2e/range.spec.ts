@@ -4,11 +4,11 @@ import path from "node:path";
 import { gzipSync } from "node:zlib";
 import {
   expect,
-  test,
   type Locator,
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { test } from "./support/test";
 import { execFileSync } from "node:child_process";
 import {
   FRAGMENT_IDS,
