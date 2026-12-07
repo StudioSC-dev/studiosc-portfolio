@@ -492,10 +492,11 @@ function candidatesOf(srcset: string): string[] {
 
 /**
  * The post or case photo a local URL is, `/blog/<slug>/<name>` for PRV-16's
- * `/blog/<slug>/<name>-<width>.webp` and `/work/<slug>/<name>` for a case
- * study's `/work/<slug>/<name>-<width>.webp`, when a variant manifest (a JSON
- * file in `public/blog/<slug>/` or `public/work/<slug>/`) lists it by URL or
- * file name; else undefined.
+ * `/blog/<slug>/<name>-<width>.webp`, when a variant manifest (a JSON file in
+ * `public/blog/<slug>/`) lists it by URL or file name; or `/work/<slug>/<name>`
+ * for a case study's `/work/<slug>/<name>-<width>.webp`, when
+ * `public/work/<slug>/photos.json` lists that exact URL in the `variants` of
+ * one of its entries and the file exists; else undefined.
  */
 function postPhotoOf(pathname: string, root = ROOT): string | undefined {
   const m = /^\/(blog|work)\/([a-z0-9-]+)\/([a-z0-9-]+)-\d+\.webp$/.exec(
@@ -503,6 +504,29 @@ function postPhotoOf(pathname: string, root = ROOT): string | undefined {
   );
   if (!m) return undefined;
   const dir = path.join(root, "public", m[1], m[2]);
+  if (m[1] === "work") {
+    const list = path.join(dir, "photos.json");
+    if (!existsSync(list) || !existsSync(path.join(root, "public", pathname)))
+      return undefined;
+    const entries: unknown = JSON.parse(readFileSync(list, "utf8"));
+    const listed =
+      Array.isArray(entries) &&
+      entries.some(
+        (e: unknown) =>
+          typeof e === "object" &&
+          e !== null &&
+          "variants" in e &&
+          Array.isArray(e.variants) &&
+          e.variants.some(
+            (v: unknown) =>
+              typeof v === "object" &&
+              v !== null &&
+              "url" in v &&
+              v.url === pathname
+          )
+      );
+    return listed ? `/work/${m[2]}/${m[3]}` : undefined;
+  }
   const names = [pathname, path.posix.basename(pathname)];
   const lists = (value: unknown): boolean =>
     typeof value === "string"
@@ -516,7 +540,7 @@ function postPhotoOf(pathname: string, root = ROOT): string | undefined {
   return manifests.some((f) =>
     lists(JSON.parse(readFileSync(path.join(dir, f), "utf8")))
   )
-    ? `/${m[1]}/${m[2]}/${m[3]}`
+    ? `/blog/${m[2]}/${m[3]}`
     : undefined;
 }
 
@@ -905,31 +929,60 @@ test("sized variants, no optimiser", async ({ browser }, testInfo) => {
     ).toEqual([
       "/blog/trip/day-three-800.webp is not a listed variant or a Cloudinary transform",
     ]);
-    // A case's own screenshot (PRV-13) is listed the same way and, served as
-    // it is, needs no srcset; an unlisted one, or a post photo without one,
-    // is caught.
-    mkdirSync(path.join(site, "public/work/trip"), { recursive: true });
+    // A case's own screenshot (PRV-13) is listed in `photos.json` by its exact
+    // URL and, served as it is, needs no srcset; one that is unlisted, listed
+    // only in other JSON, missing from disk or beside a missing candidate, or
+    // a post photo without a srcset, is caught.
+    const work = path.join(site, "public/work/trip");
+    mkdirSync(work, { recursive: true });
+    for (const f of ["lead-1440.webp", "unlisted-960.webp"])
+      writeFileSync(path.join(work, f), "x");
     writeFileSync(
-      path.join(site, "public/work/trip/photos.json"),
+      path.join(work, "photos.json"),
       JSON.stringify([
         { variants: [{ url: "/work/trip/lead-1440.webp", width: 1440 }] },
+        { variants: [{ url: "/work/trip/gone-960.webp", width: 960 }] },
       ])
     );
-    expect(
-      slotProblems(
-        { src: "/work/trip/lead-1440.webp", srcset: "" },
-        assets,
-        site
-      )
-    ).toEqual([]);
+    writeFileSync(
+      path.join(work, "notes.json"),
+      JSON.stringify({ description: "unlisted-960.webp" })
+    );
+    const work1 = { src: "/work/trip/lead-1440.webp", srcset: "" };
+    expect(slotProblems(work1, assets, site)).toEqual([]);
+    const notListed = (u: string) =>
+      `${u} is not a listed variant or a Cloudinary transform`;
     expect(
       slotProblems(
         { src: "/work/trip/other-960.webp", srcset: "" },
         assets,
         site
       )
+    ).toEqual([notListed("/work/trip/other-960.webp")]);
+    // On disk but named only in a metadata field of another JSON file.
+    expect(
+      slotProblems(
+        { src: "/work/trip/unlisted-960.webp", srcset: "" },
+        assets,
+        site
+      )
+    ).toEqual([notListed("/work/trip/unlisted-960.webp")]);
+    // Listed but not on disk, as the fallback and as a decoy candidate.
+    expect(
+      slotProblems(
+        { src: "/work/trip/gone-960.webp", srcset: "" },
+        assets,
+        site
+      )
+    ).toEqual([notListed("/work/trip/gone-960.webp")]);
+    expect(
+      slotProblems(
+        { ...work1, srcset: "/work/trip/gone-960.webp 2x" },
+        assets,
+        site
+      )
     ).toEqual([
-      "/work/trip/other-960.webp is not a listed variant or a Cloudinary transform",
+      "/work/trip/gone-960.webp stands for nothing served, not /work/trip/lead",
     ]);
     expect(
       slotProblems(
@@ -958,6 +1011,17 @@ test("sized variants, no optimiser", async ({ browser }, testInfo) => {
           (u) => new URL(u, page.url()).href
         );
         expect(offered, `${at}: the picked candidate`).toContain(image.current);
+        // Every file a case image names is served and is a WebP, not just the
+        // candidate the browser picked.
+        for (const url of offered.filter((u) => u.includes("/work/"))) {
+          const res = await page.request.get(url);
+          expect(res.status(), `${at}: ${url} is served`).toBe(200);
+          const head = (await res.body()).subarray(0, 12).toString("latin1");
+          expect(
+            head.startsWith("RIFF") && head.endsWith("WEBP"),
+            `${at}: ${url} is a WebP`
+          ).toBe(true);
+        }
         expect(image.ok, `${at}: ${image.current} decodes`).toBe(true);
         if (!image.src.startsWith("/")) cloudinary++;
       }
