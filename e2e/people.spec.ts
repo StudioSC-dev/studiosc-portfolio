@@ -558,7 +558,9 @@ function slotProblems(
         `${candidate} stands for ${stands ?? "nothing served"}, not ${expected}`
       );
   }
-  if (candidatesOf(slot.srcset).length === 0)
+  // A case's own `/work/` screenshot is one sized WebP served as it is, so it
+  // has no srcset; every other local photo and Cloudinary image needs one.
+  if (candidatesOf(slot.srcset).length === 0 && !slot.src.startsWith("/work/"))
     problems.push(`${slot.src} has no srcset`);
   return problems;
 }
@@ -903,6 +905,39 @@ test("sized variants, no optimiser", async ({ browser }, testInfo) => {
     ).toEqual([
       "/blog/trip/day-three-800.webp is not a listed variant or a Cloudinary transform",
     ]);
+    // A case's own screenshot (PRV-13) is listed the same way and, served as
+    // it is, needs no srcset; an unlisted one, or a post photo without one,
+    // is caught.
+    mkdirSync(path.join(site, "public/work/trip"), { recursive: true });
+    writeFileSync(
+      path.join(site, "public/work/trip/photos.json"),
+      JSON.stringify([
+        { variants: [{ url: "/work/trip/lead-1440.webp", width: 1440 }] },
+      ])
+    );
+    expect(
+      slotProblems(
+        { src: "/work/trip/lead-1440.webp", srcset: "" },
+        assets,
+        site
+      )
+    ).toEqual([]);
+    expect(
+      slotProblems(
+        { src: "/work/trip/other-960.webp", srcset: "" },
+        assets,
+        site
+      )
+    ).toEqual([
+      "/work/trip/other-960.webp is not a listed variant or a Cloudinary transform",
+    ]);
+    expect(
+      slotProblems(
+        { src: "/blog/trip/day-one-800.webp", srcset: "" },
+        assets,
+        site
+      )
+    ).toEqual(["/blog/trip/day-one-800.webp has no srcset"]);
   } finally {
     rmSync(site, { recursive: true, force: true });
   }
