@@ -80,3 +80,6 @@ PRV-11
   pre-cutover flag. In each, continuing coverage is retargeted to `/`, preview-only assertions are replaced with the
   cutover checks, and existing behaviour coverage is preserved. No other line of those specs changes.
 - **AC8 extended:** `home.spec.ts › changes stay within PRV-11 scope` allows exactly those specs and no wider.
+- **Range measurement (orchestrator, 2026-12-07):** `range.spec.ts › small client` aborts router prefetch requests while
+  it measures. The cutover makes the baseline page prefetch `/`, which hid the Range chunk and measured 3,167 B instead
+  of 8,182 B. This restores the check; it does not loosen it, and the 8,192 B cap is unchanged.
