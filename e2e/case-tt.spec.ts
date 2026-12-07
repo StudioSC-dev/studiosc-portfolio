@@ -648,11 +648,11 @@ test("changes stay within PRV-13 scope", async ({ browser }, testInfo) => {
     .map((l) => l.split("\t") as [string, string]);
   expect(outsideScope(changes.map(([, f]) => f))).toEqual([]);
 
-  // public/work/tallyandtrace: exactly the four files the page loads, all added.
+  // public/work/tallyandtrace: the four files the page loads and the variant list, all added.
   const own = changes.filter(([, f]) => f.startsWith(`${DIR}/`));
-  expect(own.map(([s]) => s)).toEqual(["A", "A", "A", "A"]);
+  expect(own.map(([s]) => s)).toEqual(["A", "A", "A", "A", "A"]);
   // prettier-ignore
-  expect(own.map(([, f]) => path.basename(f)).sort()).toEqual(SLOTS.map((s) => s.file).sort());
+  expect(own.map(([, f]) => path.basename(f)).sort()).toEqual([...SLOTS.map((s) => s.file), "photos.json"].sort());
 
   // The project file: only thumbnail, lead and screenshots.
   // prettier-ignore
