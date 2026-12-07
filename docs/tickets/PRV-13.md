@@ -74,3 +74,7 @@ PRV-13
 - **Srcset:** the case template serves a case's own `/work/` WebP as it is (one file, no srcset), so the lookup
   also lets a listed `/work/` image have no srcset. The srcset rule for every other local photo and for Cloudinary
   images is unchanged, and any srcset candidate must still stand for the same source.
+- **AC5 count:** AC5's "exactly four file additions" reads, after this amendment, as five additions under
+  `public/work/tallyandtrace/`: the four WebPs and `public/work/tallyandtrace/photos.json`, each at that exact path
+  (a nested `photos.json` fails). Changes to `e2e/people.spec.ts` are limited to the lookup, the slot check and their
+  controls, checked line by line against the PR base.
