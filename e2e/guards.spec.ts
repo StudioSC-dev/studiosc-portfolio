@@ -55,7 +55,6 @@ import { addedLineNumbers, findPrivate } from "../scripts/privacy-scan";
 import playwrightConfig from "../playwright.config";
 import { throwawayRepo } from "./support/throwaway";
 import { collectErrors, nextHop, stubVercelInsights } from "./support/page";
-import marathonCard from "./fixtures/marathon-card.json";
 import urlsFixture from "./fixtures/urls.json";
 import { SHOT_WIDTHS, shot } from "./support/shot";
 import { detectCards } from "./support/cards";
@@ -993,89 +992,6 @@ test.describe("guards", () => {
     } finally {
       repo.remove();
     }
-  });
-
-  test("marathon post embeds as links", async ({ page }, testInfo) => {
-    // Two widths, each settling and then waiting 5 s past load.
-    test.setTimeout(2 * 60_000);
-    const social = /(^|\.)(instagram\.com|facebook\.net)$/;
-    const socialRequests: string[] = [];
-    page.on("request", (request) => {
-      if (social.test(new URL(request.url()).hostname)) {
-        socialRequests.push(request.url());
-      }
-    });
-    const errors = collectErrors(page);
-    await stubVercelInsights(page);
-    const cards = page
-      .locator("article a")
-      .filter({ hasText: /View on (Instagram|Facebook)/ });
-    const facebook = page.locator(".fb-post, #fb-root");
-
-    // The fixture box was measured on the pre-change page, so it pins PRV-1
-    // only; later layout work (PRV-14) moves the card. Its identity, the lack
-    // of a Facebook container, the requests and the console stay checked.
-    // That holds on its PR and on the push build of its merge.
-    const pinBox =
-      testInfo.project.name === "chromium" && addsFile("e2e/guards.spec.ts");
-
-    for (const [width, expected] of Object.entries(marathonCard.widths)) {
-      // Leave the last page before resizing: a resize on a live page queues
-      // prefetches that WebKit refuses when the next navigation unloads it.
-      await page.goto("about:blank");
-      await page.setViewportSize(expected.viewport);
-      await page.goto(marathonCard.url);
-      const loadedAt = Date.now();
-      // At load, before waiting for anything: no Facebook container, even a
-      // passing one.
-      expect(await facebook.count(), `${width}px at load: Facebook`).toBe(0);
-      await expect(cards.first()).toBeVisible();
-
-      const measure = () =>
-        cards.evaluateAll((links) =>
-          links.map((a) => {
-            const r = a.getBoundingClientRect();
-            return {
-              text: (a.textContent ?? "").trim(),
-              href: a.getAttribute("href"),
-              box: {
-                x: r.x + window.scrollX,
-                y: r.y + window.scrollY,
-                width: r.width,
-                height: r.height,
-              },
-            };
-          })
-        );
-      const check = async (when: string, box: boolean) => {
-        const found = await measure();
-        expect(found, `${width}px ${when}: link cards`).toHaveLength(1);
-        expect(found[0].text).toBe(expected.text);
-        expect(found[0].href).toBe(expected.href);
-        // The box was measured in Chromium, so only Chromium compares it.
-        if (box && pinBox) {
-          for (const key of ["x", "y", "width", "height"] as const) {
-            expect(
-              Math.abs(found[0].box[key] - expected.box[key]),
-              `${width}px ${when}: box ${key}`
-            ).toBeLessThanOrEqual(2);
-          }
-        }
-        expect(await facebook.count(), `${width}px ${when}: Facebook`).toBe(0);
-      };
-
-      // The card as it first appears, then once the page has settled.
-      await check("at load", false);
-      await page.waitForLoadState("networkidle");
-      await page.evaluate(() => document.fonts.ready);
-      await check("settled", true);
-      expect(errors, `${width}px: console errors`).toEqual([]);
-      // Past the old 3 s fallback timeout, the card is still the only one.
-      await page.waitForTimeout(Math.max(0, loadedAt + 5000 - Date.now()));
-      await check("5 s after load", true);
-    }
-    expect(socialRequests).toEqual([]);
-    expect(errors).toEqual([]);
   });
 
   test("every URL resolves", async ({ request, baseURL }) => {

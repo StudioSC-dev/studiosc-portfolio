@@ -20,6 +20,10 @@
 # production
 /build
 
+# npm run photos: the lock, staging and backup folders a crashed run can leave
+/public/blog/.*.photos-lock
+/public/blog/.*.new-*
+
 # misc
 .DS_Store
 *.pem
