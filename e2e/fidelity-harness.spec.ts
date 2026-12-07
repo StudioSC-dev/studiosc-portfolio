@@ -34,6 +34,7 @@ import {
   TOLERANCE,
   applyToReference,
   boardTitles,
+  cappedContent,
   compareFrames,
   compareLayout,
   compareMotion,
@@ -8462,6 +8463,539 @@ test.describe("fidelity harness", () => {
     ]);
   });
 
+  test("D18b is the owner's signed rows-capped row", () => {
+    const boards = loadBoards(BOARDS);
+    const d18b = boards.deviations.find((d) => d.id === "D18b");
+    expect(d18b, "D18b in the committed register").toBeDefined();
+    expect(d18b).toEqual({
+      id: "D18b",
+      section: ["case/posts"],
+      state: ["default", "default-rm"],
+      width: ["1440", "390"],
+      theme: ["light", "dark"],
+      property: "rows-capped",
+      board: "ol > li",
+      built: "ol > li",
+      from: "case-study posts panels hold posts published after the boards were drawn; the count follows the real posts and each shown post must look like a board row (owner, 2026-12-05)",
+      accepted: "owner, 2026-12-05",
+      expires: null,
+    });
+    expect(isAccepted(d18b!)).toBe(true);
+    // In force for the case panel in each state, width and theme it names,
+    // and only there; D18 is still the blog lists' one rows row.
+    const active = activeDeviations(boards.deviations, boards.merged);
+    for (const state of ["default", "default-rm"])
+      for (const width of ["1440", "390"])
+        for (const theme of ["light", "dark"]) {
+          const where = { state, width, theme };
+          expect(
+            listRowsFor(active, "case/posts", where).map((d) => d.id)
+          ).toEqual(["D18b"]);
+          expect(
+            listRowsFor(active, "blog-work/list", where).map((d) => d.id)
+          ).toEqual(["D18"]);
+        }
+    expect(
+      listRowsFor(active, "case/posts", {
+        state: "default",
+        width: "768",
+        theme: "light",
+      })
+    ).toEqual([]);
+    expect(boards.deviations.find((d) => d.id === "D18")?.property).toBe(
+      "rows"
+    );
+  });
+
+  test("a rows-capped row holds a panel's newest posts in the board's rows", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    const B = ["a", "b", "c"].map((n) => cappedPost(n));
+    const board = { posts: B, count: "All 9 posts" };
+    // A newer post first: every title its own width, the count one digit
+    // wider.
+    const N = [
+      cappedPost("z", { title: "A newer post with a longer title than any" }),
+      B[0],
+      B[1],
+    ];
+    expect
+      .soft(
+        await cappedLines(browser, board, { posts: N, count: "All 10 posts" })
+      )
+      .toEqual([]);
+    // The count on its own line at its left, as the phone panel draws it.
+    const left = ".h{display:block}";
+    expect
+      .soft(
+        await cappedLines(
+          browser,
+          { ...board, css: left },
+          { posts: N, count: "All 10 posts", css: left }
+        )
+      )
+      .toEqual([]);
+    // A narrower count, and the board's own posts.
+    expect
+      .soft(
+        await cappedLines(
+          browser,
+          { posts: B, count: "All 10 posts" },
+          { posts: N, count: "All 9 posts" }
+        )
+      )
+      .toEqual([]);
+    expect.soft(await cappedLines(browser, board, board)).toEqual([]);
+    // The committed board's boxes need not be the reference's (a runtime
+    // colour's border is missing there): every box compared is the
+    // reference's. Its labels must be the reference's.
+    const site = { posts: N, count: "All 10 posts" };
+    const lower = (m: RowMeasure): RowMeasure => ({
+      ...m,
+      keys: m.keys.map((k, i) => ({
+        ...k,
+        box: [k.box[0], k.box[1] + i, k.box[2], k.box[3]] as Box4,
+      })),
+      keyGlyph: Object.fromEntries(
+        m.keys.flatMap((k, i) => {
+          const g = m.keyGlyph?.[k.key];
+          return g ? [[k.key, [g[0], g[1] + i, g[2], g[3]]]] : [];
+        })
+      ),
+    });
+    expect
+      .soft(await cappedLines(browser, board, site, { still: lower }))
+      .toEqual([]);
+    const relabel = (m: RowMeasure): RowMeasure => ({
+      ...m,
+      keys: m.keys.map((k) =>
+        k.key === "control:3" ? { ...k, label: "Another title" } : k
+      ),
+    });
+    const relabelled = await cappedLines(browser, board, site, {
+      still: relabel,
+    });
+    expect
+      .soft(relabelled[0])
+      .toBe(
+        "s [default, 1440, light] rows R2 board: expected the committed board's copy and keys, as the reference's, got control:3 differ"
+      );
+    expect.soft(relabelled.length).toBeGreaterThan(1);
+    // Unsigned, the same panel fails.
+    expect
+      .soft(
+        (
+          await cappedLines(
+            browser,
+            board,
+            { posts: N, count: "All 10 posts" },
+            { rows: [] }
+          )
+        ).length
+      )
+      .toBeGreaterThan(0);
+  });
+
+  test("a rows-capped row still reports a row's changed look", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    const B = ["a", "b", "c"].map((n) => cappedPost(n));
+    const board = { posts: B, count: "All 9 posts" };
+    const N = (change: (p: CappedPost, i: number) => CappedPost) =>
+      [
+        cappedPost("z", { title: "A newer post with a longer title" }),
+        B[0],
+        B[1],
+      ].map(change);
+    const lines = (posts: CappedPost[]) =>
+      cappedLines(browser, board, { posts, count: "All 10 posts" });
+    // Colour: the second row's date.
+    expect
+      .soft(await lines(N((p, i) => (i === 1 ? { ...p, d: "color:#a00" } : p))))
+      .toEqual(PLANT_COLOUR);
+    // Size: the first row's title.
+    expect
+      .soft(
+        await lines(N((p, i) => (i === 0 ? { ...p, a: "font-size:20px" } : p)))
+      )
+      .toEqual(PLANT_SIZE);
+    // Spacing: the second row's own padding.
+    expect
+      .soft(
+        await lines(
+          N((p, i) => (i === 1 ? { ...p, li: "padding-top:24px" } : p))
+        )
+      )
+      .toEqual(PLANT_SPACING);
+    // Spacing inside a title: wider than its text.
+    expect
+      .soft(
+        await lines(
+          N((p, i) => (i === 2 ? { ...p, a: "padding-right:12px" } : p))
+        )
+      )
+      .toEqual(PLANT_PADDING);
+  });
+
+  test("a rows-capped row reports a row more or less", async ({ browser }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    const B = ["a", "b", "c"].map((n) => cappedPost(n));
+    const board = { posts: B, count: "All 9 posts" };
+    const four = [cappedPost("z"), ...B];
+    expect
+      .soft(
+        await cappedLines(browser, board, {
+          posts: four,
+          count: "All 10 posts",
+        })
+      )
+      .toEqual(PLANT_FOURTH);
+    expect
+      .soft(
+        await cappedLines(browser, board, {
+          posts: B.slice(0, 2),
+          count: "All 9 posts",
+        })
+      )
+      .toEqual(PLANT_SECOND);
+  });
+
+  test("a rows-capped panel shows its newest posts and their real count", () => {
+    const board = { rows: 3, count: "All 9 posts" };
+    const newest = [..."zabcdefghi"].map((n) => `/blog/${n}`);
+    const shown = newest.slice(0, 3);
+    expect
+      .soft(cappedContent(shown, "All 10 posts", board, newest))
+      .toEqual([]);
+    // Wrong order, and a stale list missing the newest post.
+    expect
+      .soft(
+        cappedContent(
+          ["/blog/a", "/blog/z", "/blog/b"],
+          "All 10 posts",
+          board,
+          newest
+        )
+      )
+      .toEqual([
+        "rows: expected /blog/z, /blog/a, /blog/b, got /blog/a, /blog/z, /blog/b",
+      ]);
+    expect
+      .soft(
+        cappedContent(
+          ["/blog/a", "/blog/b", "/blog/c"],
+          "All 10 posts",
+          board,
+          newest
+        )
+      )
+      .toEqual([
+        "rows: expected /blog/z, /blog/a, /blog/b, got /blog/a, /blog/b, /blog/c",
+      ]);
+    // A wrong N: the board's, or one off.
+    expect
+      .soft(cappedContent(shown, "All 9 posts", board, newest))
+      .toEqual(['count: expected "All 10 posts", got "All 9 posts"']);
+    expect
+      .soft(cappedContent(shown, "All 11 posts", board, newest))
+      .toEqual(['count: expected "All 10 posts", got "All 11 posts"']);
+    // Fewer posts than the board draws: all of them.
+    expect
+      .soft(
+        cappedContent(
+          newest.slice(0, 2),
+          "All 2 posts",
+          board,
+          newest.slice(0, 2)
+        )
+      )
+      .toEqual([]);
+    // A board label without exactly one number.
+    expect
+      .soft(
+        cappedContent(
+          shown,
+          "All 10 posts",
+          { rows: 3, count: "All posts" },
+          newest
+        )
+      )
+      .toEqual(['board count: expected one number in "All posts"']);
+  });
+
+  test("a rows-capped count may change only its number", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    const B = ["a", "b", "c"].map((n) => cappedPost(n));
+    const board = { posts: B, count: "All 9 posts" };
+    const N = [cappedPost("z"), B[0], B[1]];
+    const site = (count: string, css = "") =>
+      cappedLines(browser, board, { posts: N, count, css });
+    expect.soft(await site("All 10 articles")).toEqual(PLANT_LABEL_WORD);
+    expect.soft(await site("Every 10 posts")).toEqual(PLANT_LABEL_LEAD);
+    expect.soft(await site("All 10 posts.")).toEqual(PLANT_LABEL_STOP);
+    // Its geometry follows its text only: padding is not the label's width.
+    expect
+      .soft(await site("All 10 posts", ".h a{padding-left:6px}"))
+      .toEqual(PLANT_LABEL_PADDING);
+    // Its look is compared as ever.
+    expect
+      .soft(await site("All 10 posts", ".h a{letter-spacing:0.05em}"))
+      .toEqual(PLANT_LABEL_TRACKING);
+    expect
+      .soft(await site("All 10 posts", ".h a{color:#a00}"))
+      .toEqual(PLANT_LABEL_COLOUR);
+  });
+
+  test("a rows-capped row leaves every other difference reported", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    const B = ["a", "b", "c"].map((n) => cappedPost(n));
+    const board = { posts: B, count: "All 9 posts" };
+    const N = [cappedPost("z"), B[0], B[1]];
+    const site = (css: string) =>
+      cappedLines(browser, board, { posts: N, count: "All 10 posts", css });
+    // The next section, which no row names.
+    expect.soft(await site("#n h2{color:#a00}")).toEqual(PLANT_NEXT);
+    // The panel's heading, outside its rows.
+    expect.soft(await site("#s h1{color:#a00}")).toEqual(PLANT_HEADING);
+    // The space between the heading line and the list.
+    expect.soft(await site("ol{margin-top:24px}")).toEqual(PLANT_GAP);
+  });
+
+  test("a rows-capped row reports the Sol audit's four looser cases", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    const B = ["a", "b", "c"].map((n) => cappedPost(n));
+    const board = { posts: B, count: "All 9 posts" };
+    const N = (change: (p: CappedPost, i: number) => CappedPost = (p) => p) =>
+      [cappedPost("z"), B[0], B[1]].map(change);
+    const lines = (
+      posts: CappedPost[],
+      css = "",
+      count = "All 10 posts",
+      boardCss = ""
+    ) =>
+      cappedLines(browser, { ...board, css: boardCss }, { posts, count, css });
+    // Clean, each shape of the plants below with nothing planted.
+    expect.soft(await lines(N())).toEqual([]);
+    // 1. A row's own box, borders and paint.
+    expect
+      .soft(
+        await lines(
+          N((p, i) =>
+            i === 0 ? { ...p, li: "margin-top:-8px;padding-top:24px" } : p
+          )
+        )
+      )
+      .toEqual(PLANT_ROW_EDGE);
+    expect
+      .soft(await lines(N(), "li{border-top-width:0 !important}"))
+      .toEqual(PLANT_ROW_RULE);
+    expect
+      .soft(await lines(N(), "li{border-top-color:transparent !important}"))
+      .toEqual(PLANT_ROW_RULE_COLOUR);
+    expect
+      .soft(await lines(N(), "li{background:#eee}"))
+      .toEqual(PLANT_ROW_PAINT);
+    // 2. A title's word spacing, and a date sliding in its cell.
+    expect
+      .soft(
+        await lines(
+          N((p, i) => (i === 0 ? { ...p, a: "word-spacing:4px" } : p))
+        )
+      )
+      .toEqual(PLANT_WORD_SPACING);
+    expect
+      .soft(
+        await lines(
+          N((p, i) => (i === 1 ? { ...p, d: "text-align:right" } : p))
+        )
+      )
+      .toEqual(PLANT_DATE_SLIDE);
+    // 3. Extra visible copy in a row, beside the date and title.
+    expect
+      .soft(
+        await lines(
+          N((p, i) =>
+            i === 1
+              ? {
+                  ...p,
+                  li: "position:relative",
+                  x: '<span style="position:absolute;right:0;top:0">Sponsored</span>',
+                }
+              : p
+          )
+        )
+      )
+      .toEqual(PLANT_EXTRA_COPY);
+    // 4. The count's padding, within the width tolerance, and the next key's
+    // movement past the text's delta.
+    expect
+      .soft(await lines(N(), ".h a{padding-right:1.5px}"))
+      .toEqual(PLANT_COUNT_PADDING);
+    const after = ".h{justify-content:flex-start}.h a{order:-1}";
+    expect.soft(await lines(N(), after, "All 10 posts", after)).toEqual([]);
+    expect
+      .soft(
+        await lines(
+          N(),
+          `${after}.h a{padding-right:1.5px}`,
+          "All 10 posts",
+          after
+        )
+      )
+      .toEqual(PLANT_COUNT_PADDING_AFTER);
+    expect
+      .soft(
+        await lines(
+          N(),
+          `${after}#s h1{position:relative;left:3px}`,
+          "All 10 posts",
+          after
+        )
+      )
+      .toEqual(PLANT_HEADING_PAST_COUNT);
+  });
+
+  test("a rows-capped row reports the recheck's five looser cases", async ({
+    browser,
+  }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    const B = ["a", "b", "c"].map((n) => cappedPost(n));
+    const board = { posts: B, count: "All 9 posts" };
+    const N = (change: (p: CappedPost, i: number) => CappedPost = (p) => p) =>
+      [cappedPost("z"), B[0], B[1]].map(change);
+    const lines = (
+      posts: CappedPost[],
+      css = "",
+      count = "All 10 posts",
+      boardCss = ""
+    ) =>
+      cappedLines(browser, { ...board, css: boardCss }, { posts, count, css });
+    // 1. The board's border sides, widths and colour, from the recorded token.
+    expect
+      .soft(
+        await lines(
+          N(),
+          "li{border-top:0 !important;border-bottom:1px solid #ccc !important}"
+        )
+      )
+      .toEqual(PLANT_ROW_BORDER_SIDE);
+    expect
+      .soft(await lines(N(), "li{border-top-color:#a00 !important}"))
+      .toEqual(PLANT_ROW_BORDER_COLOUR);
+    // 2. Rows with a gap between them match rows with that gap.
+    const gap = "li + li{margin-top:8px}";
+    expect.soft(await lines(N(), gap, "All 10 posts", gap)).toEqual([]);
+    // 3. Text moving inside its key: a date lifted, a title's shadow.
+    expect
+      .soft(
+        await lines(
+          N((p, i) => (i === 1 ? { ...p, ds: "position:relative;top:5px" } : p))
+        )
+      )
+      .toEqual(PLANT_DATE_LIFT);
+    expect
+      .soft(
+        await lines(
+          N((p, i) => (i === 0 ? { ...p, a: "text-shadow:1px 1px #000" } : p))
+        )
+      )
+      .toEqual(PLANT_TITLE_SHADOW);
+    // 4. A title that is a word of the date is its own; copy in a boxless
+    // wrapper in a row is kept.
+    expect
+      .soft(
+        await lines(
+          N((p, i) =>
+            i === 0 ? { ...p, title: "Nov", date: "9 Nov 2026" } : p
+          )
+        )
+      )
+      .toEqual([]);
+    expect
+      .soft(
+        await lines(
+          N((p, i) =>
+            i === 1
+              ? {
+                  ...p,
+                  li: "position:relative",
+                  x: '<span style="display:contents"><span style="position:absolute;right:0;top:0">Sponsored</span></span>',
+                }
+              : p
+          )
+        )
+      )
+      .toEqual(PLANT_EXTRA_COPY_BOXLESS);
+    // 5. The count's look when its number is the board's, glyph widths
+    // beside a padded child, and one tolerance for a key after the count.
+    expect
+      .soft(await lines(N(), ".h a{padding-right:1.5px}", "All 9 posts"))
+      .toEqual(PLANT_COUNT_SAME_PADDING);
+    expect
+      .soft(
+        await lines(
+          N(),
+          "",
+          'All <span style="padding-right:6px">10</span> posts'
+        )
+      )
+      .toEqual(PLANT_COUNT_SPAN_PADDING);
+    const after = ".h{justify-content:flex-start}.h a{order:-1}";
+    expect
+      .soft(
+        await lines(
+          N(),
+          `${after}.h{padding-left:1.9px}#s h1{position:relative;left:2px}`,
+          "All 10 posts",
+          after
+        )
+      )
+      .toEqual(PLANT_COUNT_STACK);
+  });
+
+  test("D18 stays as it was beside rows-capped", async ({ browser }) => {
+    chromiumOnly();
+    test.setTimeout(5 * 60_000);
+    // A case panel under a plain rows row: the board's rows are no
+    // template (no sc-for), so D18's rules refuse it.
+    const B = ["a", "b", "c"].map((n) => cappedPost(n));
+    expect(
+      await cappedLines(
+        browser,
+        { posts: B, count: "All 9 posts" },
+        { posts: [cappedPost("z"), B[0], B[1]], count: "All 10 posts" },
+        { rows: [{ ...CAPPED_ROW, property: "rows" }] }
+      )
+    ).toEqual(PLANT_D18_PANEL);
+    // A blog list under D18's rules, extra row planted: reported as before.
+    const L = ["a", "b", "c"].map((n) => listPost(n));
+    expect(
+      await listLines(
+        browser,
+        { posts: L, count: "3 posts" },
+        {
+          posts: [listPost("x", { h2: "font-size:28px" }), ...L],
+          count: "4 posts",
+        }
+      )
+    ).toEqual(PLANT_D18_LIST);
+  });
+
   test("PRV-35 changes only scoped paths", () => {
     chromiumOnly();
     const range = prRange();
@@ -10593,6 +11127,393 @@ async function listLines(
     )
   );
   failures.push(
+    ...compareLayout(
+      where,
+      ["s", "n"],
+      new Set(["s", "n"]),
+      ref,
+      foldCapture(
+        cap,
+        listed ? [{ row: "s", folds: listed.folds, holders: ["s"] }] : []
+      )
+    )
+  );
+  return failures.map(describeFailure);
+}
+
+// What each rows-capped plant reports (each shown failing once before it passed).
+/** The second row's date in another colour. */
+const PLANT_COLOUR = [
+  "s [default, 1440, light] key text:2 color: expected rgba(85, 85, 85, 1), got rgba(170, 0, 0, 1)",
+];
+/** The first row's title a size larger: its width follows its text, its size does not. */
+const PLANT_SIZE = [
+  "s [default, 1440, light] key control:1 font-size: expected 18, got 20",
+];
+/** The second row 8px taller above: every edge below its top. */
+const PLANT_SPACING = [
+  "s [default, 1440, light] rows R2 row 2 box height: expected 59, got 67",
+  "s [default, 1440, light] rows R2 row 3 box top: expected 202, got 210",
+  "s [default, 1440, light] box height: expected 301, got 309",
+  "s [default, 1440, light] key control:2 y: expected 163, got 171",
+  "s [default, 1440, light] key control:3 y: expected 222, got 230",
+  "s [default, 1440, light] key text:2 y: expected 160, got 168",
+  "s [default, 1440, light] key text:3 y: expected 160, got 168",
+  "s [default, 1440, light] key text:4 y: expected 219, got 227",
+  "s [default, 1440, light] key text:5 y: expected 219, got 227",
+  "s [default, 1440, light] gap control:1 to text:2: expected 36, got 44",
+];
+/** The third row's title 12px wider than its text. */
+const PLANT_PADDING = [
+  "s [default, 1440, light] rows R2 row 3 control:3 width: expected 50.5, plus its text's 154.34, got 216.84",
+  "s [default, 1440, light] rows R2 row 3 text:5 text style: expected inside 1: padding-right 0px, got padding-right 12px",
+  "s [default, 1440, light] key control:3 width: expected 50.5, got 216.84",
+];
+/** A fourth row: the panel is compared as if unsigned. */
+const PLANT_FOURTH = [
+  "s [default, 1440, light] rows R2 count: expected 3 rows, as the board draws, got 4",
+  "s [default, 1440, light] box height: expected 301, got 360",
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 10 posts z Nov 2026 Post Z and more and more a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C"',
+  "s [default, 1440, light] key control:0 x: expected 744.14, got 735.8",
+  "s [default, 1440, light] key control:0 width: expected 75.86, got 84.2",
+  "s [default, 1440, light] key control:1 width: expected 126.19, got 204.84",
+  "s [default, 1440, light] key control:2 width: expected 204.84, got 126.19",
+  "s [default, 1440, light] key control:3 width: expected 50.5, got 204.84",
+  "s [default, 1440, light] key control:4: expected none, got Post C",
+  "s [default, 1440, light] key text:6: expected none, got c Nov 2026",
+  "s [default, 1440, light] key text:7: expected none, got Post C",
+];
+/** Two rows: the panel is compared as if unsigned. */
+const PLANT_SECOND = [
+  "s [default, 1440, light] rows R2 count: expected 3 rows, as the board draws, got 2",
+  "s [default, 1440, light] box height: expected 301, got 242",
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more"',
+  "s [default, 1440, light] key control:3: expected Post C, got missing",
+  "s [default, 1440, light] key text:4: expected c Nov 2026, got missing",
+  "s [default, 1440, light] key text:5: expected Post C, got missing",
+];
+/** The count's last word changed. */
+const PLANT_LABEL_WORD = [
+  's [default, 1440, light] rows R2 count: expected "All <n> posts", got "All 10 articles"',
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 10 articles a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C"',
+  "s [default, 1440, light] key control:0 x: expected 744.14, got 723.27",
+  "s [default, 1440, light] key control:0 width: expected 75.86, got 96.73",
+];
+/** The count's first word changed. */
+const PLANT_LABEL_LEAD = [
+  's [default, 1440, light] rows R2 count: expected "All <n> posts", got "Every 10 posts"',
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing Every 10 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C"',
+  "s [default, 1440, light] key control:0 x: expected 744.14, got 714.09",
+  "s [default, 1440, light] key control:0 width: expected 75.86, got 105.91",
+];
+/** The count with a full stop. */
+const PLANT_LABEL_STOP = [
+  's [default, 1440, light] rows R2 count: expected "All <n> posts", got "All 10 posts."',
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 10 posts. a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C"',
+  "s [default, 1440, light] key control:0 x: expected 744.14, got 731.64",
+  "s [default, 1440, light] key control:0 width: expected 75.86, got 88.36",
+];
+/** The count 6px wider than its text. */
+const PLANT_LABEL_PADDING = [
+  "s [default, 1440, light] rows R2 count width: expected 75.86, plus its text's 8.34, got 90.2",
+  "s [default, 1440, light] rows R2 count text style: expected padding-left 0px, got padding-left 6px",
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 10 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C"',
+  "s [default, 1440, light] key control:0 x: expected 744.14, got 729.8",
+  "s [default, 1440, light] key control:0 width: expected 75.86, got 90.2",
+];
+/** The count's letter-spacing: its geometry follows its text, its tracking does not. */
+const PLANT_LABEL_TRACKING = [
+  "s [default, 1440, light] rows R2 count text style: expected letter-spacing normal, got letter-spacing 0.75px",
+  "s [default, 1440, light] key control:0 letter-spacing: expected 0em, got 0.05em",
+];
+/** The count in another colour. */
+const PLANT_LABEL_COLOUR = [
+  "s [default, 1440, light] key control:0 color: expected rgba(17, 34, 51, 1), got rgba(170, 0, 0, 1)",
+];
+/** The next section's heading in another colour. */
+const PLANT_NEXT = [
+  "n [default, 1440, light] key heading:0 color: expected rgba(0, 0, 0, 1), got rgba(170, 0, 0, 1)",
+];
+/** The panel's heading in another colour. */
+const PLANT_HEADING = [
+  "s [default, 1440, light] key heading:0 color: expected rgba(0, 0, 0, 1), got rgba(170, 0, 0, 1)",
+];
+/** 8px more between the heading line and the list. */
+const PLANT_GAP = [
+  "s [default, 1440, light] rows R2 row 1 box top: expected 84, got 92",
+  "s [default, 1440, light] rows R2 row 2 box top: expected 143, got 151",
+  "s [default, 1440, light] rows R2 row 3 box top: expected 202, got 210",
+  "s [default, 1440, light] box height: expected 301, got 309",
+  "s [default, 1440, light] key control:1 y: expected 104, got 112",
+  "s [default, 1440, light] key control:2 y: expected 163, got 171",
+  "s [default, 1440, light] key control:3 y: expected 222, got 230",
+  "s [default, 1440, light] key text:0 y: expected 101, got 109",
+  "s [default, 1440, light] key text:1 y: expected 101, got 109",
+  "s [default, 1440, light] key text:2 y: expected 160, got 168",
+  "s [default, 1440, light] key text:3 y: expected 160, got 168",
+  "s [default, 1440, light] key text:4 y: expected 219, got 227",
+  "s [default, 1440, light] key text:5 y: expected 219, got 227",
+  "s [default, 1440, light] gap control:0 to text:0: expected 37, got 45",
+];
+/** A case panel under a plain rows row: D18's own refusals. */
+const PLANT_D18_PANEL = [
+  "s [default, 1440, light] rows R2 board: expected post rows matching ol > li, each one the board repeats, got match 1 is not repeated",
+  "s [default, 1440, light] rows R2 board: expected post rows matching ol > li, each one the board repeats, got match 2 is not repeated",
+  "s [default, 1440, light] rows R2 board: expected post rows matching ol > li, each one the board repeats, got match 3 is not repeated",
+  "s [default, 1440, light] rows R2 board: expected post rows (title links) in the reference, got none",
+  "s [default, 1440, light] rows R2 built: expected one title link on every row, got row 1 links nothing",
+  "s [default, 1440, light] rows R2 built: expected one title link on every row, got row 2 links nothing",
+  "s [default, 1440, light] rows R2 built: expected one title link on every row, got row 3 links nothing",
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 10 posts z Nov 2026 Post Z and more and more a Nov 2026 Post A and more b Nov 2026 Post B and more and more"',
+  "s [default, 1440, light] key control:0 x: expected 744.14, got 735.8",
+  "s [default, 1440, light] key control:0 width: expected 75.86, got 84.2",
+  "s [default, 1440, light] key control:1 width: expected 126.19, got 204.84",
+  "s [default, 1440, light] key control:2 width: expected 204.84, got 126.19",
+  "s [default, 1440, light] key control:3 width: expected 50.5, got 204.84",
+];
+// What the Sol audit's four looser cases report (the final expected lines: some also triggered an older check).
+const PLANT_ROW_EDGE = [
+  "s [default, 1440, light] rows R2 row 1 box top: expected 84, got 76",
+  "s [default, 1440, light] rows R2 row 1 box height: expected 59, got 67",
+];
+const PLANT_ROW_RULE = [
+  "s [default, 1440, light] rows R2 row 1 border top: expected 1px solid rgba(204, 204, 204, 1), got none",
+  "s [default, 1440, light] rows R2 row 2 border top: expected 1px solid rgba(204, 204, 204, 1), got none",
+  "s [default, 1440, light] rows R2 row 3 border top: expected 1px solid rgba(204, 204, 204, 1), got none",
+  "s [default, 1440, light] key control:3 y: expected 222, got 219",
+  "s [default, 1440, light] key text:4 y: expected 219, got 216",
+  "s [default, 1440, light] key text:5 y: expected 219, got 216",
+];
+const PLANT_ROW_RULE_COLOUR = [
+  "s [default, 1440, light] rows R2 row 1 border top: expected 1px solid rgba(204, 204, 204, 1), got 1px solid rgba(0, 0, 0, 0)",
+  "s [default, 1440, light] rows R2 row 2 border top: expected 1px solid rgba(204, 204, 204, 1), got 1px solid rgba(0, 0, 0, 0)",
+  "s [default, 1440, light] rows R2 row 3 border top: expected 1px solid rgba(204, 204, 204, 1), got 1px solid rgba(0, 0, 0, 0)",
+];
+const PLANT_ROW_PAINT = [
+  "s [default, 1440, light] rows R2 row 1 paint: expected rgba(0, 0, 0, 0) | none | none | none 0px | 0px | 1, got rgba(238, 238, 238, 1) | none | none | none 0px | 0px | 1",
+  "s [default, 1440, light] rows R2 row 2 paint: expected rgba(0, 0, 0, 0) | none | none | none 0px | 0px | 1, got rgba(238, 238, 238, 1) | none | none | none 0px | 0px | 1",
+  "s [default, 1440, light] rows R2 row 3 paint: expected rgba(0, 0, 0, 0) | none | none | none 0px | 0px | 1, got rgba(238, 238, 238, 1) | none | none | none 0px | 0px | 1",
+];
+const PLANT_WORD_SPACING = [
+  "s [default, 1440, light] rows R2 row 1 control:1 text style: expected word-spacing 0px, got word-spacing 4px",
+];
+const PLANT_DATE_SLIDE = [
+  "s [default, 1440, light] rows R2 row 2 text:2 text x: expected 0 into its box, got 43.27",
+  "s [default, 1440, light] rows R2 row 2 text:2 text style: expected text-align start, got text-align right",
+];
+const PLANT_EXTRA_COPY = [
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more Sponsored c Nov 2026 Post C"',
+];
+const PLANT_COUNT_PADDING = [
+  "s [default, 1440, light] rows R2 count text style: expected padding-right 0px, got padding-right 1.5px",
+];
+const PLANT_COUNT_PADDING_AFTER = [
+  "s [default, 1440, light] rows R2 count text style: expected padding-right 0px, got padding-right 1.5px",
+];
+const PLANT_HEADING_PAST_COUNT = [
+  "s [default, 1440, light] key heading:0 x: expected 127.86, got 139.2",
+];
+// What the recheck's five looser cases report, each paired with a probe the code
+// before it (77d1369) passed without a word, or rejected though it was right.
+const PLANT_ROW_BORDER_SIDE = [
+  "s [default, 1440, light] rows R2 row 1 border top: expected 1px solid rgba(204, 204, 204, 1), got none",
+  "s [default, 1440, light] rows R2 row 1 border bottom: expected none, got 1px solid rgba(204, 204, 204, 1)",
+  "s [default, 1440, light] rows R2 row 2 border top: expected 1px solid rgba(204, 204, 204, 1), got none",
+  "s [default, 1440, light] rows R2 row 2 border bottom: expected none, got 1px solid rgba(204, 204, 204, 1)",
+  "s [default, 1440, light] rows R2 row 3 border top: expected 1px solid rgba(204, 204, 204, 1), got none",
+  "s [default, 1440, light] rows R2 row 3 border bottom: expected none, got 1px solid rgba(204, 204, 204, 1)",
+];
+const PLANT_ROW_BORDER_COLOUR = [
+  "s [default, 1440, light] rows R2 row 1 border top: expected 1px solid rgba(204, 204, 204, 1), got 1px solid rgba(170, 0, 0, 1)",
+  "s [default, 1440, light] rows R2 row 2 border top: expected 1px solid rgba(204, 204, 204, 1), got 1px solid rgba(170, 0, 0, 1)",
+  "s [default, 1440, light] rows R2 row 3 border top: expected 1px solid rgba(204, 204, 204, 1), got 1px solid rgba(170, 0, 0, 1)",
+];
+const PLANT_DATE_LIFT = [
+  "s [default, 1440, light] rows R2 row 2 text:2 text y: expected 3 into its box, got 8",
+  "s [default, 1440, light] rows R2 row 2 text:2 text style: expected 1 elements in it, got 2",
+];
+const PLANT_TITLE_SHADOW = [
+  "s [default, 1440, light] rows R2 row 1 control:1 text style: expected text-shadow none, got text-shadow rgb(0, 0, 0) 1px 1px 0px",
+  "s [default, 1440, light] rows R2 row 1 text:1 text style: expected inside 1: text-shadow none, got text-shadow rgb(0, 0, 0) 1px 1px 0px",
+];
+const PLANT_EXTRA_COPY_BOXLESS = [
+  's [default, 1440, light] copy: expected "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more c Nov 2026 Post C", got "Writing All 9 posts a Nov 2026 Post A and more b Nov 2026 Post B and more and more Sponsored c Nov 2026 Post C"',
+];
+const PLANT_COUNT_SAME_PADDING = [
+  "s [default, 1440, light] rows R2 count text style: expected padding-right 0px, got padding-right 1.5px",
+];
+const PLANT_COUNT_SPAN_PADDING = [
+  "s [default, 1440, light] rows R2 count text style: expected 1 elements in it, got 2",
+];
+const PLANT_COUNT_STACK = [
+  "s [default, 1440, light] key heading:0 x: expected 127.86, got 140.09",
+];
+/** A blog list's extra row a size larger, under D18: as before rows-capped. */
+const PLANT_D18_LIST = [
+  "s [default, 1440, light] rows R1 extra /blog/x heading 1 font-size: expected 24, got 28",
+  "s [default, 1440, light] rows R1 extra /blog/x control 1 font-size: expected 24, got 28",
+  "s [default, 1440, light] rows R1 extra /blog/x control 1 spacing: expected 3 below the row's top, got 0",
+];
+// --- D18b: rows-capped rows (PRV-12 amendment) -------------------------------
+
+/** A post row on a synthetic case-study posts panel, with optional styles. */
+interface CappedPost {
+  href: string;
+  title: string;
+  date: string;
+  /** Inline styles of the row, its date, its title link. */
+  li?: string;
+  d?: string;
+  a?: string;
+  /** Extra markup inside the row, after its date and title. */
+  x?: string;
+  /** A span's styles around the date's text. */
+  ds?: string;
+}
+const cappedPost = (n: string, more: Partial<CappedPost> = {}): CappedPost => ({
+  href: `/blog/${n}`,
+  title: `Post ${n.toUpperCase()}${" and more".repeat(n.charCodeAt(0) % 3)}`,
+  date: `${n} Nov 2026`,
+  ...more,
+});
+/** A signed rows-capped row for the synthetic panel. */
+const CAPPED_ROW: Deviation = {
+  id: "R2",
+  section: ["s"],
+  state: ["default"],
+  width: ["1440"],
+  theme: ["light"],
+  property: "rows-capped",
+  board: "ol > li",
+  built: "ol > li",
+  from: "harness",
+  accepted: "owner, 2026-12-05",
+  expires: null,
+};
+/**
+ * A synthetic case-study posts panel, as the case boards draw it: section
+ * `s` (a heading and an "All N posts" link on one line, the count at its
+ * right, then the posts as grid rows of date and title link, none in an
+ * sc-for) and section `n` after it. `css` is added to the page's styles.
+ */
+function cappedHtml(
+  posts: CappedPost[],
+  count: string,
+  css = "",
+  bare = false
+): string {
+  const rows = posts
+    .map(
+      (p) =>
+        `<li style="border-top:1px solid var(--rule);${p.li ?? ""}"><p class="d" style="${p.d ?? ""}">${p.ds ? `<span style="${p.ds}">${p.date}</span>` : p.date}</p>` +
+        `<p><a href="${p.href}" style="${p.a ?? ""}">${p.title}</a></p>${p.x ?? ""}</li>`
+    )
+    .join("");
+  return (
+    `<style>${bare ? "" : ":root{--rule:#ccc}"}body{margin:0;font:16px/24px sans-serif}` +
+    "#s{width:800px;padding:20px 20px 40px}" +
+    ".h{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px 32px}" +
+    "#s h1{margin:0;font:700 40px/48px serif}.h a{font:600 15px/24px sans-serif;color:#123}" +
+    "ol{list-style:none;margin:16px 0 0;padding:0}" +
+    "li{display:grid;grid-template-columns:120px minmax(0,1fr);column-gap:32px;padding:16px 0}" +
+    "li p{margin:0}.d{color:#555;font-size:15px}li a{font:600 18px/26px serif;color:#123;text-decoration:none}" +
+    `#n{padding:20px}#n h2{margin:0;font:600 20px/28px serif}${css}</style>` +
+    `<section id="s"><div class="h"><h1>Writing</h1><a href="/blog/work?project=p">${count}</a></div>` +
+    `<ol>${rows}</ol></section><section id="n"><h2>Next</h2></section>`
+  );
+}
+/**
+ * A synthetic posts panel compared as the check compares it: the rows rows
+ * in force (`rows`, through activeDeviations and listRowsFor), each
+ * resolved against the board's own markup, then sections `s` and `n`
+ * (copy, boxes, keys), their motion and the gap line between them.
+ */
+async function cappedLines(
+  browser: Browser,
+  board: { posts: CappedPost[]; count: string; css?: string },
+  site: { posts: CappedPost[]; count: string; css?: string },
+  opts: {
+    rows?: Deviation[];
+    /** The committed board's measure, from the board page's own. */
+    still?: (m: RowMeasure) => RowMeasure;
+  } = {}
+): Promise<string[]> {
+  const where = LIST_WHERE;
+  const active = listRowsFor(
+    activeDeviations(opts.rows ?? [CAPPED_ROW], []),
+    "s",
+    where
+  );
+  const ref = await listCapture(
+    browser,
+    cappedHtml(board.posts, board.count, board.css),
+    active.map((d) => ({ id: d.id, selector: d.board }))
+  );
+  // The committed board: measured as the check measures it, without the
+  // runtime, so the colour the rows' border is drawn in (`--rule`) is unset.
+  const still = await listCapture(
+    browser,
+    cappedHtml(board.posts, board.count, board.css, true),
+    active.map((d) => ({ id: d.id, selector: d.board }))
+  );
+  const cap = await listCapture(
+    browser,
+    cappedHtml(site.posts, site.count, site.css),
+    active.map((d) => ({ id: d.id, selector: d.built }))
+  );
+  // The reference as spec.json holds it: no check-only measures.
+  const bare = (m: RowMeasure) => {
+    const out = { ...m };
+    delete out.lists;
+    delete out.listCounts;
+    delete out.keyText;
+    delete out.keyStyle;
+    delete out.keyGlyph;
+    delete out.listCopy;
+    delete out.keyEls;
+    return out;
+  };
+  const failures: Failure[] = [];
+  let listed: Listed | null = null;
+  for (const d of active) {
+    const r = resolveRows(
+      "s",
+      where,
+      d,
+      bare(ref.rows.s!),
+      new Map(),
+      opts.still ? opts.still(still.rows.s!) : still.rows.s!,
+      cap.rows.s!,
+      site.posts.length,
+      LIST_POSTS,
+      { "--rule": "rgba(204, 204, 204, 1)" }
+    );
+    failures.push(...r.failures);
+    listed = r.listed;
+  }
+  failures.push(
+    ...compareRow("s", where, bare(ref.rows.s!), listed?.site ?? cap.rows.s!),
+    ...compareRow("n", where, bare(ref.rows.n!), cap.rows.n!)
+  );
+  const row = { id: "s" } as Row;
+  const bound = listed
+    ? boundMotion(
+        "s",
+        where,
+        rowMotion(cap.motion, row),
+        listed.siteNames,
+        listed.held,
+        cap.rows.s!.keyEls ?? {}
+      )
+    : null;
+  failures.push(
+    ...(bound?.failures ?? []),
+    ...compareMotion(
+      "s",
+      where,
+      rowMotion(ref.motion, row),
+      bound?.motion ?? rowMotion(cap.motion, row)
+    ),
     ...compareLayout(
       where,
       ["s", "n"],

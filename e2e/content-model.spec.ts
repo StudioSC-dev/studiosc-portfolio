@@ -1043,14 +1043,26 @@ RANGE_CATEGORIES.push({
     await expectWords("/work", ["Live", "In QA", "In development"]);
     // Only each case's assigned status: copy such as the title belongs to
     // later tickets, so no routine assertion pins it.
+    // A case page shows the status as the set's label or, on the board's case
+    // plate, the set's plate wording: exactly one visible line is one of them.
     const cases = {
-      "portfolio-site": "Live",
-      "central-command": "In QA",
-      tallyandtrace: "In QA",
-      "fitness-rival": "In development",
-    };
-    for (const [slug, word] of Object.entries(cases)) {
-      await expectWords(`/work/${slug}`, [word]);
+      "portfolio-site": "live",
+      "central-command": "in-qa",
+      tallyandtrace: "in-qa",
+      "fitness-rival": "in-development",
+    } as const;
+    for (const [slug, key] of Object.entries(cases)) {
+      await expectWords(`/work/${slug}`, []);
+      const words = [
+        ...new Set([STATUSES[key].label, STATUSES[key].plateLabel]),
+      ];
+      let shown = 0;
+      for (const word of words)
+        shown += await page
+          .getByText(word, { exact: true })
+          .filter({ visible: true })
+          .count();
+      expect(shown, `/work/${slug} shows ${words.join(" or ")} once`).toBe(1);
     }
   });
 

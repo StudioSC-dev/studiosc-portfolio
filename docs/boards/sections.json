@@ -2154,7 +2154,7 @@
       "section": "title",
       "route": "/work/tallyandtrace",
       "ticket": "PRV-12",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"case-title\"]",
       "site": "[data-board-section=\"case/title\"]",
       "sources": {
@@ -2222,7 +2222,7 @@
       "section": "why",
       "route": "/work/tallyandtrace",
       "ticket": "PRV-12",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"why-title\"]",
       "site": "[data-board-section=\"case/why\"]",
       "sources": {
@@ -2256,7 +2256,7 @@
       "section": "who",
       "route": "/work/tallyandtrace",
       "ticket": "PRV-12",
-      "built": false,
+      "built": true,
       "board": "section[aria-label=\"Who did what\"]",
       "site": "[data-board-section=\"case/who\"]",
       "sources": {
@@ -2290,7 +2290,7 @@
       "section": "does",
       "route": "/work/tallyandtrace",
       "ticket": "PRV-12",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"does-title\"]",
       "site": "[data-board-section=\"case/does\"]",
       "sources": {
@@ -2358,7 +2358,7 @@
       "section": "stack",
       "route": "/work/tallyandtrace",
       "ticket": "PRV-12",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"stack-title\"]",
       "site": "[data-board-section=\"case/stack\"]",
       "sources": {
@@ -2392,7 +2392,7 @@
       "section": "posts",
       "route": "/work/tallyandtrace",
       "ticket": "PRV-12",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"posts-title\"]",
       "site": "[data-board-section=\"case/posts\"]",
       "sources": {
@@ -2426,7 +2426,7 @@
       "section": "more",
       "route": "/work/tallyandtrace",
       "ticket": "PRV-12",
-      "built": false,
+      "built": true,
       "board": "nav[aria-label=\"More projects\"]",
       "site": "[data-board-section=\"case/more\"]",
       "sources": {
@@ -2460,7 +2460,7 @@
       "section": "contact",
       "route": "/work/tallyandtrace",
       "ticket": "PRV-12",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"contact-title\"]",
       "site": "[data-board-section=\"case/contact\"]",
       "sources": {
