@@ -19,11 +19,11 @@ import path from "node:path";
 import {
   chromium,
   expect,
-  test,
   type Browser,
   type Locator,
   type Page,
 } from "@playwright/test";
+import { test } from "./support/test";
 import {
   checkSite,
   pairName,

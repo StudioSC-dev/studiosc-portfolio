@@ -13,12 +13,12 @@ import path from "node:path";
 
 import {
   expect,
-  test,
   type Browser,
   type Page,
   type Response,
   type TestInfo,
 } from "@playwright/test";
+import { test } from "./support/test";
 
 import { checkSite } from "../scripts/boards/check";
 import { describe, type Failure } from "../scripts/boards/compare";

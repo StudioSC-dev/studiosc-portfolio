@@ -11,12 +11,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   expect,
-  test,
   type Browser,
   type Locator,
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { test } from "./support/test";
 import { PEOPLE } from "../content/people";
 import { regen } from "../scripts/boards-regen";
 import { checkSite } from "../scripts/boards/check";

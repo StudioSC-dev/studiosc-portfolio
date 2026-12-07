@@ -17,7 +17,8 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, test, type Browser, type TestInfo } from "@playwright/test";
+import { expect, type Browser, type TestInfo } from "@playwright/test";
+import { test } from "./support/test";
 import { checkImage } from "../scripts/image-metadata";
 import { findAmounts } from "../scripts/post-preflight";
 import { DENYLIST, rulesFor } from "./support/denylist";

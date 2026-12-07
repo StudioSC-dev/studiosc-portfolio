@@ -6,12 +6,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   expect,
-  test,
   type Browser,
   type Locator,
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { test } from "./support/test";
 import { HOLLY, HOLLY_404, HOLLY_PRINTS, THREE_OF_US } from "../content/holly";
 import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";

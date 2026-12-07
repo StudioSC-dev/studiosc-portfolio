@@ -2,12 +2,12 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
   expect,
-  test,
   type Locator,
   type Page,
   type Request,
   type TestInfo,
 } from "@playwright/test";
+import { test } from "./support/test";
 import { checkSite } from "../scripts/boards/check";
 import { parseDeviations, type Sections } from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";

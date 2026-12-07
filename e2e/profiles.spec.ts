@@ -14,11 +14,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   expect,
-  test,
   type Browser,
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { test } from "./support/test";
 import { PEOPLE } from "../content/people";
 import { STATUSES } from "../lib/statuses";
 import { checkSite } from "../scripts/boards/check";
