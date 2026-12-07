@@ -61,6 +61,17 @@ the board's value, within the usual tolerance, is then required.
   run; its box and its text must keep the board's right edge within a key's tolerance, its type and colour are
   compared as the board's, and it then reads as the board's. Any other failure leaves the section compared as if
   unsigned. A `rows` row suppresses no failure of its own.
+- `rows-omitted` rows leave rows the board's data marks out of the reference, for a list the site ships without them.
+  The board value reads `` `<selector>` where `sample` is true ``: a row selector on the board, scoped to the row's
+  section, and the marker, a boolean field of the board script's row data (`sample` is the only marker known). The
+  built value is `absent`. A row's data entry is the one object in the board's script holding an `href` and the
+  marker whose path the row's links name. `boards:regen` renders the reference, for the sections, states, widths and
+  themes the row names and once the state is reached, without each row the selector matches whose entry holds the
+  marker true, nor its space. A row whose entry does not hold it stays. A selector that matches no row, or a row whose
+  links name no entry or more than one, stops regen. The rest of the section, the kept rows included, is compared as
+  usual. The count line is left as the board draws it: `copy` rows give the site's text. A row that does not read
+  this way leaves nothing out and fails the check of each section, state, width and theme it names. Once the row
+  expires, the reference draws the rows again. A `rows-omitted` row suppresses no failure of its own.
 - Any other property suppresses the failure that names exactly that property, board value and built value.
 
 The dark desktop home board is a still frame: the site plays the opening animation in dark as it does in light

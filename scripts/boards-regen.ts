@@ -51,7 +51,7 @@ import {
   type Sections,
   type SpecFile,
 } from "./boards/model";
-import { boardThemes, plannedCaptures } from "./boards/plan";
+import { boardThemes, markRows, plannedCaptures } from "./boards/plan";
 
 export class RegenError extends Error {}
 
@@ -193,6 +193,8 @@ export async function regen(opts: Options): Promise<void> {
       const evidence = sections.rows.filter(
         (r) => r.undrawn?.[pin.width] === board
       );
+      // The board's own markup, for the row data rows-omitted rows read.
+      const html = readFileSync(path.join(dir, board), "utf8");
       for (const bt of boardThemes(sections, board, pin.width)) {
         const queries = rowQueries(
           [...bt.rows, ...evidence.filter((r) => !bt.rows.includes(r))],
@@ -224,7 +226,7 @@ export async function regen(opts: Options): Promise<void> {
               queries,
               { state: plan.state, theme: bt.theme, toggle: bt.toggle },
               "board",
-              { hide: plan.hide, allMotion: plan.rm }
+              { hide: markRows(plan.hide, html), allMotion: plan.rm }
             );
             for (const f of await boardPhotos(page))
               if (f in manifest.images) photos.add(f);

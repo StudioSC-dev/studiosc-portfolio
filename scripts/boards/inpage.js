@@ -1332,8 +1332,61 @@
      * climb stops at the row's own element (which goes too only when the row
      * keeps another). Text that shares its element with other text is left
      * as it is. Returns how many elements each entry left out.
+     *
+     * First, each "rows-omitted" entry (PRV-43) leaves out, with its space,
+     * each row its selector matches whose entry in the board's data holds
+     * the marker: a row's entry is the one of `marks` (path to marker) whose
+     * path its links name, read as rowPath in scripts/boards/plan.ts does. A
+     * selector that matches no row, or a row whose links name no entry or
+     * more than one, throws, naming the deviation.
      */
     reduce(spec) {
+      const pathOf = (href) => {
+        const raw = (href || "").trim();
+        if (!raw || raw.startsWith("#")) return null;
+        try {
+          const url = new URL(raw, "http://board.invalid/");
+          if (url.origin !== "http://board.invalid") return null;
+          return url.pathname.replace(/\/+$/, "") || "/";
+        } catch {
+          return null;
+        }
+      };
+      for (const entry of spec.entries) {
+        if (entry.mode !== "rows-omitted") continue;
+        const stop = (why) => {
+          throw new Error(`rows-omitted ${entry.id}: ${why}`);
+        };
+        const marks = entry.marks;
+        if (!marks) stop("no data from the board's markup");
+        const rows = [...document.querySelectorAll(entry.selector)];
+        if (!rows.length) stop(`${entry.selector} matches no row`);
+        const bound = rows.map((row) => {
+          const links = [
+            ...(row.matches("a[href]") ? [row] : []),
+            ...row.querySelectorAll("a[href]"),
+          ];
+          const named = [
+            ...new Set(
+              links
+                .map((a) => pathOf(a.getAttribute("href")))
+                .filter((p) => p !== null && Object.hasOwn(marks, p))
+            ),
+          ];
+          if (named.length !== 1)
+            stop(
+              `${entry.selector} matches a row whose links name ${
+                named.length ? named.join(", ") : "no entry"
+              } of the board's data, not one entry`
+            );
+          return [row, named[0]];
+        });
+        for (const [row, p] of bound)
+          if (marks[p] === true) {
+            row.setAttribute("data-fidelity-omit", "");
+            row.style.setProperty("display", "none", "important");
+          }
+      }
       for (const entry of spec.entries)
         if (entry.mode === "unwrap")
           for (const el of [...document.querySelectorAll(entry.selector)])

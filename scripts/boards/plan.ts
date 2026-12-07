@@ -54,12 +54,22 @@ const boardOf = (bt: BoardTheme) =>
  * ticket's elements (keeping their space, or not); "unwrap" replaces them
  * by their text. "omit" leaves out, within the row `selector` names, the
  * element whose whole text is `text`, and the container left holding
- * nothing else.
+ * nothing else. "rows-omitted" leaves out each row `selector` matches whose
+ * entry in the board's data holds `marker` true (rowsOmittedFor).
  */
 export interface Hide {
   selector: string;
-  mode: "hide" | "remove" | "unwrap" | "omit";
+  mode: "hide" | "remove" | "unwrap" | "omit" | "rows-omitted";
   text?: string;
+  /** rows-omitted: the deviation's id, and the marker its rows' data holds. */
+  id?: string;
+  marker?: string;
+  /**
+   * rows-omitted, added by regen from the board's markup (markRows): each
+   * path the board's data links a row to, and whether its entry holds the
+   * marker true.
+   */
+  marks?: Record<string, boolean>;
 }
 
 /** A board drawn as a still frame and the board whose load motion its rows record. */
@@ -203,6 +213,151 @@ export function omittedFor(
   );
 }
 
+// --- rows-omitted rows (PRV-43) ---------------------------------------------
+
+/** The markers a `rows-omitted` row may name: a boolean field of the board's row data. */
+export const ROW_MARKERS = ["sample"];
+
+/** What a `rows-omitted` row's cells must read. */
+export const ROWS_OMITTED_FORM =
+  "board `<selector>` where `sample` is true, built absent";
+
+/** A `rows-omitted` row's board value: its row selector and its marker. */
+const ROWS_OMITTED = /^`([^`]*)` where `([^`]*)` is true$/;
+
+/** A `rows-omitted` row read: its row selector and its marker. */
+export interface RowsOmitted {
+  selector: string;
+  marker: string;
+}
+
+/**
+ * Why a `rows-omitted` row cannot be read, or null when it can: its board
+ * value reads `` `<selector>` where `<marker>` is true ``, with a selector and
+ * a known marker, and its built value is `absent`.
+ */
+export function rowsOmittedProblem(d: Deviation): string | null {
+  if (d.built !== "absent") return `built ${d.built || "``"}, not absent`;
+  const m = ROWS_OMITTED.exec(d.board.trim());
+  if (!m) return `board ${d.board || "``"} is not of that form`;
+  if (!m[1].trim()) return "no selector";
+  if (!ROW_MARKERS.includes(m[2])) return `unknown marker ${m[2] || "``"}`;
+  return null;
+}
+
+/** A `rows-omitted` row read, or null when it cannot be (rowsOmittedProblem). */
+export function rowsOmitted(d: Deviation): RowsOmitted | null {
+  if (d.property !== "rows-omitted" || rowsOmittedProblem(d)) return null;
+  const m = ROWS_OMITTED.exec(d.board.trim())!;
+  return { selector: m[1].trim(), marker: m[2] };
+}
+
+/**
+ * The `rows-omitted` deviations among `active` that name this section,
+ * state, width and theme exactly, read or not.
+ */
+export const rowsOmittedIn = (
+  active: Deviation[],
+  section: string,
+  where: Where
+) =>
+  active.filter(
+    (d) =>
+      d.property === "rows-omitted" &&
+      d.section.includes(section) &&
+      d.state.includes(where.state) &&
+      d.width.includes(where.width) &&
+      d.theme.includes(where.theme)
+  );
+
+/**
+ * The board rows the signed `rows-omitted` rows in force here leave out: for
+ * each row (section) a readable deviation names here, its selector scoped to
+ * the section, with the marker its rows' data holds. A row that cannot be
+ * read leaves nothing out (the check names it).
+ */
+export function rowsOmittedFor(
+  active: Deviation[],
+  rows: Row[],
+  where: Where
+): Hide[] {
+  return rows.flatMap((row) =>
+    rowsOmittedIn(active, row.id, where).flatMap((d) => {
+      const r = rowsOmitted(d);
+      return r
+        ? [
+            {
+              selector: `:is(${row.board}) :is(${r.selector})`,
+              mode: "rows-omitted" as const,
+              id: d.id,
+              marker: r.marker,
+            },
+          ]
+        : [];
+    })
+  );
+}
+
+/**
+ * A row's path, as the board's data and its links name it: the path on its
+ * own site, without a trailing slash, or null for nothing, a fragment, an
+ * address on another site or one that does not resolve. inpage.js reads a
+ * row's links the same way.
+ */
+export function rowPath(href: string): string | null {
+  const raw = href.trim();
+  if (!raw || raw.startsWith("#")) return null;
+  try {
+    const url = new URL(raw, "http://board.invalid/");
+    if (url.origin !== "http://board.invalid") return null;
+    return url.pathname.replace(/\/+$/, "") || "/";
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The board's row data for a marker: each object in the board's markup
+ * holding an `href` string and the marker as `true` or `false` (the work
+ * boards' `projects`), by path, with whether it holds the marker true. A path
+ * given both values stops here.
+ */
+export function boardMarks(
+  html: string,
+  marker: string
+): Record<string, boolean> {
+  if (!ROW_MARKERS.includes(marker))
+    throw new Error(`unknown marker ${marker}`);
+  const out: Record<string, boolean> = {};
+  const href = /"href"\s*:\s*("(?:[^"\\]|\\.)*")/;
+  const mark = new RegExp(`"${marker}"\\s*:\\s*(true|false)\\b`);
+  for (const [o] of html.matchAll(/\{[^{}]*\}/g)) {
+    const h = href.exec(o);
+    const m = mark.exec(o);
+    if (!h || !m) continue;
+    const p = rowPath(JSON.parse(h[1]) as string);
+    if (p === null) continue;
+    const value = m[1] === "true";
+    if (p in out && out[p] !== value)
+      throw new Error(
+        `the board's data gives ${p} both ${marker} true and false`
+      );
+    out[p] = value;
+  }
+  return out;
+}
+
+/**
+ * A capture's hides with the board's row data added to each `rows-omitted`
+ * entry, from the board's own markup: what regen hands captureState.
+ */
+export const markRows = (hides: Hide[], html: string): Hide[] =>
+  hides.map((h) =>
+    h.mode === "rows-omitted"
+      ? { ...h, marks: boardMarks(html, h.marker ?? "") }
+      : h
+  );
+
 /**
  * The board a board-theme's rows take their load motion from, when it is
  * drawn as a still frame (a source's `loadMotion`), and those rows.
@@ -241,8 +396,8 @@ export interface Register {
 
 /**
  * The tickets whose merging changes a reference: each unmerged ticket a
- * `later` row expires with, and each a `copy` row that leaves text out
- * (built value ``) expires with. Sorted.
+ * `later` row expires with, each a `copy` row that leaves text out (built
+ * value ``) expires with, and each a `rows-omitted` row expires with. Sorted.
  */
 export function expiringTickets(register: Register): string[] {
   const out = new Set<string>();
@@ -250,7 +405,9 @@ export function expiringTickets(register: Register): string[] {
     if (
       d.expires &&
       !register.merged.includes(d.expires) &&
-      (d.property === "later" || (d.property === "copy" && d.built === ""))
+      (d.property === "later" ||
+        d.property === "rows-omitted" ||
+        (d.property === "copy" && d.built === ""))
     )
       out.add(d.expires);
   return [...out].sort();
@@ -278,10 +435,10 @@ export function expiryStages(register: Register): string[][] {
  * register calls for: one hiding every later entry the register lists, and
  * one hiding only the accepted ones (when they differ). Then, for every
  * expiry stage, the variant the check reads once those tickets have merged:
- * it hides the entries still pending then and leaves out what the copy rows
- * in force then leave out. A key the check reads at some stage is rendered
- * as at that stage; two stages that need one key rendered differently stop
- * the plan.
+ * it hides the entries still pending then and leaves out what the copy and
+ * rows-omitted rows in force then leave out. A key the check reads at some
+ * stage is rendered as at that stage; two stages that need one key rendered
+ * differently stop the plan.
  */
 export function plannedCaptures(
   sections: Sections,
@@ -322,6 +479,7 @@ export function plannedCaptures(
         const plan = capture(state, rm, pending, [
           ...hiddenFor(register.deviations, merged, bt.rows, where, pending),
           ...omittedFor(then, bt.rows, where),
+          ...rowsOmittedFor(then, bt.rows, where),
         ]);
         const had = requested.get(plan.key);
         if (had && JSON.stringify(had.plan) !== JSON.stringify(plan))
@@ -361,6 +519,7 @@ export function plannedCaptures(
               pending
             ),
             ...omittedFor(active, bt.rows, where),
+            ...rowsOmittedFor(active, bt.rows, where),
           ])
         );
     }

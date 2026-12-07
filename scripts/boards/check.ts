@@ -72,7 +72,14 @@ import {
   type Theme,
   type Width,
 } from "./model";
-import { hiddenFor, pendingFor, rowStates } from "./plan";
+import {
+  ROWS_OMITTED_FORM,
+  hiddenFor,
+  pendingFor,
+  rowStates,
+  rowsOmittedIn,
+  rowsOmittedProblem,
+} from "./plan";
 
 export interface Only {
   rows?: string[];
@@ -860,6 +867,21 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           continue;
         }
         const failures: Failure[] = [];
+        // A rows-omitted row (PRV-43) that cannot be read leaves nothing out
+        // of the reference (regen applies only a readable one): it is named
+        // here, and the section is compared as if it were not signed.
+        for (const r of rowsHere)
+          for (const d of rowsOmittedIn(active, r.id, where)) {
+            const why = rowsOmittedProblem(d);
+            if (why)
+              failures.push({
+                section: r.id,
+                ...where,
+                property: `rows-omitted ${d.id}`,
+                expected: ROWS_OMITTED_FORM,
+                actual: why,
+              });
+          }
         // The frame rows in force here (PRV-34), by row: each compares one
         // element on each side as a frame and leaves out what is inside it.
         // Every named state, in flight too: a row signed for one is

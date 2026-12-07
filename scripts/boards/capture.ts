@@ -588,7 +588,7 @@ export async function captureState(
   opts: {
     /**
      * Board elements to hide ("hide", "remove"), replace by their text
-     * ("unwrap") or leave out ("omit"); see Hide in plan.ts.
+     * ("unwrap") or leave out ("omit", "rows-omitted"); see Hide in plan.ts.
      */
     hide?: (Omit<Hide, "mode"> & { mode?: Hide["mode"] })[];
     /** The site reads the board's token names at its own scope. */
@@ -617,10 +617,10 @@ export async function captureState(
     await page.waitForTimeout(40);
     everything.push(...(await takeMotion(page, rows, sections)));
   }
-  // Unwrapped and omitted elements are changed once the state is reached,
-  // so its motion and steps are the board's own.
+  // Unwrapped and omitted elements, and omitted rows, are changed once the
+  // state is reached, so its motion and steps are the board's own.
   const late = (h: { mode?: Hide["mode"] }) =>
-    h.mode === "unwrap" || h.mode === "omit";
+    h.mode === "unwrap" || h.mode === "omit" || h.mode === "rows-omitted";
   const hides = (opts.hide ?? []).filter((h) => !late(h));
   const reduce = (opts.hide ?? []).filter(late);
   if (hides.length) {
