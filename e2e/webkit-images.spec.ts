@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
@@ -119,6 +120,55 @@ test.describe("PRV-42", () => {
         path.relative(ROOT, spec)
       ).toEqual([]);
     }
+
+    // `BASE` names every export of Playwright's that is a test fixture.
+    const fixtures = execFileSync(
+      process.execPath,
+      [
+        "-e",
+        `const pw = require("@playwright/test");
+         const named = Object.keys(pw).filter((k) =>
+           typeof pw[k]?.extend === "function" &&
+           typeof pw[k]?.describe === "function");
+         console.log(JSON.stringify(named));`,
+      ],
+      { cwd: ROOT, encoding: "utf8" }
+    );
+    const names = JSON.parse(fixtures) as string[];
+    expect(names).toContain("test");
+    for (const name of names) expect(BASE, name).toContain(name);
+
+    // Each way of reaching the base test fails; the suite's own spelling passes.
+    const suite = 'import { test } from "./support/test";\n';
+    const spec = path.join(E2E, "case.spec.ts");
+    expect(fixtureProblems(spec, suite)).toEqual([]);
+    expect(
+      fixtureProblems(
+        spec,
+        suite +
+          'import { expect, type Page, type test as T } from "@playwright/test";\n' +
+          'import type { default as D } from "@playwright/test";\n' +
+          'const at = createRequire(__filename).resolve("@playwright/test");\n'
+      )
+    ).toEqual([]);
+    for (const evasion of [
+      'import { test as bare } from "@playwright/test";',
+      'import { default as bare } from "@playwright/test";',
+      'import { _baseTest } from "@playwright/test";',
+      'import bare from "@playwright/test";',
+      'import bare, { expect } from "@playwright/test";',
+      'import * as pw from "@playwright/test";',
+      'import { test as bare } from "playwright/test";',
+      'export { test } from "@playwright/test";',
+      'export { default as bare } from "@playwright/test";',
+      'export * from "@playwright/test";',
+      'export * as pw from "@playwright/test";',
+      'import pw = require("@playwright/test");',
+      'const { test: bare } = require("@playwright/test");',
+      'const pw = await import("@playwright/test");',
+      'const pw = createRequire(__filename)("@playwright/test");',
+    ])
+      expect(fixtureProblems(spec, suite + evasion), evasion).not.toEqual([]);
   });
 });
 
@@ -131,41 +181,87 @@ function testFiles(dir: string): string[] {
   });
 }
 
+/** The specifiers Playwright's base `test` is published under. */
+const PLAYWRIGHT = new Set(["@playwright/test", "playwright/test"]);
+/** The exports of those that are, or may be, Playwright's base `test`. */
+const BASE = new Set(["test", "_baseTest", "default"]);
+
 /**
- * What stops `file` registering its tests through the suite's `test`: a value
- * import of `test` from `@playwright/test` under any name, or of its default
- * or namespace, and no `test` from `e2e/support/test.ts`.
+ * What stops `file` registering its tests through the suite's `test`: any way
+ * of getting Playwright's base `test` (a named import or re-export of a name
+ * in `BASE`, aliased or not; a default, namespace or `export *`; `import x =
+ * require()`, `require()`, `import()` or `createRequire(...)()` of it), or no
+ * `test` from `e2e/support/test.ts`. Type-only imports are fine.
  */
 function fixtureProblems(file: string, source: string): string[] {
   const problems: string[] = [];
   let suite = false;
   const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
-  for (const statement of parsed.statements) {
-    if (!ts.isImportDeclaration(statement)) continue;
-    const clause = statement.importClause;
-    if (!clause || clause.isTypeOnly) continue;
-    const from = (statement.moduleSpecifier as ts.StringLiteral).text;
-    const named = clause.namedBindings;
-    const elements =
-      named && ts.isNamedImports(named)
-        ? named.elements.filter((e) => !e.isTypeOnly)
-        : [];
-    const imported = (e: ts.ImportSpecifier) => (e.propertyName ?? e.name).text;
-    if (from === "@playwright/test") {
-      if (clause.name) problems.push("a default import of @playwright/test");
-      if (named && ts.isNamespaceImport(named))
-        problems.push("a namespace import of @playwright/test");
-      for (const e of elements)
-        if (imported(e) === "test")
-          problems.push(`test from @playwright/test as ${e.name.text}`);
+  const literal = (node: ts.Node | undefined) =>
+    node && ts.isStringLiteralLike(node) ? node.text : undefined;
+  const isPlaywright = (node: ts.Node | undefined) =>
+    PLAYWRIGHT.has(literal(node) ?? "");
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node)) {
+      const clause = node.importClause;
+      const from = literal(node.moduleSpecifier) ?? "";
+      if (clause && !clause.isTypeOnly) {
+        const named = clause.namedBindings;
+        const elements =
+          named && ts.isNamedImports(named)
+            ? named.elements.filter((e) => !e.isTypeOnly)
+            : [];
+        const imported = (e: ts.ImportSpecifier) =>
+          (e.propertyName ?? e.name).text;
+        if (PLAYWRIGHT.has(from)) {
+          if (clause.name) problems.push(`a default import of ${from}`);
+          if (named && ts.isNamespaceImport(named))
+            problems.push(`a namespace import of ${from}`);
+          for (const e of elements)
+            if (BASE.has(imported(e)))
+              problems.push(`${imported(e)} from ${from} as ${e.name.text}`);
+        } else if (
+          from.startsWith(".") &&
+          path.resolve(path.dirname(file), from) + ".ts" === SUITE_TEST &&
+          elements.some((e) => imported(e) === "test" && e.name.text === "test")
+        ) {
+          suite = true;
+        }
+      }
     } else if (
-      from.startsWith(".") &&
-      path.resolve(path.dirname(file), from) + ".ts" === SUITE_TEST &&
-      elements.some((e) => imported(e) === "test" && e.name.text === "test")
+      ts.isExportDeclaration(node) &&
+      !node.isTypeOnly &&
+      isPlaywright(node.moduleSpecifier)
     ) {
-      suite = true;
+      const from = literal(node.moduleSpecifier);
+      const clause = node.exportClause;
+      if (!clause || ts.isNamespaceExport(clause))
+        problems.push(`a re-export of all of ${from}`);
+      else
+        for (const e of clause.elements)
+          if (!e.isTypeOnly && BASE.has((e.propertyName ?? e.name).text))
+            problems.push(`a re-export of ${from}'s base test`);
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      isPlaywright(node.moduleReference.expression)
+    ) {
+      problems.push(
+        `an import-require of ${literal(node.moduleReference.expression)}`
+      );
+    } else if (
+      ts.isCallExpression(node) &&
+      isPlaywright(node.arguments[0]) &&
+      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        ts.isCallExpression(node.expression) ||
+        (ts.isIdentifier(node.expression) &&
+          node.expression.text === "require"))
+    ) {
+      problems.push(`a load of ${literal(node.arguments[0])} at runtime`);
     }
-  }
+    ts.forEachChild(node, visit);
+  };
+  visit(parsed);
   if (!suite) problems.push("no test from e2e/support/test.ts");
   return problems;
 }
