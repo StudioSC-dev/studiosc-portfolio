@@ -858,7 +858,8 @@ test("static, phone-fit, small", async ({
     description: `${introduced.length} chunks, ${gzip} bytes gzip`,
   });
   expect(introduced.length).toBeGreaterThan(0);
-  expect(gzip).toBeLessThanOrEqual(8 * 1024);
+  // Range client budget: 8,320 B gzip (owner ruling, 2026-12-07; was 8,192 B)
+  expect(gzip).toBeLessThanOrEqual(8320);
 });
 
 test("lines are real", async ({ page }, testInfo) => {
