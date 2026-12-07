@@ -8,7 +8,8 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./support/test";
 import { transformSync } from "esbuild";
 import { addsFile, cleanEnv, git, gitOk, prRange, ROOT } from "./support/git";
 

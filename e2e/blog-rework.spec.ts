@@ -1,4 +1,5 @@
-import { test, expect } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./support/test";
 
 test.describe("Tally & Trace rework post", () => {
   test("renders the title and all Mermaid diagrams as SVG", async ({

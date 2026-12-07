@@ -12,7 +12,8 @@ import {
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "./support/test";
 import ts from "typescript";
 import * as links from "../lib/links";
 import { THEME_STORAGE_KEY } from "../lib/theme";

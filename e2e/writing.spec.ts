@@ -11,7 +11,8 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { expect, type Page, type TestInfo } from "@playwright/test";
+import { test } from "./support/test";
 import matter from "gray-matter";
 import sharp from "sharp";
 import { checkSite } from "../scripts/boards/check";
