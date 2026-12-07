@@ -1,95 +1,171 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 import { expect, type Page, type Response } from "@playwright/test";
-import { CLOUDINARY, test, withoutJxl } from "./support/test";
+import { CLOUDINARY, test } from "./support/test";
 import { stubVercelInsights } from "./support/page";
 
 // PRV-42: the suite's WebKit asks Cloudinary for its other formats, since the
 // WebKit build CI runs decodes JPEG XL slowly enough to stall a page.
 
 const ROOT = path.join(__dirname, "..");
+const E2E = path.join(ROOT, "e2e");
+const SUITE_TEST = path.join(E2E, "support", "test.ts");
 
-type Seen = { url: string; accept: string; type: string };
-
-/** Every image response `route` loads, scrolled through so lazy images load too. */
-async function imagesOn(page: Page, route: string): Promise<Seen[]> {
-  const pending: Promise<Seen>[] = [];
-  const onResponse = (response: Response) => {
-    const request = response.request();
-    if (request.resourceType() !== "image") return;
-    pending.push(
-      request.allHeaders().then((headers) => ({
-        url: request.url(),
-        accept: headers.accept ?? "",
-        type: response.headers()["content-type"] ?? "",
-      }))
-    );
-  };
-  page.on("response", onResponse);
+/** The `src` of the first image on `route` that matches `pick`. */
+async function imageSrc(
+  page: Page,
+  route: string,
+  pick: (src: string) => boolean
+): Promise<string> {
   await page.goto(route);
-  await page.waitForLoadState("networkidle");
-  for (const image of await page.locator("img").all()) {
-    await image.scrollIntoViewIfNeeded();
-  }
-  await page.waitForLoadState("networkidle");
-  page.off("response", onResponse);
-  return Promise.all(pending);
+  const srcs = await page
+    .locator("img[src]")
+    .evaluateAll((imgs) => imgs.map((img) => (img as HTMLImageElement).src));
+  const src = srcs.find(pick);
+  expect(src, `an image on ${route}`).toBeDefined();
+  return src!;
 }
+
+/** Loads `urls` as images of the current document and waits for each response. */
+async function load(page: Page, urls: string[]): Promise<Response[]> {
+  const responses = Promise.all(
+    urls.map((url) => page.waitForResponse((r) => r.url() === url))
+  );
+  await page.evaluate((list) => {
+    for (const url of list) {
+      const img = document.createElement("img");
+      img.loading = "eager";
+      img.src = url;
+      document.body.append(img);
+    }
+  }, urls);
+  return responses;
+}
+
+const entries = (accept: string) => accept.split(",").map((e) => e.trim());
+const mime = (contentType: string) =>
+  contentType.split(";")[0].trim().toLowerCase();
 
 test.describe("PRV-42", () => {
   test("webkit asks cloudinary for webp", async ({ page, browserName }) => {
     await stubVercelInsights(page);
-    // The work page draws its project cards from Cloudinary through `f_auto`;
-    // the about page draws the people's photos from the site itself.
-    const seen = [
-      ...(await imagesOn(page, "/work")),
-      ...(await imagesOn(page, "/about")),
-    ];
-    const cloud = seen.filter((s) => CLOUDINARY.test(s.url));
-    const own = seen.filter((s) => !CLOUDINARY.test(s.url));
-    expect(
-      cloud.filter((s) => s.url.includes("/f_auto,")).length,
-      "Cloudinary f_auto images"
-    ).toBeGreaterThan(0);
-    expect(own.length, "the site's own images").toBeGreaterThan(0);
+    // Every Cloudinary response the test sees, the pages' own included.
+    const fromCloudinary: Response[] = [];
+    page.on("response", (r) => {
+      if (CLOUDINARY.test(r.url())) fromCloudinary.push(r);
+    });
+    // A Cloudinary image as the site's loader asks for it (`f_auto`), and one
+    // of the site's own images; a fresh query makes each a new request.
+    const stamp = `prv42=${Date.now()}`;
+    const cloud = await imageSrc(
+      page,
+      "/work",
+      (src) => CLOUDINARY.test(src) && src.includes("/f_auto,")
+    );
+    const own = await imageSrc(page, "/about", (src) =>
+      src.startsWith(new URL(page.url()).origin + "/")
+    );
+    const [cloudUrl, ownUrl] = [`${cloud}?${stamp}`, `${own}?${stamp}`];
 
-    // The browser's own image Accept, as every non-Cloudinary image sends it.
-    const accepts = [...new Set(own.map((s) => s.accept))];
-    expect(accepts, "one Accept for the site's own images").toHaveLength(1);
-    const [native] = accepts;
+    // Both from the same document.
+    const [cloudResponse, ownResponse] = await load(page, [cloudUrl, ownUrl]);
+    for (const response of [cloudResponse, ownResponse]) {
+      expect(response.status(), response.url()).toBeGreaterThanOrEqual(200);
+      expect(response.status(), response.url()).toBeLessThan(300);
+      expect(
+        mime(response.headers()["content-type"] ?? ""),
+        response.url()
+      ).toMatch(/^image\//);
+    }
+    const cloudAccept = (await cloudResponse.request().allHeaders()).accept;
+    const ownAccept = (await ownResponse.request().allHeaders()).accept;
 
-    for (const image of cloud) {
-      if (browserName === "webkit") {
-        // WebKit lists JPEG XL; its Cloudinary requests drop just that entry.
-        expect(native).toContain("image/jxl");
-        expect(image.accept, image.url).toBe(withoutJxl(native));
-        expect(image.accept, image.url).not.toContain("image/jxl");
-        expect(image.type, image.url).not.toBe("image/jxl");
-      } else {
-        expect(image.accept, image.url).toBe(native);
+    if (browserName === "webkit") {
+      // WebKit lists JPEG XL; the site's own image keeps it.
+      expect(entries(ownAccept)).toContain("image/jxl");
+      // The Cloudinary request drops exactly that entry, the rest in order.
+      expect(entries(cloudAccept)).not.toContain("image/jxl");
+      expect(cloudAccept).not.toMatch(/jxl/i);
+      expect(entries(cloudAccept)).toEqual(
+        entries(ownAccept).filter((e) => e !== "image/jxl")
+      );
+      expect(fromCloudinary).toContain(cloudResponse);
+      for (const response of fromCloudinary) {
+        expect(response.status(), response.url()).toBeGreaterThanOrEqual(200);
+        expect(response.status(), response.url()).toBeLessThan(300);
+        const type = mime(response.headers()["content-type"] ?? "");
+        expect(type, response.url()).toMatch(/^image\//);
+        expect(type, response.url()).not.toBe("image/jxl");
       }
+    } else {
+      expect(cloudAccept).toBe(ownAccept);
     }
   });
 
   test("every spec uses the suite's test", async ({ browserName }) => {
     test.skip(browserName !== "chromium", "reads files only");
-    const specs = readdirSync(path.join(ROOT, "e2e")).filter((f) =>
-      f.endsWith(".spec.ts")
+    // Playwright's default testMatch, since the config sets none.
+    const config = readFileSync(
+      path.join(ROOT, "playwright.config.ts"),
+      "utf8"
     );
-    expect(specs.length).toBeGreaterThan(0);
+    expect(config).not.toMatch(/\btest(Match|Ignore)\b/);
+    const specs = testFiles(E2E);
+    expect(specs).toContain(path.join(E2E, "chrome.spec.ts"));
     for (const spec of specs) {
-      const source = readFileSync(path.join(ROOT, "e2e", spec), "utf8");
-      expect(source, spec).toMatch(
-        /^import \{[^}]*\btest\b[^}]*\} from "\.\/support\/test";$/m
-      );
-      for (const m of source.matchAll(
-        /^import \{([^}]*)\} from "@playwright\/test";$/gm
-      )) {
-        const names = m[1].split(",").map((n) => n.trim());
-        expect(names, `${spec} takes test from @playwright/test`).not.toContain(
-          "test"
-        );
-      }
+      expect(
+        fixtureProblems(spec, readFileSync(spec, "utf8")),
+        path.relative(ROOT, spec)
+      ).toEqual([]);
     }
   });
 });
+
+/** Every file under `dir` that Playwright's default testMatch picks up. */
+function testFiles(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const full = path.join(dir, name);
+    if (statSync(full).isDirectory()) return testFiles(full);
+    return /\.(spec|test)\.[cm]?[jt]sx?$/.test(name) ? [full] : [];
+  });
+}
+
+/**
+ * What stops `file` registering its tests through the suite's `test`: a value
+ * import of `test` from `@playwright/test` under any name, or of its default
+ * or namespace, and no `test` from `e2e/support/test.ts`.
+ */
+function fixtureProblems(file: string, source: string): string[] {
+  const problems: string[] = [];
+  let suite = false;
+  const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+  for (const statement of parsed.statements) {
+    if (!ts.isImportDeclaration(statement)) continue;
+    const clause = statement.importClause;
+    if (!clause || clause.isTypeOnly) continue;
+    const from = (statement.moduleSpecifier as ts.StringLiteral).text;
+    const named = clause.namedBindings;
+    const elements =
+      named && ts.isNamedImports(named)
+        ? named.elements.filter((e) => !e.isTypeOnly)
+        : [];
+    const imported = (e: ts.ImportSpecifier) => (e.propertyName ?? e.name).text;
+    if (from === "@playwright/test") {
+      if (clause.name) problems.push("a default import of @playwright/test");
+      if (named && ts.isNamespaceImport(named))
+        problems.push("a namespace import of @playwright/test");
+      for (const e of elements)
+        if (imported(e) === "test")
+          problems.push(`test from @playwright/test as ${e.name.text}`);
+    } else if (
+      from.startsWith(".") &&
+      path.resolve(path.dirname(file), from) + ".ts" === SUITE_TEST &&
+      elements.some((e) => imported(e) === "test" && e.name.text === "test")
+    ) {
+      suite = true;
+    }
+  }
+  if (!suite) problems.push("no test from e2e/support/test.ts");
+  return problems;
+}
