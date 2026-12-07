@@ -2229,7 +2229,8 @@ test("PRV-16 fidelity rows", async ({ browser }, testInfo) => {
   for (const row of mine) expect(row.built, row.id).toBe(true);
   const merged = JSON.parse(read(MERGED)) as string[];
   expect(merged).toContain("PRV-16");
-  expect(merged[merged.length - 1]).toBe("PRV-16");
+  // PRV-16 is last only in its own PR; later PRs append their own tickets.
+  if ("range" in ownPr()) expect(merged[merged.length - 1]).toBe("PRV-16");
   // Every comparison the harness owes these rows: each state the row draws at
   // a width, in both themes, with motion and again with reduced motion. A
   // width that no board draws is skipped.
