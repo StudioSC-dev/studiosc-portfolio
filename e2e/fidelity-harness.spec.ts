@@ -8898,6 +8898,14 @@ test.describe("fidelity harness", () => {
     ).rejects.toThrow(
       /rows-omitted O1: section \(s\) matches 2 elements, not one/
     );
+    // A selector whose list reaches above the section's own element.
+    await expect(
+      omitCapture(browser, html, "board", [
+        { ...entry, root: "#s > ol", selector: "section > ol > li" },
+      ])
+    ).rejects.toThrow(
+      /rows-omitted O1: section > ol > li matches a row whose list is not inside s/
+    );
   });
 
   test("a malformed rows-omitted row is rejected", async ({ browser }) => {
