@@ -393,12 +393,13 @@ test("PRV-38 fidelity rows", async ({ browser }, testInfo) => {
     )
   );
   expect(JSON.parse(read(MERGED))).toContain("PRV-38");
-  const range = prRange();
-  if (range)
+  // Only PRV-38's own PR leaves deviations.md alone; later PRs may add rows.
+  const own = ownPr();
+  if ("range" in own)
     expect(
       spawnSync(
         "git",
-        ["diff", "--quiet", range.base, range.head, "--", DEVIATIONS],
+        ["diff", "--quiet", own.range.base, own.range.head, "--", DEVIATIONS],
         {
           cwd: ROOT,
         }
