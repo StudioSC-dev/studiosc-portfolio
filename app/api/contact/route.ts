@@ -4,6 +4,7 @@ import { z } from "zod";
 import { render } from "@react-email/render";
 import ContactEmail from "@/lib/email";
 import { isRateLimited } from "@/lib/rate-limit";
+import { countContactSent } from "@/lib/outcomes";
 
 const contactFormSchema = z.object({
   name: z.string().trim().min(2),
@@ -192,6 +193,8 @@ export async function POST(request: Request) {
         "That didn't send. Go back and try again."
       );
     }
+
+    await countContactSent();
 
     return reply(
       { message: "Email sent successfully", id: data?.id },

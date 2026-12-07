@@ -11,9 +11,17 @@ PRV-23
   - **Files:** may touch only `lib/outcomes.ts`, `lib/beacon.ts`, `lib/rate-limit.ts` (Upstash error fallback to the existing in-memory contact limiter only), `app/api/count/`, the
     contact API route (the `contact-sent` increment only), the lines in `components/range/`,
     `components/home/RangeHome.tsx`, `components/people/`, `app/seth/` and `app/christine/` that wire the beacon,
-    `scripts/outcomes.ts`, the `outcomes` script in `package.json`, `e2e/outcomes.spec.ts`. `e2e/fixtures/urls.json` inventories page URLs, so
+    `scripts/outcomes.ts`, the `outcomes` script in `package.json`, `e2e/outcomes.spec.ts`, and this ticket file for the amendment below. `e2e/fixtures/urls.json` inventories page URLs, so
     the POST-only `/api/count` endpoint is covered in `outcomes.spec.ts › counter route` and the page fixture
     stays unchanged.
+  - **Amendment, 2026-12-06 (orchestrator decision):** behaviour-neutral size trims of
+    `components/range/RangeSwitch.tsx` are in scope only as needed to hold the 8,192 B Range client budget,
+    proven by `range.spec`, `real-plates` and the fidelity built rows passing unchanged.
+  - **Amendment, 2026-12-07 (owner ruling):** the owner raised the Range client budget from 8,192 B to 8,320 B
+    gzip so the counters fit, with the behaviour-neutral `RangeSwitch` trims applied (the `useRange` guard
+    removal and the previous-index change in `go`). The scope gains one line in each of `e2e/range.spec.ts`,
+    `e2e/real-plates.spec.ts` and `e2e/photo-bundle.spec.ts`: the cap, from `8 * 1024` to `8320`, with a
+    comment naming the ruling. The measurements themselves do not change.
   - **`lib/outcomes.ts`:** two name sets.
     - **Public:** `cv-<person>-<where>` and `email-<person>-<where>` (`seth` or `christine`; `page` or
       `home`), `home-view`, `tab-<category>`, `depth-2` to `depth-7`, and `reach-two-of-us`.

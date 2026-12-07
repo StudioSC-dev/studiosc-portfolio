@@ -44,8 +44,14 @@ function isRateLimitedInMemory(key: string): boolean {
 
 export async function isRateLimited(key: string): Promise<boolean> {
   if (ratelimit) {
-    const { success } = await ratelimit.limit(key);
-    return !success;
+    try {
+      const { success } = await ratelimit.limit(key);
+      return !success;
+    } catch {
+      // Upstash is down or over its quota: keep the form working on the
+      // in-memory limiter instead of failing the request.
+      return isRateLimitedInMemory(key);
+    }
   }
 
   return isRateLimitedInMemory(key);

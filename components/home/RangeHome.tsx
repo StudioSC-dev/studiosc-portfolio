@@ -14,7 +14,10 @@ import { ThreeOfUs } from "@/components/holly/ThreeOfUs";
 export default function RangeHome() {
   return (
     <>
-      <RangeSwitch count={RANGE_CATEGORIES.length}>
+      <RangeSwitch
+        count={RANGE_CATEGORIES.length}
+        names={RANGE_CATEGORIES.map((category) => `tab-${category.id}`)}
+      >
         <Opener />
         <Range />
       </RangeSwitch>
