@@ -867,13 +867,13 @@ test("unsupported local photos fail the build", async ({}, testInfo) => {
   const fixtures = [
     // The people's photos, resolved on the server.
     ["content/people.ts", '"/img/seth"', '"/img/nobody"', "/img/nobody"],
-    // A project thumbnail through next/image: the site-wide loader serves no
-    // local path at all, committed variants or not.
+    // A project thumbnail, drawn on the server since PRV-11's cutover: a local
+    // path with no committed variants fails the build.
     [
       "content/projects/portfolio-site.mdx",
       /^thumbnail: .*$/m,
-      'thumbnail: "/img/seth"',
-      "/img/seth",
+      'thumbnail: "/img/nobody"',
+      "/img/nobody",
     ],
   ] as const;
   for (const [file, from, to, source] of fixtures) {
