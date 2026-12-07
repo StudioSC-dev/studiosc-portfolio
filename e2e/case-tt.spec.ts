@@ -11,7 +11,7 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { expect, type Page, type TestInfo } from "@playwright/test";
 import matter from "gray-matter";
 import sharp from "sharp";
 import { writeVariants } from "../scripts/photos/core";
@@ -22,6 +22,7 @@ import { rowStates } from "../scripts/boards/plan";
 import { parseDeviations, type Sections } from "../scripts/boards/model";
 import { git, prRange, ROOT, type PrRange } from "./support/git";
 import { stubVercelInsights } from "./support/page";
+import { test } from "./support/test";
 
 /**
  * PRV-13: the Tally & Trace case study shows current screens, built on made-up
@@ -146,6 +147,20 @@ function explicitRange(): PrRange | null {
   const named = (name: string) => Boolean(process.env[name]?.trim());
   if (!named("PR_BASE_SHA") || !named("PR_HEAD_SHA")) return null;
   return prRange();
+}
+
+/** The PR this suite was written for: a base that already holds it is a later PR. */
+function ownPr(): { range: PrRange } | { skip: string } {
+  const range = explicitRange();
+  if (!range) return { skip: NO_PR };
+  const has = spawnSync(
+    "git",
+    ["cat-file", "-e", `${range.base}:${SPEC_FILE}`],
+    { cwd: ROOT }
+  );
+  if (has.status === 0)
+    return { skip: `${range.base} already holds ${SPEC_FILE}` };
+  return { range };
 }
 
 // ---------------------------------------------------------------------------
@@ -754,9 +769,9 @@ test("changes stay within PRV-13 scope", async ({ browser }, testInfo) => {
   expect(deviationsProblems(register("D1"), register("D1"))).toEqual(OWNED_ROWS.map((id) => `${id} not added`));
 
   // The audit: the real range, the live routes and the manifests.
-  const range = explicitRange();
-  test.skip(!range, NO_PR);
-  const { base, head } = range!;
+  const pr = ownPr();
+  test.skip("skip" in pr, "skip" in pr ? pr.skip : "");
+  const { base, head } = (pr as { range: PrRange }).range;
   const changes = git(["diff", "--name-status", "--no-renames", base, head])
     .split("\n")
     .filter(Boolean)
