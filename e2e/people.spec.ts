@@ -491,14 +491,18 @@ function candidatesOf(srcset: string): string[] {
 }
 
 /**
- * The post photo a local URL is, `/blog/<slug>/<name>` for PRV-16's
- * `/blog/<slug>/<name>-<width>.webp`, when a variant manifest (a JSON file
- * in `public/blog/<slug>/`) lists it by URL or file name; else undefined.
+ * The post or case photo a local URL is, `/blog/<slug>/<name>` for PRV-16's
+ * `/blog/<slug>/<name>-<width>.webp` and `/work/<slug>/<name>` for a case
+ * study's `/work/<slug>/<name>-<width>.webp`, when a variant manifest (a JSON
+ * file in `public/blog/<slug>/` or `public/work/<slug>/`) lists it by URL or
+ * file name; else undefined.
  */
 function postPhotoOf(pathname: string, root = ROOT): string | undefined {
-  const m = /^\/blog\/([a-z0-9-]+)\/([a-z0-9-]+)-\d+\.webp$/.exec(pathname);
+  const m = /^\/(blog|work)\/([a-z0-9-]+)\/([a-z0-9-]+)-\d+\.webp$/.exec(
+    pathname
+  );
   if (!m) return undefined;
-  const dir = path.join(root, "public/blog", m[1]);
+  const dir = path.join(root, "public", m[1], m[2]);
   const names = [pathname, path.posix.basename(pathname)];
   const lists = (value: unknown): boolean =>
     typeof value === "string"
@@ -512,7 +516,7 @@ function postPhotoOf(pathname: string, root = ROOT): string | undefined {
   return manifests.some((f) =>
     lists(JSON.parse(readFileSync(path.join(dir, f), "utf8")))
   )
-    ? `/blog/${m[1]}/${m[2]}`
+    ? `/${m[1]}/${m[2]}/${m[3]}`
     : undefined;
 }
 
