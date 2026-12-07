@@ -35,9 +35,7 @@ interface RangeState extends Selection {
 const RangeContext = createContext<RangeState | null>(null);
 
 function useRange(): RangeState {
-  const state = useContext(RangeContext);
-  if (!state) throw new Error("Outside RangeSwitch");
-  return state;
+  return useContext(RangeContext)!;
 }
 
 /** The picked plate's index: what a lab demo watches to mount and to turn. */
@@ -60,15 +58,16 @@ export function RangeSwitch({
   });
   const go = (target: number, way?: Way) => {
     if (target === at) return;
+    const from = at;
     at = target;
     if (seen) {
       send(names[target]);
       if (!seen.includes(target)) send(`depth-${seen.push(target)}`);
     }
-    setSelection((current) => ({
+    setSelection({
       index: target,
-      moved: way ?? (target > current.index ? "next" : "prev"),
-    }));
+      moved: way ?? (target > from ? "next" : "prev"),
+    });
   };
   useEffect(() => {
     at = 0;
