@@ -6,6 +6,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -328,12 +329,12 @@ test("provenance matches", async ({ page }, testInfo) => {
     .sort();
   expect(rows.map((r) => r.file).sort()).toEqual(published);
   // The variant list people.spec reads names exactly the files that ship.
-  const listed: string[] = JSON.parse(
-    readFileSync(path.join(ROOT, DIR, "photos.json"), "utf8")
-  ).flatMap((e: { variants: { url: string }[] }) =>
-    e.variants.map((v) => v.url.replace(`/${DIR.replace("public/", "")}/`, ""))
-  );
-  expect(listed.sort()).toEqual(published);
+  const shipped = published.map((f) => `${URL_DIR}/${f}`);
+  // prettier-ignore
+  expect(listedUrls(read(`${DIR}/photos.json`)).sort()).toEqual(shipped);
+  // A malformed URL is not read as a file name.
+  // prettier-ignore
+  expect(listedUrls('[{"variants":[{"url":"le/work/tallyandtrace/ad-1440.webp"}]}]')).not.toEqual(["lead-1440.webp"].map((f) => `${URL_DIR}/${f}`));
   expect(rows).toHaveLength(4);
   for (const row of rows) {
     expect(row.webp).toBe(sha256(bytes(row.file)));
@@ -401,6 +402,92 @@ const outsideScope = (files: string[]) =>
   files.filter(
     (f) => !SCOPE.some((s) => (s.endsWith("/") ? f.startsWith(s) : f === s))
   );
+
+const URL_DIR = "/work/tallyandtrace";
+
+/** The URLs a variant list names, each as written. */
+function listedUrls(text: string): string[] {
+  return (JSON.parse(text) as { variants: { url: string }[] }[]).flatMap((e) =>
+    e.variants.map((v) => v.url)
+  );
+}
+
+/** The 1-based line span of a function and the comment above it. */
+function spanOf(lines: string[], name: string): [number, number] | undefined {
+  const at = lines.findIndex((l) => l.startsWith(`function ${name}(`));
+  if (at < 0) return undefined;
+  let from = at;
+  while (from > 0 && /^(\/\*\*| \*.*|\*\/)$/.test(lines[from - 1])) from--;
+  const to = lines.findIndex((l, i) => i > at && l === "}");
+  return [from + 1, to + 1];
+}
+
+/**
+ * What PRV-13 may change in e2e/people.spec.ts: the local-photo lookup
+ * (`postPhotoOf`), the slot check (`slotProblems`) and the controls its test
+ * adds just before the Cloudinary loop. Any other changed line is a problem.
+ */
+function peopleSpecProblems(before: string, after: string): string[] {
+  const dir = mkdtempSync(path.join(tmpdir(), "prv13-people-"));
+  try {
+    writeFileSync(path.join(dir, "a"), before);
+    writeFileSync(path.join(dir, "b"), after);
+    const out = spawnSync(
+      "git",
+      ["diff", "--no-index", "-U0", "--no-color", "a", "b"],
+      { cwd: dir, encoding: "utf8" }
+    ).stdout;
+    const spans = (text: string, control: boolean) => {
+      const lines = text.split("\n");
+      const found = ["postPhotoOf", "slotProblems"].map((n) =>
+        spanOf(lines, n)
+      );
+      const block = (start: string, end: string) => {
+        const from = lines.findIndex((l) => l.includes(start));
+        const to = lines.findIndex((l, i) => i > from && l === end);
+        if (from >= 0) found.push([from + 1, to + 1]);
+      };
+      if (control) {
+        block("A case's own screenshot", "  } finally {");
+        block("Every file a case image names", "        }");
+      }
+      return found.filter((f): f is [number, number] => f !== undefined);
+    };
+    const was = spans(before, false);
+    const now = spans(after, true);
+    // Where the controls and the served-file loop are inserted: after the
+    // line before `} finally {` that follows the last post control, and after
+    // the picked-candidate check.
+    const lines = before.split("\n");
+    const last = lines.findIndex((l) =>
+      l.includes("day-three-800.webp is not a")
+    );
+    const anchors = [
+      lines.findIndex((l, i) => i > last && l === "  } finally {"),
+      lines.findIndex((l) => l.includes("the picked candidate")) + 1,
+    ];
+    const inside = (at: number, count: number, within: [number, number][]) =>
+      within.some(([f, t]) =>
+        count === 0 ? at >= f - 1 && at <= t : at >= f && at + count - 1 <= t
+      );
+    const problems: string[] = [];
+    for (const m of out.matchAll(
+      /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm
+    )) {
+      const [bs, bc, as, ac] = [m[1], m[2], m[3], m[4]].map((v) =>
+        v === undefined ? 1 : Number(v)
+      );
+      const insertion =
+        bc === 0 && anchors.some((x) => x > 0 && bs >= x - 2 && bs <= x);
+      const okBefore = insertion || inside(bs, bc, was);
+      if (!okBefore || !inside(as, ac, now))
+        problems.push(`people.spec changed outside the lookup at line ${as}`);
+    }
+    return problems;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 /** What changed in a project file outside the three fields PRV-13 may change. */
 function protectedChanges(before: string, after: string): string[] {
@@ -592,6 +679,34 @@ test("changes stay within PRV-13 scope", async ({ browser }, testInfo) => {
   expect(outsideScope(["public/work/tallyandtrace/lead-1440.webp", PROVENANCE, PROJECT, SPEC_FILE, PEOPLE_SPEC, SECTIONS, MERGED])).toEqual([]);
   // prettier-ignore
   expect(outsideScope(["public/work/other/a.webp", "components/case/Images.tsx", "e2e/fixtures/urls.json", "package.json"])).toHaveLength(4);
+  // people.spec: edits in the lookup, the slot check and the added controls pass; any other line fails.
+  const sample = (lookup: string, other: string, control = "") =>
+    [
+      "const a = 1;",
+      "/** The lookup. */",
+      "function postPhotoOf(x) {",
+      `  return ${lookup};`,
+      "}",
+      "/** The slot check. */",
+      "function slotProblems(x) {",
+      "  return 2;",
+      "}",
+      "function other() {",
+      `  return ${other};`,
+      "}",
+      "  // day-three-800.webp is not a",
+      ...(control ? [`  // A case's own screenshot`, `  ${control}`] : []),
+      "  } finally {",
+      "  rmSync();",
+    ].join("\n");
+  const was = sample("1", "3");
+  expect(peopleSpecProblems(was, was)).toEqual([]);
+  expect(peopleSpecProblems(was, sample("10", "3"))).toEqual([]);
+  expect(peopleSpecProblems(was, sample("1", "3", "check();"))).toEqual([]);
+  expect(peopleSpecProblems(was, sample("1", "30"))).toHaveLength(1);
+  expect(
+    peopleSpecProblems(was, was.replace("const a = 1;", "const a = 2;"))
+  ).toHaveLength(1);
   const file = (front: string, body = "Body.\n") =>
     `---\ntitle: "X"\n${front}---\n\n${body}`;
   const plain = file('runsOn: ["A"]\n');
@@ -648,11 +763,15 @@ test("changes stay within PRV-13 scope", async ({ browser }, testInfo) => {
     .map((l) => l.split("\t") as [string, string]);
   expect(outsideScope(changes.map(([, f]) => f))).toEqual([]);
 
-  // public/work/tallyandtrace: the four files the page loads and the variant list, all added.
+  // public/work/tallyandtrace: the four files the page loads and the variant list, all added, at these exact paths.
   const own = changes.filter(([, f]) => f.startsWith(`${DIR}/`));
   expect(own.map(([s]) => s)).toEqual(["A", "A", "A", "A", "A"]);
   // prettier-ignore
-  expect(own.map(([, f]) => path.basename(f)).sort()).toEqual([...SLOTS.map((s) => s.file), "photos.json"].sort());
+  expect(own.map(([, f]) => f).sort()).toEqual([...SLOTS.map((s) => `${DIR}/${s.file}`), `${DIR}/photos.json`].sort());
+
+  // e2e/people.spec.ts: only the lookup, the slot check and their controls.
+  // prettier-ignore
+  expect(peopleSpecProblems(git(["show", `${base}:${PEOPLE_SPEC}`]), git(["show", `${head}:${PEOPLE_SPEC}`]))).toEqual([]);
 
   // The project file: only thumbnail, lead and screenshots.
   // prettier-ignore
