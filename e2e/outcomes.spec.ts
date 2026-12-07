@@ -1412,14 +1412,18 @@ outcome(
       ["e2e/real-plates.spec.ts", "gzip"],
       ["e2e/photo-bundle.spec.ts", "now.gzip"],
     ]) {
-      const cap = changedLines(range, file);
-      expect(cap.removed, file).toEqual([
-        `expect(${subject}).toBeLessThanOrEqual(8 * 1024);`,
-      ]);
-      expect(cap.added, file).toEqual([
-        "// Range client budget: 8,320 B gzip (owner ruling, 2026-12-07; was 8,192 B)",
-        `expect(${subject}).toBeLessThanOrEqual(8320);`,
-      ]);
+      // The head is the base with that one assertion replaced in place: the
+      // ruling comment, then the new cap as live code on the next line.
+      const old = `  expect(${subject}).toBeLessThanOrEqual(8 * 1024);\n`;
+      const baseSource = git(["show", `${base}:${file}`]);
+      expect(baseSource.split(old).length - 1, file).toBe(1);
+      expect(git(["show", `${head}:${file}`]), file).toBe(
+        baseSource.replace(
+          old,
+          "  // Range client budget: 8,320 B gzip (owner ruling, 2026-12-07; was 8,192 B)\n" +
+            `  expect(${subject}).toBeLessThanOrEqual(8320);\n`
+        )
+      );
     }
 
     // Every URL in urls.json keeps its status: a 200, or a 308 that leads to one.
