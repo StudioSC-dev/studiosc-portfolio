@@ -18,13 +18,20 @@
   - The rows are left out when `boards:regen` renders the reference, as signed `copy` rows with an `omit` entry
     already leave out their element. The board's own layout closes the space, so the kept rows, the section's height
     and the gap lines below need no adjusting.
-  - Regen parses `projects` from the board's script as JSON. Every entry has an `href` on the board's own site and
-    the marker as the boolean `true` or `false`, and no two entries name one path. Each match must be one of its
-    list's repeated rows: inside the section and outside every other section the board draws, in a list that holds
-    only matches, with links that name exactly one entry, and no two rows naming the same one. Anything else stops
-    regen, naming the row.
-  - Each reference records the `rows-omitted` rows it was rendered with and the rows each left out. The check fails
-    a reference whose record differs from what regen would plan for it today.
+  - Regen parses the board's scripts with the TypeScript compiler's parser, so comments and strings are never read
+    as data. They declare `projects` exactly once, as a bare array literal of object literals with literal values,
+    and never assign to it, into it or through its mutating methods. Every entry has an `href` on the board's own
+    site and the marker as the boolean `true` or `false`, and no two entries name one path. Each match must be one of
+    its list's repeated project rows: inside the section; neither inside nor holding another section the board draws
+    or an element the harness tracks (a key or a view link); in a list that holds only matches; with links that name
+    exactly one entry and nothing but that entry and the credited people's pages (`/seth`, `/christine`, which the
+    real work rows link to); and no two rows naming the same entry. Anything else stops regen, naming the row.
+  - Each reference records the `rows-omitted` rows it was rendered with: each row's section and that section's board
+    element, the hash of its signed register line, the lists its rows were in and the rows it left out. The check
+    fails every row it checks from a reference whose record differs from what regen would plan for that capture
+    today, in any section of the board, or that left out a row the board's data no longer marks. A row left out
+    changes the whole capture (its parents' boxes and the sections after it), so the check's scope does not narrow
+    this.
   - The count line stays with separate `copy` rows (D31–D34 as drafted). The kind does one thing, and each count
     text the site shows is signed exactly. Reading "the real count" inside the kind would mean inferring a count
     line's format and total from board-specific text.
@@ -44,21 +51,25 @@
      same markup with marked rows in another section, stay in the reference. The rest of the section is still
      compared row by row: a site that ships only the kept rows passes, and the same pages fail without the row. T:
      `fidelity-harness.spec.ts › a rows-omitted row drops the board's marked rows` and `› a rows-omitted row goes
-     through regen and the check`.
+     through regen and the check` (at 1440 and 390).
   2. **Scope, signature and expiry.** The row applies only in the sections, states, widths and themes it names. An
      unsigned row, or one whose `expires` ticket is in `merged.json`, does not apply. These are the rules every other
      kind follows. A signed, readable row's unmerged `expires` ticket counts among regen's expiry stages, as a `later`
      row's and an omitting `copy` row's do, so two stages that need one reference rendered differently stop the plan.
      An unsigned or malformed row's ticket adds no stage, and more than 12 expiring tickets stop the plan. A
-     reference rendered with other `rows-omitted` rows than regen would use today fails the check until regenerated.
+     reference rendered with other `rows-omitted` rows than regen would use today (another row, section board
+     element or signed register line), or that left out a row the board's data no longer marks, fails the check of
+     every row checked from it, a parent checked alone included, until regenerated.
      T: `fidelity-harness.spec.ts › a rows-omitted row applies only where it is signed` and `› a rows-omitted row
      goes through regen and the check`.
   3. **It cannot hide a real difference.** A built row that differs from a kept board row still fails, and the gap to
      the next section is still checked. A board row whose entry does not hold the marker is never left out, even when
-     the selector matches it. Regen stops, naming the row, for a match that is not one of the list's repeated rows (a
-     wrapper, a part of a row, a row inside another section), a row whose links name no entry or more than one, two
+     the selector matches it. Regen stops, naming the row, for a match that is not one of the list's repeated project
+     rows (a wrapper, a part of a row, a row inside another section, a row holding another section or a tracked
+     element), a row whose links name no entry or more than one, or link anywhere but its entry and the credits, two
      rows naming one entry, a selector that matches no row, a section whose board element is not one element, and
-     board data that is not one JSON `projects` array of entries with an `href` and a boolean marker, one per path.
+     board data that is not one parsed `projects` declaration of literal entries, unchanged after it, with an `href`
+     and a boolean marker, one per path (a declaration in a comment or a string declares nothing).
      T: `fidelity-harness.spec.ts › a rows-omitted row cannot hide a real difference` and `› a rows-omitted row goes
      through regen and the check`.
   4. **Malformed rows are rejected.** A row with no selector, a selector that is not a chain of plain steps joined by
