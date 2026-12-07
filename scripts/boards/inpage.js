@@ -1318,29 +1318,22 @@
     },
 
     /**
-     * Changes a reached board state before it is measured (Hide in
-     * scripts/boards/plan.ts). Each "unwrap" element is replaced by its own
-     * child nodes, so its text stays where it was, as plain text. Each
-     * "omit" entry leaves out, within the elements its selector matches, the
-     * element that bears the entry's text: the innermost whose rendered text
-     * is the entry's text (with whitespace collapsed), unless it also holds a
-     * control, frame or picture. The entries are applied together until none
-     * finds more, so a marker inside a line counts as gone when the line is
-     * judged. The element's container is left out with it only while the
-     * container is not itself a control, frame or picture and holds nothing
-     * else: no other rendered text and no control, frame or picture. That
-     * climb stops at the row's own element (which goes too only when the row
-     * keeps another). Text that shares its element with other text is left
-     * as it is. Returns how many elements each entry left out.
-     *
-     * First, each "rows-omitted" entry (PRV-43) leaves out, with its space,
-     * each row its selector matches whose entry in the board's data holds
-     * the marker: a row's entry is the one of `marks` (path to marker) whose
-     * path its links name, read as rowPath in scripts/boards/plan.ts does. A
-     * selector that matches no row, or a row whose links name no entry or
-     * more than one, throws, naming the deviation.
+     * Leaves board rows out for "rows-omitted" entries (PRV-43; Hide in
+     * scripts/boards/plan.ts), once a state is reached and before reduce.
+     * Each entry names its section's board element (`root`, one element),
+     * a row selector (a list and its rows, joined by `>`), the other
+     * sections the board draws here, and `marks`: each path of the board's
+     * data with its marker. The selector's matches within the section are
+     * the rows. Each must be one of its list's repeated rows: its whole
+     * chain inside the section and outside every other section, and every
+     * element its list holds a match too (so no wrapper, and no part of a
+     * row, is one). Each row's links, read as rowPath in plan.ts reads them,
+     * name exactly one entry of the data, and no two rows name the same
+     * one. Each row whose entry holds the marker true is left out with its
+     * space. Anything else throws, naming the deviation. Returns, per entry,
+     * what it was and the paths of the rows it left out.
      */
-    reduce(spec) {
+    omitRows(spec) {
       const pathOf = (href) => {
         const raw = (href || "").trim();
         if (!raw || raw.startsWith("#")) return null;
@@ -1352,15 +1345,45 @@
           return null;
         }
       };
-      for (const entry of spec.entries) {
-        if (entry.mode !== "rows-omitted") continue;
+      return spec.entries.map((entry) => {
         const stop = (why) => {
           throw new Error(`rows-omitted ${entry.id}: ${why}`);
         };
         const marks = entry.marks;
         if (!marks) stop("no data from the board's markup");
-        const rows = [...document.querySelectorAll(entry.selector)];
-        if (!rows.length) stop(`${entry.selector} matches no row`);
+        const roots = [...document.querySelectorAll(entry.root)];
+        if (roots.length !== 1)
+          stop(
+            `${entry.root} (${entry.section}) matches ${roots.length} elements, not one`
+          );
+        const root = roots[0];
+        const rows = [...root.querySelectorAll(entry.selector)];
+        if (!rows.length)
+          stop(`${entry.selector} matches no row in ${entry.section}`);
+        const depth = entry.selector.split(">").length - 1;
+        const inner = (entry.others || []).flatMap((o) =>
+          [...root.querySelectorAll(o.board)].map((el) => [o.id, el])
+        );
+        const matched = new Set(rows);
+        for (const row of rows) {
+          let top = row;
+          for (let i = 0; i < depth && top; i++) top = top.parentElement;
+          if (!top || !root.contains(top))
+            stop(
+              `${entry.selector} matches a row whose list is not inside ${entry.section}`
+            );
+          const other = inner.find(([, el]) => el.contains(row));
+          if (other)
+            stop(
+              `${entry.selector} matches a row inside ${other[0]}, another section`
+            );
+          for (const sibling of row.parentElement.children)
+            if (!matched.has(sibling))
+              stop(
+                `${entry.selector} matches a row whose list also holds a ${sibling.tagName.toLowerCase()} that is not one of its rows`
+              );
+        }
+        const byPath = new Map();
         const bound = rows.map((row) => {
           const links = [
             ...(row.matches("a[href]") ? [row] : []),
@@ -1379,14 +1402,45 @@
                 named.length ? named.join(", ") : "no entry"
               } of the board's data, not one entry`
             );
+          if (byPath.has(named[0]))
+            stop(`${entry.selector} matches two rows that name ${named[0]}`);
+          byPath.set(named[0], row);
           return [row, named[0]];
         });
+        const left = [];
         for (const [row, p] of bound)
           if (marks[p] === true) {
             row.setAttribute("data-fidelity-omit", "");
             row.style.setProperty("display", "none", "important");
+            left.push(p);
           }
-      }
+        return {
+          id: entry.id,
+          section: entry.section,
+          selector: entry.selector,
+          marker: entry.marker,
+          rows: left.sort(),
+        };
+      });
+    },
+
+    /**
+     * Changes a reached board state before it is measured (Hide in
+     * scripts/boards/plan.ts). Each "unwrap" element is replaced by its own
+     * child nodes, so its text stays where it was, as plain text. Each
+     * "omit" entry leaves out, within the elements its selector matches, the
+     * element that bears the entry's text: the innermost whose rendered text
+     * is the entry's text (with whitespace collapsed), unless it also holds a
+     * control, frame or picture. The entries are applied together until none
+     * finds more, so a marker inside a line counts as gone when the line is
+     * judged. The element's container is left out with it only while the
+     * container is not itself a control, frame or picture and holds nothing
+     * else: no other rendered text and no control, frame or picture. That
+     * climb stops at the row's own element (which goes too only when the row
+     * keeps another). Text that shares its element with other text is left
+     * as it is. Returns how many elements each entry left out.
+     */
+    reduce(spec) {
       for (const entry of spec.entries)
         if (entry.mode === "unwrap")
           for (const el of [...document.querySelectorAll(entry.selector)])

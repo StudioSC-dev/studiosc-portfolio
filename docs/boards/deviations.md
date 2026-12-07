@@ -62,16 +62,22 @@ the board's value, within the usual tolerance, is then required.
   compared as the board's, and it then reads as the board's. Any other failure leaves the section compared as if
   unsigned. A `rows` row suppresses no failure of its own.
 - `rows-omitted` rows leave rows the board's data marks out of the reference, for a list the site ships without them.
-  The board value reads `` `<selector>` where `sample` is true ``: a row selector on the board, scoped to the row's
-  section, and the marker, a boolean field of the board script's row data (`sample` is the only marker known). The
-  built value is `absent`. A row's data entry is the one object in the board's script holding an `href` and the
-  marker whose path the row's links name. `boards:regen` renders the reference, for the sections, states, widths and
-  themes the row names and once the state is reached, without each row the selector matches whose entry holds the
-  marker true, nor its space. A row whose entry does not hold it stays. A selector that matches no row, or a row whose
-  links name no entry or more than one, stops regen. The rest of the section, the kept rows included, is compared as
-  usual. The count line is left as the board draws it: `copy` rows give the site's text. A row that does not read
-  this way leaves nothing out and fails the check of each section, state, width and theme it names. Once the row
-  expires, the reference draws the rows again. A `rows-omitted` row suppresses no failure of its own.
+  The board value reads `` `<list> > <row>` where `sample` is true ``: a row selector, two or more element names,
+  ids, classes or attribute tests joined by `>` (nothing else), and the marker, a boolean field of the board
+  script's `projects` entries (`sample` is the only marker known). The built value is `absent`. `boards:regen`
+  parses `projects` from the board's script as JSON: every entry has an `href` on the board's own site and the marker
+  as `true` or `false`, and no two entries name one path. Within the row's section (its board element, one
+  element), each match must be one of its list's repeated rows: inside the section and outside every other section
+  the board draws, in a list that holds nothing else, and with links that name exactly one entry, no two rows the
+  same one. For the sections, states, widths and themes the row names, once the state is reached, regen leaves out
+  each row whose entry holds the marker true, with its space, and records the row and the rows it left out on the
+  reference. A row whose entry does not hold it stays. Anything else stops regen, naming the row. The rest of the
+  section, the kept rows included, is compared as usual. The count line is left as the board draws it: `copy` rows
+  give the site's text. A row that does not read this way leaves nothing out and fails the check of each section,
+  state, width and theme it names. The check also fails a reference rendered with other `rows-omitted` rows than
+  regen would use today (one since unsigned, narrowed, expired or removed, or signed since), until it is
+  regenerated. Once the row expires, the reference draws the rows again. A `rows-omitted` row suppresses no failure
+  of its own.
 - Any other property suppresses the failure that names exactly that property, board value and built value.
 
 The dark desktop home board is a still frame: the site plays the opening animation in dark as it does in light

@@ -64,22 +64,82 @@ import {
   activeDeviations,
   loadBoards,
   stateName,
+  type BoardRef,
   type BoardsDir,
   type Capture,
   type Deviation,
   type Row,
   type RowMeasure,
+  type RowsOmittedRecord,
+  type Sections,
   type Theme,
   type Width,
 } from "./model";
 import {
   ROWS_OMITTED_FORM,
+  boardThemes,
   hiddenFor,
   pendingFor,
+  plannedCaptures,
   rowStates,
   rowsOmittedIn,
+  rowsOmittedPlan,
   rowsOmittedProblem,
 } from "./plan";
+
+type RowsOmittedUse = Omit<RowsOmittedRecord, "rows">;
+
+/** A list of rows-omitted rows as one comparable value. */
+const usesKey = (uses: RowsOmittedUse[]) =>
+  JSON.stringify(
+    uses
+      .map(({ id, section, selector, marker }) => [
+        id,
+        section,
+        selector,
+        marker,
+      ])
+      .sort()
+  );
+
+/** A list of rows-omitted rows as a failure reads it. */
+const usesSay = (uses: RowsOmittedUse[]) =>
+  uses.length
+    ? uses.map((u) => `${u.id} in ${u.section}`).join(", ")
+    : "no rows-omitted row";
+
+/**
+ * The rows-omitted rows (PRV-43) regen renders each capture of a board in
+ * one theme with under today's register, by capture key; or why regen
+ * cannot plan them. Null when neither the register nor the board's
+ * references hold a rows-omitted row, so nothing needs planning.
+ */
+function rowsOmittedPlans(
+  sections: Sections,
+  boards: BoardsDir,
+  ref: BoardRef | undefined,
+  board: string,
+  width: Width,
+  theme: Theme
+): Map<string, RowsOmittedUse[]> | string | null {
+  if (
+    !boards.deviations.some((d) => d.property === "rows-omitted") &&
+    !Object.values(ref?.captures ?? {}).some((c) => c.omitted?.length)
+  )
+    return null;
+  const bt = boardThemes(sections, board, width).find((b) => b.theme === theme);
+  if (!bt) return new Map();
+  try {
+    return new Map(
+      plannedCaptures(sections, bt, boards).map((p) => [
+        p.key,
+        rowsOmittedPlan(p.hide),
+      ])
+    );
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
 
 export interface Only {
   rows?: string[];
@@ -823,6 +883,14 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
     ].filter(stateOk);
     const siteBy: Record<string, Capture> = {};
     const refBy: Record<string, Capture> = {};
+    const omitPlans = rowsOmittedPlans(
+      sections,
+      boards,
+      ref0,
+      g.board,
+      g.width,
+      g.theme
+    );
     const rms = only.rm === undefined ? [false, true] : [only.rm];
     // The states a control is checked from and into here, by row: a frame
     // row is refused in them (PRV-34 final round, rule 1), so what is left
@@ -882,6 +950,42 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
                 actual: why,
               });
           }
+        // The reference was rendered with exactly the rows-omitted rows
+        // regen plans for it today: one left reduced by a row since
+        // unsigned, narrowed, expired or removed (or not yet reduced by one
+        // since signed) fails until regenerated.
+        if (typeof omitPlans === "string") {
+          const named = new Set([
+            ...(ref.omitted ?? []).map((u) => u.section),
+            ...boards.deviations
+              .filter((d) => d.property === "rows-omitted")
+              .flatMap((d) => d.section),
+          ]);
+          for (const r of rowsHere)
+            if (named.has(r.id))
+              failures.push({
+                section: r.id,
+                ...where,
+                property: "rows-omitted",
+                expected: "a reference regen can plan",
+                actual: omitPlans,
+              });
+        } else if (omitPlans) {
+          const want = omitPlans.get(refKey) ?? [];
+          const had = ref.omitted ?? [];
+          for (const r of rowsHere) {
+            const w = want.filter((u) => u.section === r.id);
+            const h = had.filter((u) => u.section === r.id);
+            if (usesKey(w) !== usesKey(h))
+              failures.push({
+                section: r.id,
+                ...where,
+                property: "rows-omitted",
+                expected: `a reference rendered with ${usesSay(w)}`,
+                actual: `rendered with ${usesSay(h)} (run boards:regen)`,
+              });
+          }
+        }
         // The frame rows in force here (PRV-34), by row: each compares one
         // element on each side as a frame and leaves out what is inside it.
         // Every named state, in flight too: a row signed for one is
