@@ -29,9 +29,8 @@
   2. In PRV-36's own PR range, the check still fails when a row follows D19. T: manual, same command with a range
      whose head is PRV-36's commit plus a planted row after D19; fails on "D19 is not the register's last row". The
      unmodified PRV-36 range passes.
-  3. D19's signed line still has to exist once and follow D16 in every PR. T: manual, a later-PR range whose head
-     drops D19's line fails on "D19's signed line is missing" (checked by `d19PlaceProblems` for a register without
-     it).
+  3. D19's signed line still has to be in the register (once, after D16) in every PR. T: manual, a later-PR range
+     whose head drops D19's row fails on "D19 is not in the register", with and without the fix.
   4. Nothing else changes: the diff is `d19PlaceProblems`, its D19-test call and the `prv36ScopeProblems` argument,
      plus this ticket. T: manual, `git diff --stat origin/main` lists only those two files, and the full
      `fidelity-harness.spec.ts` in PR mode against origin/main passes.
