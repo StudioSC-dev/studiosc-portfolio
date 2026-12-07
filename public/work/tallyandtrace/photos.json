@@ -1,0 +1,18 @@
+[
+  {
+    "variants": [{ "url": "/work/tallyandtrace/lead-1440.webp", "width": 1440 }]
+  },
+  {
+    "variants": [
+      { "url": "/work/tallyandtrace/accounts-960.webp", "width": 960 }
+    ]
+  },
+  {
+    "variants": [
+      { "url": "/work/tallyandtrace/transactions-960.webp", "width": 960 }
+    ]
+  },
+  {
+    "variants": [{ "url": "/work/tallyandtrace/light-960.webp", "width": 960 }]
+  }
+]

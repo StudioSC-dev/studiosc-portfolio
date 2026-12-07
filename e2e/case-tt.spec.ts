@@ -45,6 +45,7 @@ const DEVIATIONS = "docs/boards/deviations.md";
 const TICKET = "docs/tickets/PRV-13.md";
 const OWNED_ROWS = ["D20", "D21", "D22", "D23", "D24", "D25", "D26", "D27"];
 const SPEC_FILE = "e2e/case-tt.spec.ts";
+const PEOPLE_SPEC = "e2e/people.spec.ts";
 const PRV13_ROWS = ["case/lead", "case/shots"];
 const MAX_BYTES = 150 * 1024;
 
@@ -322,8 +323,17 @@ test("provenance matches", async ({ page }, testInfo) => {
   expect(/[\\/]/.test(text)).toBe(false);
   expect(/\b(home|tmp|srv)\b/.test(text)).toBe(false);
   const rows = provenanceRows(text);
-  const published = readdirSync(path.join(ROOT, DIR)).sort();
+  const published = readdirSync(path.join(ROOT, DIR))
+    .filter((f) => f.endsWith(".webp"))
+    .sort();
   expect(rows.map((r) => r.file).sort()).toEqual(published);
+  // The variant list people.spec reads names exactly the files that ship.
+  const listed: string[] = JSON.parse(
+    readFileSync(path.join(ROOT, DIR, "photos.json"), "utf8")
+  ).flatMap((e: { variants: { url: string }[] }) =>
+    e.variants.map((v) => v.url.replace(`/${DIR.replace("public/", "")}/`, ""))
+  );
+  expect(listed.sort()).toEqual(published);
   expect(rows).toHaveLength(4);
   for (const row of rows) {
     expect(row.webp).toBe(sha256(bytes(row.file)));
@@ -379,6 +389,7 @@ const SCOPE = [
   PROVENANCE,
   PROJECT,
   SPEC_FILE,
+  PEOPLE_SPEC,
   SECTIONS,
   MERGED,
   DEVIATIONS,
@@ -578,7 +589,7 @@ test("changes stay within PRV-13 scope", async ({ browser }, testInfo) => {
 
   // Routine runs: the allowlist and the protected-content checks, inline.
   // prettier-ignore
-  expect(outsideScope(["public/work/tallyandtrace/lead-1440.webp", PROVENANCE, PROJECT, SPEC_FILE, SECTIONS, MERGED])).toEqual([]);
+  expect(outsideScope(["public/work/tallyandtrace/lead-1440.webp", PROVENANCE, PROJECT, SPEC_FILE, PEOPLE_SPEC, SECTIONS, MERGED])).toEqual([]);
   // prettier-ignore
   expect(outsideScope(["public/work/other/a.webp", "components/case/Images.tsx", "e2e/fixtures/urls.json", "package.json"])).toHaveLength(4);
   const file = (front: string, body = "Body.\n") =>
