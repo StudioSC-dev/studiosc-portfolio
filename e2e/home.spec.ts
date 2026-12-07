@@ -553,6 +553,8 @@ test("demos load on pick at /, Every project link", async ({
 
 test("work previews", async ({ page, site }, testInfo) => {
   chromiumOnly(testInfo);
+  // The fixture site builds before the test body runs; a loaded machine needs the room.
+  test.setTimeout(600_000);
   const FRAME = {
     1440: { width: 176, height: 110 },
     390: { width: 88, height: 88 },
