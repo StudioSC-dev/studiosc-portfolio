@@ -585,9 +585,18 @@ homeTest("work previews", async ({ page, site }, testInfo) => {
     for (const width of [1440, 390] as const) {
       await p.setViewportSize(SIZES[width]);
       await p.goto("/work", { waitUntil: "networkidle" });
-      const titles = await p.locator("main li[data-status] h2").allInnerTexts();
-      for (const title of titles) {
-        const frame = rows(title).locator("> :first-child");
+      // The title is a heading on desktop and a line of text on a phone
+      // (as the boards draw it), so a row is found by its title link.
+      const titles = await p
+        .locator("main li[data-status] a[href^='/work/']:not([aria-label])")
+        .evaluateAll((links) =>
+          links.map((a) => a.textContent ?? "").filter(Boolean)
+        );
+      for (const title of [...new Set(titles)]) {
+        const frame = p
+          .locator("main li[data-status]")
+          .filter({ has: p.getByRole("link", { name: title, exact: true }) })
+          .locator("> :first-child");
         const box = (await frame.boundingBox())!;
         expect(box.width, `${label} ${title} at ${width}`).toBeCloseTo(
           FRAME[width].width,
