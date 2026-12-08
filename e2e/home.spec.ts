@@ -292,11 +292,21 @@ homeTest("every project", async ({ page }, testInfo) => {
     await expect(rows).toHaveCount(4);
     for (const [i, p] of REAL.entries()) {
       const row = rows.nth(i);
-      await expect(row.getByRole("heading", { level: 2 })).toHaveText(p.name);
-      await expect(
-        row.getByRole("heading", { level: 2 }).getByRole("link")
-      ).toHaveAttribute("href", `/work/${p.slug}`);
-      await expect(row.locator("span[data-status]")).toHaveText(p.status);
+      // The title is a heading on desktop and a line of text on a phone, so
+      // it is the one visible link with the project's name, and its status
+      // the one visible status element, at each width.
+      const title = row.getByRole("link", { name: p.name, exact: true });
+      await expect(title).toHaveCount(1);
+      await expect(title).toBeVisible();
+      await expect(title).toHaveAttribute("href", `/work/${p.slug}`);
+      if (width === 1440)
+        await expect(
+          row.getByRole("heading", { level: 2 }).getByRole("link")
+        ).toHaveText(p.name);
+      else await expect(row.getByRole("heading")).toHaveCount(0);
+      const status = row.locator(":is(p, span)[data-status]:visible");
+      await expect(status).toHaveCount(1);
+      await expect(status).toHaveText(p.status);
       await expect(row).toContainText(summary(p.slug));
       // The credit names link to the two profiles.
       const seth = row.getByRole("link", { name: "Seth", exact: true });
@@ -435,6 +445,40 @@ homeTest("work filter", async ({ page, browser, site }, testInfo) => {
     "true"
   );
 
+  // Reached by the header link from another route (a client-side
+  // navigation, so no page script runs again), the filter still works.
+  for (const from of ["/", "/blog"]) {
+    await open(page, from, 1440);
+    await page.evaluate(() => {
+      (window as unknown as { __client: boolean }).__client = true;
+    });
+    await page
+      .getByRole("banner")
+      .getByRole("link", { name: "Work", exact: true })
+      .click();
+    await page.waitForURL(/\/work$/);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __client?: boolean }).__client
+      ),
+      `${from} to /work stays in the app`
+    ).toBe(true);
+    await filterSteps(page, 4);
+    await click("In QA");
+    expect(await state(page), `${from}: In QA`).toEqual({
+      pressed: ["In QA"],
+      count: "2 of 4 projects",
+      shown: 2,
+    });
+    expect(await names()).toEqual(["Tally & Trace", "Central Command"]);
+    await click("All");
+    expect(await state(page), `${from}: All again`).toEqual({
+      pressed: ["All"],
+      count: "4 projects",
+      shown: 4,
+    });
+  }
+
   // Without JavaScript the page lists all four, All pressed.
   const plain = await browser.newContext({
     baseURL: String(testInfo.project.use.baseURL),
@@ -504,15 +548,25 @@ homeTest(
             levels[i] - levels[i - 1],
             `${route} at ${width}: h${levels[i - 1]} then h${levels[i]}`
           ).toBeLessThanOrEqual(1);
-        // Holly's stack of four prints (PRV-9) is the one thing the detector
-        // reads as a card grid on the home; it does at the PR base too, and
-        // the section is out of this ticket's scope, so it is set aside here.
-        await page.addStyleTag({
-          content: '[data-board-section="home/holly"]{display:none}',
-        });
-        expect((await detectCards(page)).grids, `${route} at ${width}`).toEqual(
-          []
+        // The detector runs on the page as drawn, nothing hidden. Holly's
+        // stack of four prints (PRV-9) reads as a card grid on the home (it
+        // does at the PR base too, and the section is out of this ticket's
+        // scope): exactly that one stack, of four equal prints inside
+        // Holly's section, is set aside, and any other grid fails.
+        const holly = (
+          await detectCards(page, '[data-board-section="home/holly"]')
+        ).grids;
+        expect(holly.length, `${route} at ${width}: Holly's grids`).toBe(
+          route === "/" ? 1 : 0
         );
+        for (const g of holly) expect(g.count).toBe(4);
+        const exempt = new Set(
+          holly.map((g) => `${g.parent}|${g.count}|${g.width}|${g.height}`)
+        );
+        const others = (await detectCards(page)).grids.filter(
+          (g) => !exempt.has(`${g.parent}|${g.count}|${g.width}|${g.height}`)
+        );
+        expect(others, `${route} at ${width}`).toEqual([]);
       }
     }
     // JS within the baseline (3% over the recorded current).
@@ -520,7 +574,10 @@ homeTest(
     for (const route of ["/", "/work"]) {
       const { bytes } = await firstLoadJs(browser, baseURL!, route);
       expect(bytes, route).toBeLessThanOrEqual(1.03 * current[route]);
-      expect(bytes, route).toBeLessThanOrEqual(current[route]);
+      // The stricter bound binds PRV-11's own PR only; a later PR is held to
+      // the inherited budget above.
+      if ("range" in ownPr())
+        expect(bytes, route).toBeLessThanOrEqual(current[route]);
     }
   }
 );
@@ -618,6 +675,8 @@ homeTest("work previews", async ({ page, site }, testInfo) => {
         /\/work\/tallyandtrace\/lead-1440\.webp$/
       );
       await expect(tt).toHaveAttribute("alt", /^The Tally & Trace dashboard/);
+      await expect(tt).toHaveAttribute("width", /^\d+$/);
+      await expect(tt).toHaveAttribute("height", /^\d+$/);
     } else {
       await p.setViewportSize(SIZES[1440]);
       await p.goto("/work", { waitUntil: "networkidle" });
@@ -628,6 +687,8 @@ homeTest("work previews", async ({ page, site }, testInfo) => {
           const i = e as HTMLImageElement;
           return {
             src: i.getAttribute("src") ?? "",
+            srcset: i.getAttribute("srcset") ?? "",
+            sizes: i.getAttribute("sizes") ?? "",
             width: i.getAttribute("width"),
             height: i.getAttribute("height"),
             alt: i.getAttribute("alt") ?? "",
@@ -636,12 +697,25 @@ homeTest("work previews", async ({ page, site }, testInfo) => {
       };
       // Lead and thumbnail: the lead.
       const both = await img("Both Preview");
-      expect(both.src).toMatch(/\/work\/tallyandtrace\/lead-1440\.webp$/);
+      // A case's own file is resolved by the loader helper as it is: that
+      // file, with no resized candidates.
+      expect(both.src).toBe("/work/tallyandtrace/lead-1440.webp");
+      expect(both.srcset).toBe("");
       expect(both.src).not.toContain("zz-both-thumb");
-      // Thumbnail only: the thumbnail, through the loader.
+      // Thumbnail only: the thumbnail, resolved by the site's loader to
+      // Cloudinary's transformation at each candidate width.
       const thumb = await img("Thumb Preview");
-      expect(thumb.src).toContain("res.cloudinary.com/dg0t8ipwi/");
-      expect(thumb.src).toContain("zz-thumb-only");
+      // A candidate ends in its width descriptor; the transformation has commas.
+      const candidates = thumb.srcset.split(/(?<=\d+w),\s*/);
+      expect(candidates.length).toBeGreaterThan(1);
+      for (const c of candidates)
+        expect(c).toMatch(
+          /^https:\/\/res\.cloudinary\.com\/dg0t8ipwi\/(?:[\w.,-]+\/)*?upload\/f_auto,q_auto,w_\d+\/(?:[\w.,-]+\/)*zz-thumb-only\.png \d+w$/
+        );
+      expect(thumb.src).toMatch(
+        /\/upload\/f_auto,q_auto,w_\d+\/(?:[\w.,-]+\/)*zz-thumb-only\.png$/
+      );
+      expect(thumb.sizes).toBe("(min-width: 768px) 11rem, 5.5rem");
       // Neither: the neutral frame, no image.
       await expect(rows("None Preview").locator("img")).toHaveCount(0);
       await expect(rows("None Preview")).toContainText("Preview to come");
@@ -736,7 +810,11 @@ async function walk(
   browser: Browser,
   origin: string,
   route: string
-): Promise<Walk & { links: string[] }> {
+): Promise<
+  Walk & {
+    menus: Record<"header" | "phone" | "footer", string[]>;
+  }
+> {
   const context = await browser.newContext({
     viewport: SIZES[1440],
     baseURL: origin,
@@ -759,19 +837,41 @@ async function walk(
         destinations.unshift(new URL(location, request.url()).pathname);
     }
     await page.waitForLoadState("networkidle");
-    const links = await page
-      .locator(
-        ':is([data-board-section="chrome/header"], [data-board-section="chrome/footer"]) a[href]'
-      )
-      .evaluateAll((els) =>
-        els.map((el) => {
-          const url = new URL((el as HTMLAnchorElement).href);
-          return url.origin === location.origin
-            ? `${url.pathname}${url.search}${url.hash}`
-            : url.href;
-        })
+    // Each menu on its own: the header's, the phone menu's and the footer's,
+    // as label and destination pairs in drawn order (a hidden menu is read
+    // from the markup), so a link removed from one cannot hide behind
+    // another that still holds it.
+    const menus = await page.evaluate(() => {
+      const pairs = (root: Element | null) =>
+        [...(root?.querySelectorAll("a[href]") ?? [])].map((el) => {
+          const a = el as HTMLAnchorElement;
+          const url = new URL(a.href);
+          const to =
+            url.origin === location.origin
+              ? `${url.pathname}${url.search}${url.hash}`
+              : url.href;
+          const label = (a.getAttribute("aria-label") ?? a.textContent ?? "")
+            .replace(/\s+/g, " ")
+            .trim();
+          return `${label} -> ${to}`;
+        });
+      const header = document.querySelector(
+        '[data-board-section="chrome/header"]'
       );
-    return { statuses, destinations, links };
+      const phone = header?.querySelector("[popover] nav") ?? null;
+      const desktop =
+        [...(header?.querySelectorAll("nav") ?? [])].find(
+          (n) => !phone || !phone.contains(n)
+        ) ?? null;
+      return {
+        header: pairs(desktop ?? null),
+        phone: pairs(phone),
+        footer: pairs(
+          document.querySelector('[data-board-section="chrome/footer"]')
+        ),
+      };
+    });
+    return { statuses, destinations, menus };
   } finally {
     await context.close();
   }
@@ -869,9 +969,16 @@ homeTest("changes stay within PRV-11 scope", async ({ browser }, testInfo) => {
       const before = await walk(browser, served.url, route);
       const after = await walk(browser, headURL, route);
       expect(walkDifferences(before, after), route).toEqual([]);
-      expect([...new Set(after.links)].sort(), route).toEqual(
-        [...new Set(before.links)].sort()
-      );
+      // Each menu keeps its own labels and destinations.
+      for (const menu of ["header", "phone", "footer"] as const) {
+        expect(
+          before.menus[menu].length,
+          `${route} ${menu} at the base`
+        ).toBeGreaterThan(0);
+        expect(after.menus[menu], `${route} ${menu}`).toEqual(
+          before.menus[menu]
+        );
+      }
     }
   } finally {
     served.stop();
@@ -901,13 +1008,35 @@ homeTest("PRV-11 fidelity rows", async ({ browser }, testInfo) => {
     expect(sections.rows.map((r) => r.id)).toEqual(
       before.rows.map((r) => r.id)
     );
+    // `render` entries (the signed count lines, PRV-46) are compared apart:
+    // work/list gains exactly the four below and no other row's changes.
+    const renderOf = (r: object) => (r as { render?: unknown }).render;
+    const withoutRender = <R extends object>(r: R): R => {
+      const rest = { ...r } as R & { render?: unknown };
+      delete rest.render;
+      return rest;
+    };
+    for (const row of sections.rows) {
+      const was = renderOf(before.rows.find((b) => b.id === row.id)!);
+      if (row.id === "work/list")
+        expect(renderOf(row), row.id).toEqual([
+          ...((was as object[] | undefined) ?? []),
+          { text: "10 projects" },
+          { text: "4 of 10 projects" },
+          { text: "3 of 10 projects" },
+          { text: "2 of 10 projects" },
+        ]);
+      else expect(renderOf(row), `${row.id} render`).toEqual(was);
+    }
     const strip = (s: Sections) => ({
       ...s,
-      rows: s.rows.map(({ render: _render, ...r }) => ({
-        ...r,
-        built: r.ticket === "PRV-11" ? false : r.built,
-        route: r.route === "/preview/home" ? "/" : r.route,
-      })),
+      rows: s.rows
+        .map((row) => withoutRender(row))
+        .map((r) => ({
+          ...r,
+          built: r.ticket === "PRV-11" ? false : r.built,
+          route: r.route === "/preview/home" ? "/" : r.route,
+        })),
     });
     expect(strip(sections)).toEqual(strip(before));
     for (const row of before.rows.filter((r) => r.ticket === "PRV-11"))
@@ -954,7 +1083,10 @@ homeTest(
       expect(BUDGET_ROUTES).toContain(route);
       const { status, bytes } = await firstLoadJs(browser, baseURL!, route);
       expect(status, route).toBe(200);
-      expect(bytes, route).toBe(current[route]);
+      // The exact record binds PRV-11's own PR; a later PR is held to the
+      // inherited budget (3% over `current`) by the guards.
+      if ("range" in ownPr()) expect(bytes, route).toBe(current[route]);
+      else expect(bytes, route).toBeLessThanOrEqual(1.03 * current[route]);
     }
   }
 );
