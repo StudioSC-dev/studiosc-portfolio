@@ -1835,12 +1835,25 @@
         };
         // The elements signed copy rows drew (PRV-46), each by its key when
         // the drawn element is a key itself, or null: an ancestor's key
-        // would not move with the drawn text.
+        // would not move with the drawn text. The board runtime's bare
+        // interpolation wrapper (an unstyled inline span.sc-interp holding
+        // its parent's whole text) is no box of its own: its parent is
+        // the drawn element.
         const drawn = {};
+        const flat = (e) => e.textContent.replace(/\s+/g, " ").trim();
+        const interp = (e) =>
+          e.tagName === "SPAN" &&
+          e.classList.length === 1 &&
+          e.classList.contains("sc-interp") &&
+          !e.hasAttribute("style") &&
+          getComputedStyle(e).display === "inline" &&
+          !!e.parentElement &&
+          flat(e.parentElement) === flat(e);
         for (const el of document.querySelectorAll("[data-fidelity-render]")) {
           if (!els.some((r) => r === el || r.contains(el))) continue;
           if (excluded.some((x) => x === el || x.contains(el))) continue;
-          const own = keys.find((k) => k.el === el);
+          const bound = interp(el) ? el.parentElement : el;
+          const own = keys.find((k) => k.el === bound);
           drawn[el.getAttribute("data-fidelity-render")] = own ? own.key : null;
         }
         if (Object.keys(drawn).length) out.rows[row.id].drawn = drawn;

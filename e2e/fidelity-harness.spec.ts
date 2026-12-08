@@ -15690,6 +15690,48 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
         width
       );
       expect(lines(inSpan, spanSite)).toContain(none);
+      // The board runtime's bare interpolation wrapper is transparent: the
+      // keyed paragraph holding just it is the element drawn.
+      const interp = (inner: string, attrs = "", css = "") =>
+        p46Board(
+          browser,
+          P46_BOARD.replace(
+            '<p class="c">10 projects</p>',
+            `<p class="c">${inner.replace("%", `<span class="sc-interp"${attrs}>10 projects</span>`)}</p>`
+          ).replace("</style>", `${css}</style>`),
+          [row],
+          width
+        );
+      const bare = await interp("%");
+      expect(bare.rendered?.[0].key, "bound to the paragraph").toBe(key);
+      expect(lines(bare, await site())).toEqual([]);
+      expect(lines(bare, await site("margin-right:1px"))).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(new RegExp(`^${escapeRe(at)} key ${key} x: `)),
+        ])
+      );
+      // A styled, inline-block or otherwise classed wrapper has a box of
+      // its own, and a paragraph holding more text is not just the count:
+      // each still fails, by row.
+      for (const [why, html] of [
+        ["styled", await interp("%", ' style="color:red"')],
+        ["inline-block", await interp("%", "", ".sc-interp{display:inline-block}")],
+        ["more text", await interp("All %")],
+      ] as const) {
+        expect(html.rendered?.[0].key, why).toBeNull();
+        expect(lines(html, await site()), why).toContain(none);
+      }
+      const classed = await p46Board(
+        browser,
+        P46_BOARD.replace(
+          '<p class="c">10 projects</p>',
+          '<p class="c"><span class="sc-interp x">10 projects</span></p>'
+        ),
+        [row],
+        width
+      );
+      expect(classed.rendered?.[0].key, "another class").toBeNull();
+      expect(lines(classed, await site()), "another class").toContain(none);
     });
 
   test("a copy row draws only the text, and once", async ({ browser }) => {
