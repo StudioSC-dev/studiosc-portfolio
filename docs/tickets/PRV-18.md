@@ -79,3 +79,24 @@ PRV-18
      Every URL in `e2e/fixtures/urls.json` at the PR base keeps its status (a 308 still leads to a 200) and its
      shared navigation links; routes that later tickets build may still answer 404. T: `tells.spec.ts › changes
      stay within PRV-18 scope`.
+
+## Amendment, 2026-12-08 (orchestrator)
+
+Found while building the clean-up: today's tree could not pass AC2, AC3 and AC8 as written. This extends **Files**
+with exactly these edits and nothing else:
+
+- `e2e/design-tokens.spec.ts`: only the `--paper` `withoutRow` usage in "design system documentation covers the
+  scoped inventory", made to use any live alias, so it holds as aliases are deleted.
+- `docs/design-system.md`: only the Legacy aliases rows of deleted aliases (deletions).
+- `content/projects/central-command.mdx`: only the "→" on the live-app line (the words stay).
+- `components/blog/PostTeaser.tsx`: only its "→" text arrow, if it survives PRV-11.
+- `CLAUDE.md`: only the `Framer Motion` row of the stack table.
+- `app/globals.css`: besides deletions, one edit that is not a deletion: `scroll-behavior: smooth` moves from `html`
+  into `@media (prefers-reduced-motion: no-preference)`.
+
+AC2 detail: the card detector's grids made only of absolutely positioned images (Holly's pile, prints stacked on one
+another) are not card grids and are skipped.
+
+- **AC9:** with reduced motion emulated, `html` computes `scroll-behavior: auto`; with no preference it computes
+  `smooth`. T: `tells.spec.ts › smooth scrolling is off under reduced motion`.
+- AC8's scope test allows exactly the edits above.
