@@ -149,6 +149,7 @@ import {
   renderedFor,
   renderedPlan,
   renderedSelector,
+  loopSelectorProblem,
   rowsOmittedFor,
   rowsOmittedProblem,
   type BoardTheme,
@@ -15664,10 +15665,31 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
         [row],
         width
       );
+      const none = `${at} copy render D31: expected a key element holding just "4 projects", got none: the element drawn is no key of its own (its edges cannot be compared exactly)`;
       expect(unkeyed.rendered?.[0].key).toBeNull();
-      expect(lines(unkeyed, await site())).toContain(
-        `${at} copy render D31: expected a key element holding just "4 projects", got none: the drawn text is in no key element of its own (its edges cannot be compared exactly)`
+      expect(lines(unkeyed, await site())).toContain(none);
+      // An unkeyed span inside a keyed paragraph: the paragraph's box would
+      // not move with the span, so it is not borrowed; the row fails.
+      const span = (count: string) =>
+        `<p class="c"><span style="display:inline-block">${count}</span></p>`;
+      const inSpan = await p46Board(
+        browser,
+        P46_BOARD.replace('<p class="c">10 projects</p>', span("10 projects")),
+        [row],
+        width
       );
+      expect(inSpan.rendered?.[0].key).toBeNull();
+      const spanSite = await p46Capture(
+        browser,
+        p46Html("4 projects", [{ pv: 100 }, { pv: 100 }, { pv: 100 }, { pv: 100 }])
+          .replace('<p class="c">4 projects</p>', span("4 projects"))
+          .replace("</style>", ".c span{margin-left:1px}</style>"),
+        "site",
+        {},
+        undefined,
+        width
+      );
+      expect(lines(inSpan, spanSite)).toContain(none);
     });
 
   test("a copy row draws only the text, and once", async ({ browser }) => {
@@ -15858,9 +15880,12 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
       p46Site(4, 160, [{}, {}, { pvStyle: "width:240px" }]),
       /frame D28\.3/
     );
-    await has(
-      p46Site(4, 160, [{ pvStyle: "margin-top:12px" }]),
-      /frame D28\.1|heading|control/
+    // A frame's top edge: its own line, and the gap before it.
+    expect(await lines(p46Site(4, 160, [{ pvStyle: "margin-top:12px" }]))).toEqual(
+      expect.arrayContaining([
+        "s [default, 1440, light] frame D28.1 y: expected 137, got 149",
+        "s [default, 1440, light] gap text:0 to frame D28.1: expected 37, got 49",
+      ])
     );
     // A hidden frame on the site is not a frame: one too few.
     await has(
@@ -15879,10 +15904,11 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
       ])
     );
     // Frames of one row that overlap each other.
-    await has(
-      p46Site(4, 160, [{}, { pvStyle: "margin-top:-200px" }]),
-      /overlapping|frame D28/
-    );
+    expect(
+      await lines(p46Site(4, 160, [{}, { pvStyle: "margin-top:-200px" }]))
+    ).toEqual([
+      "s [default, 1440, light] frame D28.2 built: expected an element no other frame row's element holds, is in or overlaps, got a box overlapping the box of frame D28.1",
+    ]);
     // A key across a frame's height that is not its ancestor.
     await has(
       p46Html(
@@ -16089,6 +16115,34 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
     expect(renderedSelector("[data-x='>'] > sc-for > li")).toBe(
       "[data-x='>'] > li"
     );
+    // A selector list with an sc-for step in any branch is refused, by
+    // row, and never recorded; one without, or a comma inside an
+    // argument, is read as before.
+    for (const board of [
+      "sc-for > .a, sc-for > .b",
+      ".a, sc-for > .b",
+      "ol > sc-for > li > .pv,ol > li > h2",
+    ]) {
+      expect(loopSelectorProblem(board), board).toBe(
+        `${board} is a selector list with an sc-for step: write one selector`
+      );
+      expect(
+        listFramesFor(
+          activeDeviations([{ ...P46_FRAME, board }], []),
+          [P46_ROW],
+          P46_WHERE
+        ),
+        board
+      ).toEqual([]);
+    }
+    for (const board of [
+      "ol > sc-for > li > .pv",
+      ".a, .b",
+      "ol > sc-for > li:is(.a, .b)",
+      'ol > sc-for > li[data-x="a,b"]',
+      ".sc-for-x, .b",
+    ])
+      expect(loopSelectorProblem(board), board).toBeNull();
     // The frame recorded is the one the signed value names.
     const board = p46Html("10 projects", [
       { pv: 100 },
@@ -16959,6 +17013,73 @@ test.describe("PRV-46 list frames and a copy row through regen and the check", (
         ["fx/p46-page", "fx/p46", "fx/p46-next"].map(
           (r) =>
             `${at(r, "default")}copy render: expected a reference drawn with no copy row, got drawn with C1 in fx/p46 (9 projects as 2 projects) (run boards:regen)`
+        )
+      );
+      // The copy row edited: stale in every section checked from it.
+      expect(
+        (
+          await check(light, {
+            deviations: [FX46_FRAME, { ...FX46_COPY, built: "3 projects" }],
+          })
+        ).filter((l) => l.includes("copy render"))
+      ).toEqual(
+        ["fx/p46-page", "fx/p46", "fx/p46-next"].map(
+          (r) =>
+            `${at(r, "default")}copy render: expected a reference drawn with C1 in fx/p46 (9 projects as 3 projects), got drawn with C1 in fx/p46 (9 projects as 2 projects) (run boards:regen)`
+        )
+      );
+      // Newly signed where the reference was not drawn with it (the dark
+      // theme): stale there too.
+      expect(
+        (
+          await check(
+            { ...light, themes: ["dark"] },
+            {
+              deviations: [
+                FX46_FRAME,
+                { ...FX46_COPY, theme: ["light", "dark"] },
+              ],
+            }
+          )
+        ).filter((l) => l.includes("copy render"))
+      ).toEqual(
+        ["fx/p46-page", "fx/p46", "fx/p46-next"].map(
+          (r) =>
+            `${r} [default, 1440, dark] copy render: expected a reference drawn with C1 in fx/p46 (9 projects as 2 projects), got drawn with no copy row (run boards:regen)`
+        )
+      );
+      // A single frame row in another section of the page: refused, with
+      // the list's, naming both.
+      const single: Deviation = {
+        ...FX46_FRAME,
+        id: "F3",
+        section: ["fx/p46-page"],
+        board: ".p46-lead",
+        built: ".p46-lead",
+      };
+      const mixed = (
+        await check(light, { deviations: [FX46_FRAME, FX46_COPY, single] })
+      ).filter((l) => / frame F[13] board: /.test(l));
+      const both3 =
+        "expected no list frame row and single frame row in different sections of one page (the single frame's board ancestry is not recorded), got F1 in fx/p46; F1 in fx/p46-next; F3 in fx/p46-page";
+      expect(mixed.sort()).toEqual(
+        [
+          `${at("fx/p46", "default")}frame F1 board: ${both3}`,
+          `${at("fx/p46-next", "default")}frame F1 board: ${both3}`,
+          `${at("fx/p46-page", "default")}frame F3 board: ${both3}`,
+        ].sort()
+      );
+      // A selector list with an sc-for step: refused, by row.
+      const list = "ol > sc-for > li > .p46-pv, ol > sc-for > li > h3";
+      const comma = (
+        await check(light, {
+          deviations: [{ ...FX46_FRAME, board: list }, FX46_COPY],
+        })
+      ).filter((l) => / frame F1 board: /.test(l));
+      expect(comma).toEqual(
+        ["fx/p46", "fx/p46-next"].map(
+          (r) =>
+            `${at(r, "default")}frame F1 board: expected one selector, with no top-level comma, under an sc-for step, got ${list} is a selector list with an sc-for step: write one selector`
         )
       );
       // A second frame row beside the list's: refused, naming both.

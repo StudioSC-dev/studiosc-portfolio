@@ -558,7 +558,7 @@ export function drawnKeys(
     if (!r.key) {
       fail(
         `a key element holding just "${r.to}"`,
-        "none: the drawn text is in no key element of its own (its edges cannot be compared exactly)"
+        "none: the element drawn is no key of its own (its edges cannot be compared exactly)"
       );
       continue;
     }

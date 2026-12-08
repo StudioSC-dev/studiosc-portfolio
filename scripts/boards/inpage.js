@@ -1752,7 +1752,7 @@
      * exactly one, its text one text node, and no row may have drawn it
      * already. That text node alone becomes the entry's `to`, so every
      * element inside it stays, and the element is marked with the row's id
-     * (`data-fidelity-render`), which measure() reports by key. Throws,
+     * (`data-fidelity-render`), which measure() reports by its own key. Throws,
      * naming the entry, otherwise.
      */
     render(spec) {
@@ -1833,23 +1833,15 @@
           order: 0,
           shows: showsOf(els, excluded),
         };
-        // The elements signed copy rows drew (PRV-46), each by the key that
-        // holds its text and nothing else, or null when no key does.
+        // The elements signed copy rows drew (PRV-46), each by its key when
+        // the drawn element is a key itself, or null: an ancestor's key
+        // would not move with the drawn text.
         const drawn = {};
         for (const el of document.querySelectorAll("[data-fidelity-render]")) {
           if (!els.some((r) => r === el || r.contains(el))) continue;
           if (excluded.some((x) => x === el || x.contains(el))) continue;
-          const text = (e) => e.textContent.replace(/\s+/g, " ").trim();
-          const hit = keys.filter(
-            (k) =>
-              (k.el === el || k.el.contains(el)) && text(k.el) === text(el)
-          );
-          const inner = hit.find(
-            (k) => !hit.some((o) => o !== k && k.el.contains(o.el))
-          );
-          drawn[el.getAttribute("data-fidelity-render")] = inner
-            ? inner.key
-            : null;
+          const own = keys.find((k) => k.el === el);
+          drawn[el.getAttribute("data-fidelity-render")] = own ? own.key : null;
         }
         if (Object.keys(drawn).length) out.rows[row.id].drawn = drawn;
         if (row.frames && row.frames.length)

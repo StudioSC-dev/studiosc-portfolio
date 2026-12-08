@@ -88,6 +88,7 @@ import {
   boardMarks,
   boardThemes,
   hiddenFor,
+  loopSelectorProblem,
   pendingFor,
   plannedCaptures,
   rowStates,
@@ -1128,6 +1129,21 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
         for (const r of g.rows) {
           const f = frameRowsFor(active, r.id, where);
           if (!f.length) continue;
+          // A selector list with an sc-for step (PRV-46) is refused, by row,
+          // and the section is compared without frames.
+          const unread = f.filter((d) => loopSelectorProblem(d.board));
+          if (unread.length) {
+            for (const d of unread)
+              failures.push({
+                section: r.id,
+                ...where,
+                property: `frame ${d.id} board`,
+                expected:
+                  "one selector, with no top-level comma, under an sc-for step",
+                actual: loopSelectorProblem(d.board)!,
+              });
+            continue;
+          }
           const recs = f.flatMap((d) => {
             const rec = (ref.framed ?? []).find(
               (x) => x.id === d.id && x.section === r.id
@@ -1168,6 +1184,37 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           for (const [id, at] of expanded.at)
             listFrame.set(`${r.id}|${id}`, at);
           framing.set(r.id, expanded.rows);
+        }
+        // A single frame row in another section of a page with a list frame
+        // row (PRV-46) is refused, naming both: regen records the list's
+        // board ancestry but not the single frame's, so a frame of one could
+        // hold the other's with the boxes apart, and nothing would show it.
+        const singles = [...framing].filter(([id]) => !listRec.has(id));
+        if (listRec.size && singles.length) {
+          const lists = [...listRec].map(([id, rec]) => ({ id, row: rec.id }));
+          const named = [
+            ...lists.map((l) => `${l.row} in ${l.id}`),
+            ...singles.map(
+              ([id, rows]) => `${rows.map((d) => d.id).join(", ")} in ${id}`
+            ),
+          ].join("; ");
+          const refuse = (section: string, id: string) =>
+            failures.push({
+              section,
+              ...where,
+              property: `frame ${id} board`,
+              expected:
+                "no list frame row and single frame row in different sections of one page (the single frame's board ancestry is not recorded)",
+              actual: named,
+            });
+          for (const l of lists) refuse(l.id, l.row);
+          for (const [id, rows] of singles)
+            for (const d of rows) refuse(id, d.id);
+          for (const l of lists) {
+            framing.delete(l.id);
+            listRec.delete(l.id);
+          }
+          for (const [id] of singles) framing.delete(id);
         }
         // The rows rows in force here (PRV-35), by row: each lets the
         // site's list hold posts the board does not draw.

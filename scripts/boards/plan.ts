@@ -288,6 +288,45 @@ export const renderedPlan = (hides: Hide[]): RenderedRecord[] =>
  * runtime expands each `sc-for` into its rows, so no `sc-for` element is in
  * the rendered DOM, and its step is dropped.
  */
+/**
+ * Why a frame row's board value cannot be read as a list (PRV-46), or null:
+ * a selector list (a top-level comma) with an `sc-for` step in it. Each
+ * branch would need its own rewrite, and a branch left with its `sc-for`
+ * step would match nothing on the rendered board, so a list could be
+ * recorded short. Refused, by row, rather than rewritten.
+ */
+export function loopSelectorProblem(board: string): string | null {
+  // The selector with every quoted value, attribute selector and
+  // pseudo-class argument blanked: only its top level is left.
+  let top = "";
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < board.length; i++) {
+    const c = board[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+      top += " ";
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      top += " ";
+    } else if (c === "\\") {
+      i++;
+      top += "  ";
+    } else if (c === "[" || c === "(") {
+      depth++;
+      top += " ";
+    } else if (c === "]" || c === ")") {
+      depth--;
+      top += " ";
+    } else top += depth === 0 ? c : " ";
+  }
+  if (!top.includes(",")) return null;
+  return /(^|[\s>+~,])sc-for(?![\w-])/.test(top)
+    ? `${board} is a selector list with an sc-for step: write one selector`
+    : null;
+}
+
 export function renderedSelector(board: string): string {
   // The child combinators at the top level: never one inside a quoted
   // value, an attribute selector or a pseudo-class's argument.
@@ -338,6 +377,8 @@ export function listFramesFor(
       .filter(
         (d) =>
           d.property === "frame" &&
+          // A board value the check refuses is never recorded.
+          !loopSelectorProblem(d.board) &&
           d.section.includes(row.id) &&
           d.state.includes(where.state) &&
           d.width.includes(where.width) &&

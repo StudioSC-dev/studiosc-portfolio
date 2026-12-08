@@ -300,7 +300,7 @@ export interface RowMeasure {
   listCopy?: string;
   /**
    * Board, never in spec.json: the elements signed copy rows drew (PRV-46),
-   * by row id, as the key holding just that text, or null when none does.
+   * by row id, as the key that element is, or null when it is no key.
    */
   drawn?: Record<string, string | null>;
 }
@@ -359,9 +359,9 @@ export interface RenderedRecord {
   text: string;
   to: string;
   /**
-   * The key the drawn text is (the key holding just that text), or null
-   * when none is; its left edge and width are compared exactly. Recorded by
-   * the capture, never planned.
+   * The key the drawn element is, or null when it is no key (an ancestor's
+   * key is never used); its left edge and width are compared exactly.
+   * Recorded by the capture, never planned.
    */
   key?: string | null;
 }
