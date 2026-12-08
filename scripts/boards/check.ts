@@ -39,6 +39,7 @@ import {
   compareMotion,
   compareReducedMotion,
   compareRow,
+  controlRefusal,
   foldCapture,
   frameOverlaps,
   themeDiffers,
@@ -981,7 +982,8 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
     const rms = only.rm === undefined ? [false, true] : [only.rm];
     // The states a control is checked from and into here, by row: a frame
     // row is refused in them (PRV-34 final round, rule 1), so what is left
-    // out of a frame never feeds a control.
+    // out of a frame never feeds a control, unless no frame there folds
+    // anything (controlRefusal, PRV-46).
     const controlled = new Map<string, Map<string, string>>();
     if (rms.includes(false))
       for (const into of states) {
@@ -1301,11 +1303,9 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
                 ? `the board hides ${hides.map((h) => h.selector).join(", ")}`
                 : null;
           const refusals: Refusal[] = [];
+          // Lifted where no frame here folds anything (PRV-46).
           if (!rm && controlled.get(id)?.has(state))
-            refusals.push({
-              expected: "a section and state no control is checked in",
-              actual: controlled.get(id)!.get(state)!,
-            });
+            refusals.push(controlRefusal(controlled.get(id)!.get(state)!));
           // A dark capture holds a frame row only where the toggle changed
           // colours alone (PRV-34 final round, rule 4).
           if (g.theme === "dark") {

@@ -37,11 +37,14 @@ import {
   applyToReference,
   boardTitles,
   cappedContent,
+  compareControl,
   compareFrames,
   compareLayout,
   compareMotion,
   compareRow,
+  controlRefusal,
   describe as describeFailure,
+  flatFrames,
   foldCapture,
   frameOverlap,
   frameOverlaps,
@@ -59,6 +62,7 @@ import {
   stillDiffers,
   type Failure,
   type Listed,
+  type Refusal,
   type Where,
 } from "../scripts/boards/compare";
 import {
@@ -15937,5 +15941,347 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
         git(["show", `${sha}:scripts/boards/compare.ts`])
       )?.[0];
     expect(tol(head)).toBe(tol(base));
+  });
+});
+
+// --- PRV-46 amendment: zero-fold frame rows ---------------------------------
+
+/** D28 as a list frame row in a control state pair: All, then Apps. */
+const P46_PAIR_ROW: Deviation = { ...P46_FRAME, state: ["default", "apps"] };
+const P46_APPS: Where = { state: "apps", width: "1440", theme: "light" };
+/** What the site's preview frames hold: a screenshot's stand-in. */
+const P46_SHOT = "<span>Screenshot of the project</span>";
+interface P46GridOpts {
+  /** Each card's frame height; four cards. */
+  pv?: number[];
+  /** What every frame holds (the board's "Preview to come" by default). */
+  inFrame?: string;
+  /** The filter pressed: 0 All, 1 Apps. */
+  pressed?: 0 | 1;
+  /** Inline style for card i's heading, its link, its frame. */
+  hStyle?: Record<number, string>;
+  aStyle?: Record<number, string>;
+  pvStyle?: Record<number, string>;
+}
+/**
+ * A work list as D28 draws it: filter links over a list of cards, each a
+ * preview frame with its heading and link beside it.
+ */
+const p46Grid = (o: P46GridOpts = {}): string => {
+  const pressed = o.pressed ?? 0;
+  const current = (i: number) => (pressed === i ? ' aria-current="page"' : "");
+  return (
+    "<style>body{margin:0;font:16px/24px sans-serif}#s{width:800px;padding:20px}" +
+    "h1{margin:0;font:700 40px/48px serif}nav a{margin-right:12px}" +
+    "ol{list-style:none;margin:16px 0 0;padding:0}" +
+    "li{display:grid;grid-template-columns:200px 1fr;column-gap:16px;padding:20px 0;border-top:1px solid #ccc}" +
+    ".pv{background:#ddd;width:200px;overflow:hidden}h2{margin:0;font:600 22px/30px serif}</style>" +
+    `<section id="s"><h1>Every project</h1><nav><a href="/work"${current(0)}>All</a>` +
+    `<a href="/work?k=apps"${current(1)}>Apps</a></nav><ol>` +
+    (o.pv ?? [100, 100, 100, 100])
+      .map(
+        (h, i) =>
+          `<li><div class="pv" aria-hidden="true" style="height:${h}px;${o.pvStyle?.[i] ?? ""}">` +
+          `${o.inFrame ?? "<span>Preview to come</span>"}</div>` +
+          `<div><h2 style="${o.hStyle?.[i] ?? ""}">Card ${i + 1}</h2>` +
+          `<a href="/work/${i}" style="${o.aStyle?.[i] ?? ""}">Open</a></div></li>`
+      )
+      .join("") +
+    "</ol></section>"
+  );
+};
+/**
+ * One state of the list compared as the check compares it: the board's
+ * frames recorded and paired with the site's, resolved with the refusals
+ * given, and the section compared without its frames where they resolve,
+ * as it is otherwise.
+ */
+async function p46State(
+  browser: Browser,
+  board: string,
+  site: string,
+  where: Where,
+  refusals: Refusal[]
+) {
+  const ref = await p46Board(browser, board, [P46_PAIR_ROW]);
+  const rec = ref.framed?.[0];
+  if (!rec) throw new Error("no frames recorded");
+  const { rows, at } = listFrameRows(P46_PAIR_ROW, rec);
+  const cap = await p46Capture(browser, site, "site", {}, (q) =>
+    q.map((x) => ({
+      ...x,
+      frames: rows.map((r) => ({
+        id: r.id,
+        selector: r.built,
+        ...at.get(r.id),
+      })),
+    }))
+  );
+  const b = ref.rows.s!;
+  const s = cap.rows.s!;
+  const still = listedStill(b, P46_PAIR_ROW.id, rec);
+  const resolve = (r: Refusal[]) =>
+    resolveFrames("s", where, rows, b, still, s, null, [], r);
+  const resolved = resolve(refusals);
+  const f = resolved.frames.length
+    ? framedRows(resolved.frames, b, still, s)
+    : null;
+  const lines = [
+    ...resolved.failures,
+    ...compareRow("s", where, f?.board ?? b, f?.site ?? s),
+    ...(f ? compareFrames("s", where, resolved.frames) : []),
+  ].map(describeFailure);
+  return {
+    lines,
+    ref: b,
+    site: s,
+    flat: flatFrames(rows, b, still, s),
+    resolve,
+  };
+}
+const P46_FROM = "the control check into apps starts here";
+const P46_INTO = "the control check into apps ends here";
+/**
+ * The pair All to Apps: each state with the control refusal, as the check
+ * passes it there, and the control check between them.
+ */
+async function p46PairLines(
+  browser: Browser,
+  board: [string, string],
+  site: [string, string]
+): Promise<string[]> {
+  const from = await p46State(browser, board[0], site[0], P46_WHERE, [
+    controlRefusal(P46_FROM),
+  ]);
+  const into = await p46State(browser, board[1], site[1], P46_APPS, [
+    controlRefusal(P46_INTO),
+  ]);
+  return [
+    ...from.lines,
+    ...into.lines,
+    ...compareControl(
+      "s",
+      P46_APPS,
+      '"Apps"',
+      [from.ref, into.ref],
+      [from.site, into.site]
+    ).map(describeFailure),
+  ];
+}
+const P46_PAIR_BOARD: [string, string] = [
+  p46Grid(),
+  p46Grid({ pressed: 1 }),
+];
+/** The site as D28 needs it: each preview frame exactly the board's box. */
+const p46PairSite = (
+  from: P46GridOpts = {},
+  into: P46GridOpts = {}
+): [string, string] => [
+  p46Grid({ inFrame: P46_SHOT, ...from }),
+  p46Grid({ inFrame: P46_SHOT, pressed: 1, ...into }),
+];
+
+test.describe("PRV-46 zero-fold frame rows", () => {
+  test.beforeEach(() => chromiumOnly());
+
+  /** The baseline every plant starts from: zero fold, beside headings, passes. */
+  const baseline = async (browser: Browser) =>
+    expect(
+      await p46PairLines(browser, P46_PAIR_BOARD, p46PairSite()),
+      "zero-fold baseline"
+    ).toEqual([]);
+
+  test("a zero-fold frame beside a heading in a control state pair passes", async ({
+    browser,
+  }) => {
+    // The site's frames hold a screenshot, the board's "Preview to come";
+    // every box is the board's. Both states are controlled, and each card's
+    // heading and link sit beside its frame.
+    await baseline(browser);
+    const s = await p46State(
+      browser,
+      P46_PAIR_BOARD[0],
+      p46PairSite()[0],
+      P46_WHERE,
+      [controlRefusal(P46_FROM)]
+    );
+    expect(s.flat).toBe(true);
+    // Without the row the frames' contents differ.
+    expect(compareRow("s", P46_WHERE, s.ref, s.site).length).toBeGreaterThan(
+      0
+    );
+    // One frame on one element, a key beside it, the same box both sides.
+    const row = { ...FRAME_ROW, section: ["s"] };
+    const beside = synthRow(
+      [0, 0, 300, 400],
+      [
+        synthKey("frame:0", [0, 100, 150, 200], true),
+        synthKey("text:0", [160, 150, 140, 200]),
+        synthKey("text:1", [0, 320, 100, 20]),
+      ]
+    );
+    const still = synthStill(beside, { F1: ["frame:0", [0, 100, 150, 200]] });
+    expect(framedLines(row, beside, still, still)).toEqual([]);
+  });
+
+  test("a zero-fold frame 1 px taller on the site is refused by name", async ({
+    browser,
+  }) => {
+    await baseline(browser);
+    const site = p46PairSite({ pv: [101, 100, 100, 100] })[0];
+    const s = await p46State(browser, P46_PAIR_BOARD[0], site, P46_WHERE, [
+      controlRefusal(P46_FROM),
+    ]);
+    expect(s.flat).toBe(false);
+    // Rule 1 refuses every frame of the list, by name.
+    expect(s.lines).toEqual(
+      expect.arrayContaining(
+        [1, 2, 3, 4].map(
+          (n) =>
+            `s [default, 1440, light] frame D28.${n}: expected a section and state no control is checked in, got ${P46_FROM}`
+        )
+      )
+    );
+    // Out of a control state the beside-key rule refuses it.
+    expect(s.resolve([]).failures.map(describeFailure)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /^s \[default, 1440, light\] frame D28\.1 built: expected no key across the frame's height but its ancestors, got heading:1 spans /
+        ),
+      ])
+    );
+    // Shorter by a pixel too.
+    const short = await p46State(
+      browser,
+      P46_PAIR_BOARD[0],
+      p46PairSite({ pv: [100, 100, 100, 99] })[0],
+      P46_WHERE,
+      [controlRefusal(P46_FROM)]
+    );
+    expect(short.lines).toContain(
+      `s [default, 1440, light] frame D28.4: expected a section and state no control is checked in, got ${P46_FROM}`
+    );
+  });
+
+  test("a moved control beside a zero-fold frame still fails its control check", async ({
+    browser,
+  }) => {
+    await baseline(browser);
+    // Card 2's link, beside its frame, 3px to the right in the Apps state.
+    expect(
+      await p46PairLines(
+        browser,
+        P46_PAIR_BOARD,
+        p46PairSite({}, { aStyle: { 1: "position:relative;left:3px" } })
+      )
+    ).toEqual([
+      expect.stringMatching(
+        /^s \[apps, 1440, light\] key control:3 x: expected [\d.]+, got [\d.]+$/
+      ),
+    ]);
+    // The filter that does not press Apps on the site.
+    expect(
+      await p46PairLines(
+        browser,
+        P46_PAIR_BOARD,
+        p46PairSite({}, { pressed: 0 })
+      )
+    ).toEqual([
+      's [apps, 1440, light] control pressed: expected "Apps" presses another control (board: All to Apps), got it stays All',
+    ]);
+  });
+
+  test("a control inside a zero-fold frame still fails", async ({
+    browser,
+  }) => {
+    await baseline(browser);
+    const visit = '<a href="/work/x">Visit</a>';
+    for (const [board, site] of [
+      [P46_PAIR_BOARD[0], p46Grid({ inFrame: visit })],
+      [p46Grid({ inFrame: visit }), p46PairSite()[0]],
+    ]) {
+      const s = await p46State(browser, board, site, P46_WHERE, [
+        controlRefusal(P46_FROM),
+      ]);
+      expect(s.flat).toBe(false);
+      expect(s.lines).toContain(
+        `s [default, 1440, light] frame D28.1: expected a section and state no control is checked in, got ${P46_FROM}`
+      );
+    }
+  });
+
+  test("a heading beside a zero-fold frame that moves is compared unfolded", async ({
+    browser,
+  }) => {
+    await baseline(browser);
+    // A key's tolerance is 2px (TOLERANCE.key, unchanged): one pixel past
+    // it, card 2's heading beside its frame is reported, and only it.
+    const moved = await p46PairLines(
+      browser,
+      P46_PAIR_BOARD,
+      p46PairSite({ hStyle: { 1: "position:relative;top:3px" } })
+    );
+    expect(moved).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /^s \[default, 1440, light\] key heading:2 y: expected [\d.]+, got [\d.]+$/
+        ),
+      ])
+    );
+    expect(moved.every((l) => l.includes("heading:2"))).toBe(true);
+    // At the tolerance it holds, as any key does.
+    expect(
+      await p46PairLines(
+        browser,
+        P46_PAIR_BOARD,
+        p46PairSite({ hStyle: { 1: "position:relative;top:2px" } })
+      )
+    ).toEqual([]);
+  });
+
+  test("no refusal or tolerance changes outside the zero-fold case", async ({
+    browser,
+  }) => {
+    // Every case that folds, or holds a control in a frame, or whose frame
+    // is off the board's box: the control refusal resolves exactly as the
+    // refusal did before (no foldOnly), failures and frames alike.
+    const plain: Refusal = {
+      expected: "a section and state no control is checked in",
+      actual: P46_FROM,
+    };
+    expect(controlRefusal(P46_FROM)).toEqual({ ...plain, foldOnly: true });
+    const cases: [string, string][] = [
+      ["1 px taller", p46PairSite({ pv: [101, 100, 100, 100] })[0]],
+      ["1 px shorter", p46PairSite({ pv: [100, 99, 100, 100] })[0]],
+      ["60 px taller", p46PairSite({ pv: [160, 160, 160, 160] })[0]],
+      [
+        "3 px right",
+        p46PairSite({ pvStyle: { 2: "position:relative;left:3px" } })[0],
+      ],
+      ["a control inside", p46Grid({ inFrame: '<a href="/x">Visit</a>' })],
+    ];
+    for (const [name, site] of cases) {
+      const s = await p46State(browser, P46_PAIR_BOARD[0], site, P46_WHERE, [
+        controlRefusal(P46_FROM),
+      ]);
+      expect(s.flat, name).toBe(false);
+      expect(s.resolve([controlRefusal(P46_FROM)]), name).toEqual(
+        s.resolve([plain])
+      );
+      expect(s.resolve([]).frames, `${name}: refused without one`).toEqual(
+        []
+      );
+    }
+    // The tolerances are PRV-22's.
+    expect(TOLERANCE).toEqual({
+      sectionX: 2,
+      sectionWidth: 2,
+      sectionHeight: 4,
+      key: 2,
+      gap: 2,
+      lineHeight: 0.5,
+      tracking: 0.005,
+      duration: 0.25,
+    });
   });
 });

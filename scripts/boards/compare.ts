@@ -468,6 +468,64 @@ export const keyRowsFor = (
 export interface Refusal {
   expected: string;
   actual: string;
+  /**
+   * Lifted where every frame row of the section here folds nothing
+   * (flatFrames, PRV-46): the refusal guards only what a fold could hide.
+   */
+  foldOnly?: boolean;
+}
+
+/**
+ * The control refusal (PRV-34 final round, rule 1): a section and state a
+ * control comparison starts from or ends in takes no frame row, unless no
+ * frame there folds anything (PRV-46).
+ */
+export const controlRefusal = (actual: string): Refusal => ({
+  expected: "a section and state no control is checked in",
+  actual,
+  foldOnly: true,
+});
+
+/**
+ * Whether every frame row of a section here folds nothing (PRV-46): each
+ * matches one shown element on each side, the two boxes have exactly the
+ * same height (the fold, site less board, is 0) and the same left edge, top
+ * edge and width as compareFrames compares them, and no control key is the
+ * frame or inside it on either side. Every position is then compared as
+ * measured, so the control refusal and the beside-key rule, which guard
+ * what a fold could hide, do not apply; the rows still leave out what is
+ * inside the frames. A fold of any size, a frame that does not resolve, or
+ * a control in a frame keeps both, exactly as before.
+ */
+export function flatFrames(
+  rows: Deviation[],
+  ref: RowMeasure | null,
+  still: RowMeasure | null,
+  site: RowMeasure | null
+): boolean {
+  if (!rows.length || !ref || !still || !site) return false;
+  const control = (k: string | null | undefined) =>
+    !!k && k.startsWith("control:");
+  return rows.every((d) => {
+    const b = still.frames?.[d.id];
+    const s = site.frames?.[d.id];
+    if (!b || !s || b.count !== 1 || s.count !== 1 || s.of !== undefined)
+      return false;
+    if (b.hidden || s.hidden || !s.box) return false;
+    // The board's box as resolveFrames takes it: its key's in the
+    // reference, or a list's recorded frame.
+    const board = b.key
+      ? ref.keys.find((k) => k.key === b.key)?.box
+      : b.listed !== undefined
+        ? b.box
+        : undefined;
+    if (!board || board[3] !== s.box[3]) return false;
+    if (![0, 1, 2].every((i) => within(board[i], s.box![i], TOLERANCE.key)))
+      return false;
+    return ![b.key, ...(b.inner ?? []), s.key, ...(s.inner ?? [])].some(
+      control
+    );
+  });
 }
 
 /** A frame row resolved on both sides: one element each. */
@@ -686,7 +744,9 @@ export function listedStill(
  * frame in the markup inside it in the reference too, and no deviation here
  * naming a key by its number (`keyed`, keyRowsFor), and no other reason
  * to refuse it here (`refusals`). Every failure names the frame row. A section any frame row of which fails is
- * compared as if no frame row applied.
+ * compared as if no frame row applied. Where every frame row here folds
+ * nothing (flatFrames, PRV-46), the refusals marked `foldOnly` and the
+ * beside-key rule do not apply.
  */
 export function resolveFrames(
   section: string,
@@ -715,6 +775,9 @@ export function resolveFrames(
     : still
       ? stillDiffers(ref, still)
       : "the board does not draw the section";
+  // No frame here folds anything (PRV-46): positions are compared as
+  // measured, with nothing for these guards to guard.
+  const flat = flatFrames(rows, ref, still, site);
   for (const d of rows) {
     const b = ref ? still?.frames?.[d.id] : undefined;
     const s = site?.frames?.[d.id];
@@ -723,6 +786,7 @@ export function resolveFrames(
     let ok = true;
     // A scenario the frame row is not made for: refused, by name.
     for (const r of refusals) {
+      if (flat && r.foldOnly) continue;
       failures.push({
         section,
         ...where,
@@ -877,12 +941,14 @@ export function resolveFrames(
       );
       return true;
     };
-    const besideBoard = besideOn("board", ref!.keys, boardKey.box, {
-      ...b!,
-      key: boardKey.key,
-    });
-    const besideSite = besideOn("built", site!.keys, s!.box!, s!);
-    if (besideBoard || besideSite) continue;
+    if (!flat) {
+      const besideBoard = besideOn("board", ref!.keys, boardKey.box, {
+        ...b!,
+        key: boardKey.key,
+      });
+      const besideSite = besideOn("built", site!.keys, s!.box!, s!);
+      if (besideBoard || besideSite) continue;
+    }
     frames.push({
       id: d.id,
       boardKey: boardKey.key,
