@@ -875,6 +875,14 @@ test("unsupported local photos fail the build", async ({}, testInfo) => {
       'thumbnail: "/img/nobody"',
       "/img/nobody",
     ],
+    // A photo in a case's own text, drawn through next/image: the site-wide
+    // loader serves no local path at all, committed variants or not.
+    [
+      "content/projects/portfolio-site.mdx",
+      /\s*$/,
+      "\n\n![Seth](/img/seth)\n",
+      "/img/seth",
+    ],
   ] as const;
   for (const [file, from, to, source] of fixtures) {
     const dir = copyRepo("unsupported");
