@@ -9228,17 +9228,20 @@ test.describe("fidelity harness", () => {
     );
     expect(elsewhere.omitted).toEqual([]);
     expect(elsewhere.lines.length).toBeGreaterThan(0);
-    // AC5: the committed register signs no rows-omitted row, so no
-    // committed board's plan leaves a row out.
-    const real = loadBoards(BOARDS);
-    let planned = 0;
-    for (const [board, pin] of Object.entries(real.manifest.boards))
-      for (const b of boardThemes(real.sections, board, pin.width))
-        for (const p of plannedCaptures(real.sections, b, real)) {
-          planned++;
-          expect(omits(p.hide), `${board} ${p.key}`).toEqual([]);
-        }
-    expect(planned).toBeGreaterThan(0);
+    // AC5: on PRV-43's own PR, the committed register signs no
+    // rows-omitted row, so no committed board's plan leaves a row out.
+    // Later PRs sign such rows (D29, D30), so the check is PRV-43's alone.
+    if (onPrv43(prRange())) {
+      const real = loadBoards(BOARDS);
+      let planned = 0;
+      for (const [board, pin] of Object.entries(real.manifest.boards))
+        for (const b of boardThemes(real.sections, board, pin.width))
+          for (const p of plannedCaptures(real.sections, b, real)) {
+            planned++;
+            expect(omits(p.hide), `${board} ${p.key}`).toEqual([]);
+          }
+      expect(planned).toBeGreaterThan(0);
+    }
   });
 
   test("a rows-omitted row cannot hide a real difference", async ({
@@ -12594,6 +12597,14 @@ async function cappedLines(
  * draw theirs: its name links to its page, a credit links to a person (no
  * entry of the data), and a case-study link names its page again.
  */
+const PRV43_TICKET = "docs/tickets/PRV-43.md";
+
+/** Whether the run is PRV-43's PR: its head adds the ticket. */
+const onPrv43 = (range: PrRange | null) =>
+  !!range &&
+  !existsAt(range.base, PRV43_TICKET) &&
+  existsAt(range.head, PRV43_TICKET);
+
 interface OmitProject {
   slug: string;
   name: string;
