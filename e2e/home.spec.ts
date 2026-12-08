@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
-  test as base,
   expect,
   type Browser,
   type Page,
@@ -21,7 +20,7 @@ import {
 } from "./fixtures/case-template/fixtures";
 import { walkDifferences, type Walk } from "./fixtures/case-template/helpers";
 import perfBaseline from "./fixtures/perf-baseline.json";
-import { git, gitOk, prRange, ROOT } from "./support/git";
+import { git, gitOk, prRange, ROOT, type PrRange } from "./support/git";
 import {
   HOME_ROUTE,
   copyRepo,
@@ -31,6 +30,7 @@ import {
   type Site,
 } from "./support/home";
 import { stubVercelInsights } from "./support/page";
+import { test } from "./support/test";
 import { BUDGET_ROUTES, firstLoadJs } from "./support/perf";
 
 /**
@@ -103,7 +103,7 @@ const fixtureFront = (title: string, status: string, extra = {}) => ({
   ...extra,
 });
 
-const test = base.extend<object, { site: Site }>({
+const homeTest = test.extend<object, { site: Site }>({
   site: [
     async ({}, use) => {
       const dir = copyRepo("work");
@@ -135,8 +135,11 @@ const test = base.extend<object, { site: Site }>({
 });
 
 function chromiumOnly(testInfo: TestInfo) {
-  test.skip(testInfo.project.name !== "chromium", "checked once, in Chromium");
-  test.setTimeout(300_000);
+  homeTest.skip(
+    testInfo.project.name !== "chromium",
+    "checked once, in Chromium"
+  );
+  homeTest.setTimeout(300_000);
 }
 
 async function open(page: Page, route: string, width: keyof typeof SIZES) {
@@ -161,7 +164,7 @@ const norm = (s: string) => s.replace(/\s+/g, " ").trim();
 // ---------------------------------------------------------------------------
 // AC1
 
-test("section order and the flip", async ({ page, request }, testInfo) => {
+homeTest("section order and the flip", async ({ page, request }, testInfo) => {
   chromiumOnly(testInfo);
   expect(flags.rangeHome).toBe(true);
   expect(HOME_ROUTE).toBe("/");
@@ -253,7 +256,7 @@ test("section order and the flip", async ({ page, request }, testInfo) => {
 // ---------------------------------------------------------------------------
 // AC2
 
-test("every project", async ({ page }, testInfo) => {
+homeTest("every project", async ({ page }, testInfo) => {
   chromiumOnly(testInfo);
   const real = await getProjects();
   const summary = (slug: string) => real.find((p) => p.slug === slug)!.summary;
@@ -318,7 +321,7 @@ test("every project", async ({ page }, testInfo) => {
 // ---------------------------------------------------------------------------
 // AC3
 
-test("contact call", async ({ page }, testInfo) => {
+homeTest("contact call", async ({ page }, testInfo) => {
   chromiumOnly(testInfo);
   const COPY =
     "Got something you want built? Or broken? Tell us about the idea, even if it's half of one. If you're hiring for a role, email Seth or Christine directly. Start a project";
@@ -388,7 +391,7 @@ async function filterSteps(page: Page, total: number) {
   return buttons;
 }
 
-test("work filter", async ({ page, browser, site }, testInfo) => {
+homeTest("work filter", async ({ page, browser, site }, testInfo) => {
   chromiumOnly(testInfo);
   const names = async () =>
     page.locator("[data-work] li[data-status]:visible h2").allInnerTexts();
@@ -485,76 +488,80 @@ test("work filter", async ({ page, browser, site }, testInfo) => {
 // ---------------------------------------------------------------------------
 // AC5
 
-test("structure and budget", async ({ page, browser, baseURL }, testInfo) => {
-  chromiumOnly(testInfo);
-  for (const route of ["/", "/work"]) {
-    for (const width of [1440, 390] as const) {
-      await open(page, route, width);
-      const levels = await page
-        .locator("h1, h2, h3, h4, h5, h6")
-        .evaluateAll((els) => els.map((el) => Number(el.tagName.slice(1))));
-      expect(levels[0], `${route} at ${width}`).toBe(1);
-      for (let i = 1; i < levels.length; i++)
-        expect(
-          levels[i] - levels[i - 1],
-          `${route} at ${width}: h${levels[i - 1]} then h${levels[i]}`
-        ).toBeLessThanOrEqual(1);
-      // Holly's stack of four prints (PRV-9) is the one thing the detector
-      // reads as a card grid on the home; it does at the PR base too, and
-      // the section is out of this ticket's scope, so it is set aside here.
-      await page.addStyleTag({
-        content: '[data-board-section="home/holly"]{display:none}',
-      });
-      expect((await detectCards(page)).grids, `${route} at ${width}`).toEqual(
-        []
-      );
+homeTest(
+  "structure and budget",
+  async ({ page, browser, baseURL }, testInfo) => {
+    chromiumOnly(testInfo);
+    for (const route of ["/", "/work"]) {
+      for (const width of [1440, 390] as const) {
+        await open(page, route, width);
+        const levels = await page
+          .locator("h1, h2, h3, h4, h5, h6")
+          .evaluateAll((els) => els.map((el) => Number(el.tagName.slice(1))));
+        expect(levels[0], `${route} at ${width}`).toBe(1);
+        for (let i = 1; i < levels.length; i++)
+          expect(
+            levels[i] - levels[i - 1],
+            `${route} at ${width}: h${levels[i - 1]} then h${levels[i]}`
+          ).toBeLessThanOrEqual(1);
+        // Holly's stack of four prints (PRV-9) is the one thing the detector
+        // reads as a card grid on the home; it does at the PR base too, and
+        // the section is out of this ticket's scope, so it is set aside here.
+        await page.addStyleTag({
+          content: '[data-board-section="home/holly"]{display:none}',
+        });
+        expect((await detectCards(page)).grids, `${route} at ${width}`).toEqual(
+          []
+        );
+      }
+    }
+    // JS within the baseline (3% over the recorded current).
+    const current = perfBaseline.current as Record<string, number>;
+    for (const route of ["/", "/work"]) {
+      const { bytes } = await firstLoadJs(browser, baseURL!, route);
+      expect(bytes, route).toBeLessThanOrEqual(1.03 * current[route]);
+      expect(bytes, route).toBeLessThanOrEqual(current[route]);
     }
   }
-  // JS within the baseline (3% over the recorded current).
-  const current = perfBaseline.current as Record<string, number>;
-  for (const route of ["/", "/work"]) {
-    const { bytes } = await firstLoadJs(browser, baseURL!, route);
-    expect(bytes, route).toBeLessThanOrEqual(1.03 * current[route]);
-    expect(bytes, route).toBeLessThanOrEqual(current[route]);
-  }
-});
+);
 
 // ---------------------------------------------------------------------------
 // AC6
 
-test("demos load on pick at /, Every project link", async ({
-  page,
-}, testInfo) => {
-  chromiumOnly(testInfo);
-  expect(flags.rangeHome).toBe(true);
-  await open(page, "/", 1440);
-  // A fresh load mounts no demo; picking Mobile mounts the habit tracker.
-  await expect(page.locator("[data-lab-demo]")).toHaveCount(0);
-  const tab = page.locator("#range-categories button").nth(2);
-  await tab.click();
-  await expect(tab).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator('[data-lab-demo="habit-tracker"]')).toBeVisible();
+homeTest(
+  "demos load on pick at /, Every project link",
+  async ({ page }, testInfo) => {
+    chromiumOnly(testInfo);
+    expect(flags.rangeHome).toBe(true);
+    await open(page, "/", 1440);
+    // A fresh load mounts no demo; picking Mobile mounts the habit tracker.
+    await expect(page.locator("[data-lab-demo]")).toHaveCount(0);
+    const tab = page.locator("#range-categories button").nth(2);
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('[data-lab-demo="habit-tracker"]')).toBeVisible();
 
-  // The opener's Every project link reaches #work.
-  for (const width of [1440, 390] as const) {
-    await open(page, "/", width);
-    const link = page
-      .locator('[data-board-section="home/opener"]')
-      .getByRole("link", { name: "Every project", exact: true });
-    await expect(link).toHaveAttribute("href", "#work");
-    await link.click();
-    await expect(page).toHaveURL(/#work$/);
-    await expect(page.locator("#work")).toBeInViewport();
+    // The opener's Every project link reaches #work.
+    for (const width of [1440, 390] as const) {
+      await open(page, "/", width);
+      const link = page
+        .locator('[data-board-section="home/opener"]')
+        .getByRole("link", { name: "Every project", exact: true });
+      await expect(link).toHaveAttribute("href", "#work");
+      await link.click();
+      await expect(page).toHaveURL(/#work$/);
+      await expect(page.locator("#work")).toBeInViewport();
+    }
   }
-});
+);
 
 // ---------------------------------------------------------------------------
 // AC7
 
-test("work previews", async ({ page, site }, testInfo) => {
+homeTest("work previews", async ({ page, site }, testInfo) => {
   chromiumOnly(testInfo);
   // The fixture site builds before the test body runs; a loaded machine needs the room.
-  test.setTimeout(600_000);
+  homeTest.setTimeout(600_000);
   const FRAME = {
     1440: { width: 176, height: 110 },
     390: { width: 88, height: 88 },
@@ -673,6 +680,15 @@ const showAt = (sha: string, file: string) => git(["show", `${sha}:${file}`]);
 const existsAt = (sha: string, file: string) =>
   gitOk(["cat-file", "-e", `${sha}:${file}`]);
 
+/** The PR this suite was written for: its base does not hold this file yet. */
+function ownPr(): { range: PrRange } | { skip: string } {
+  const range = prRange();
+  if (!range) return { skip: "a push build has no PR to judge" };
+  if (existsAt(range.base, "e2e/home.spec.ts"))
+    return { skip: `${range.base} already holds e2e/home.spec.ts` };
+  return { range };
+}
+
 async function walk(
   browser: Browser,
   origin: string,
@@ -718,9 +734,9 @@ async function walk(
   }
 }
 
-test("changes stay within PRV-11 scope", async ({ browser }, testInfo) => {
+homeTest("changes stay within PRV-11 scope", async ({ browser }, testInfo) => {
   chromiumOnly(testInfo);
-  test.setTimeout(1_200_000);
+  homeTest.setTimeout(1_200_000);
 
   // Controls: the allowlist catches a stray path and passes the listed ones.
   expect(
@@ -740,15 +756,15 @@ test("changes stay within PRV-11 scope", async ({ browser }, testInfo) => {
     "e2e/cv.spec.ts",
   ]);
 
-  const range = prRange();
-  if (!range) {
+  const own = ownPr();
+  if ("skip" in own) {
     testInfo.annotations.push({
       type: "not bound",
-      description: "a push build has no PR to judge",
+      description: `${own.skip}; PRV-11's scope is checked on its own PR.`,
     });
     return;
   }
-  const { base, head } = range;
+  const { base, head } = own.range;
   const files = git(["diff", "--name-only", "--no-renames", base, head])
     .split("\n")
     .filter(Boolean);
@@ -820,9 +836,9 @@ test("changes stay within PRV-11 scope", async ({ browser }, testInfo) => {
 // ---------------------------------------------------------------------------
 // AC9
 
-test("PRV-11 fidelity rows", async ({ browser }, testInfo) => {
+homeTest("PRV-11 fidelity rows", async ({ browser }, testInfo) => {
   chromiumOnly(testInfo);
-  test.setTimeout(900_000);
+  homeTest.setTimeout(900_000);
   const sections = JSON.parse(read(SECTIONS)) as Sections;
   const mine = sections.rows.filter((r) => r.ticket === "PRV-11");
   expect(mine.map((r) => r.id)).toEqual(PRV11_ROWS);
@@ -831,8 +847,9 @@ test("PRV-11 fidelity rows", async ({ browser }, testInfo) => {
   expect(sections.rows.filter((r) => r.route === "/preview/home")).toEqual([]);
   expect(JSON.parse(read(MERGED))).toContain("PRV-11");
 
-  const range = prRange();
-  if (range) {
+  const own = ownPr();
+  if ("range" in own) {
+    const { range } = own;
     const before = JSON.parse(showAt(range.base, SECTIONS)) as Sections;
     // Nothing added or removed; only the PRV-11 built flags and the preview
     // routes differ.
@@ -883,16 +900,16 @@ test("PRV-11 fidelity rows", async ({ browser }, testInfo) => {
 // ---------------------------------------------------------------------------
 // AC10
 
-test("recorded JS matches measurements", async ({
-  browser,
-  baseURL,
-}, testInfo) => {
-  chromiumOnly(testInfo);
-  const current = perfBaseline.current as Record<string, number>;
-  for (const route of ["/", "/work"] as const) {
-    expect(BUDGET_ROUTES).toContain(route);
-    const { status, bytes } = await firstLoadJs(browser, baseURL!, route);
-    expect(status, route).toBe(200);
-    expect(bytes, route).toBe(current[route]);
+homeTest(
+  "recorded JS matches measurements",
+  async ({ browser, baseURL }, testInfo) => {
+    chromiumOnly(testInfo);
+    const current = perfBaseline.current as Record<string, number>;
+    for (const route of ["/", "/work"] as const) {
+      expect(BUDGET_ROUTES).toContain(route);
+      const { status, bytes } = await firstLoadJs(browser, baseURL!, route);
+      expect(status, route).toBe(200);
+      expect(bytes, route).toBe(current[route]);
+    }
   }
-});
+);
