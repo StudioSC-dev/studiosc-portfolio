@@ -15792,6 +15792,52 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
     ]);
   });
 
+  test("frames of rows a rows-omitted row left out are not recorded", async ({
+    browser,
+  }) => {
+    const html = omitHtml(OMIT_BOARD, { count: "6 projects" });
+    const page = await browser.newPage({
+      viewport: { width: 900, height: 1000 },
+    });
+    try {
+      await page.addInitScript({ path: INPAGE });
+      await page.route(`${LIST_ORIGIN}/**`, (route) =>
+        route.fulfill({ contentType: "text/html", body: html })
+      );
+      await page.goto(`${LIST_ORIGIN}/work`);
+      const capture = await captureState(
+        page,
+        OMIT_SECTIONS,
+        rowQueries(OMIT_ROWS, OMIT_ROWS, "board"),
+        { state: "default", theme: "light", toggle: false },
+        "board",
+        {
+          hide: markRows(
+            rowsOmittedFor(
+              activeDeviations([OMIT_ROW], []),
+              OMIT_ROWS,
+              OMIT_WHERE
+            ),
+            html
+          ),
+          listFrames: [
+            {
+              id: "F1",
+              section: "s",
+              board: "ol > li > .cs",
+              selector: "ol > li > .cs",
+            },
+          ],
+        }
+      );
+      // Six rows drawn, three of them samples left out: three frames.
+      expect(capture.framed?.[0].frames).toHaveLength(3);
+      expect(capture.framed?.[0].frames.every((f) => !f.hidden)).toBe(true);
+    } finally {
+      await page.close();
+    }
+  });
+
   test("a frame row on one element still needs one match", async ({
     browser,
   }) => {

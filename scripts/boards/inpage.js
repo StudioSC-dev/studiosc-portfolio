@@ -765,8 +765,10 @@
     const frames = {};
     const held = [];
     for (const f of row.frames) {
-      const found = frameMatches(els, excluded, f.selector);
+      let found = frameMatches(els, excluded, f.selector);
       if (f.list) {
+        // What a rows-omitted row left out is not drawn: not a frame.
+        found = found.filter((el) => !el.closest("[data-fidelity-omit]"));
         if (found.length < 2) {
           frames[f.id] = { count: found.length };
           continue;
