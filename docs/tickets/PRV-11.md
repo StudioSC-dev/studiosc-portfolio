@@ -109,4 +109,4 @@ PRV-11
   `e2e/fidelity-harness.spec.ts` reads `/` for the undrawn-evidence message instead of `/preview/home`, which
   796b447 removed.
 - **Scope extended:** `docs/boards/deviations.md`, `docs/boards/spec.json`, `e2e/fidelity-harness.spec.ts` and the
-  28 reference paths `git diff --name-only origin/main -- docs/boards/ref` lists. The scope test allows exactly those.
+  24 reference paths `git diff --name-only origin/main -- docs/boards/ref` lists. The scope test allows exactly those.
