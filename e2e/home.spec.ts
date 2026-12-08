@@ -903,7 +903,7 @@ homeTest("PRV-11 fidelity rows", async ({ browser }, testInfo) => {
     );
     const strip = (s: Sections) => ({
       ...s,
-      rows: s.rows.map((r) => ({
+      rows: s.rows.map(({ render: _render, ...r }) => ({
         ...r,
         built: r.ticket === "PRV-11" ? false : r.built,
         route: r.route === "/preview/home" ? "/" : r.route,
