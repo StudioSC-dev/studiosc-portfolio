@@ -298,6 +298,11 @@ export interface RowMeasure {
   /** Each key's glyphs' box (its text nodes', never a child element's). */
   keyGlyph?: Record<string, [number, number, number, number]>;
   listCopy?: string;
+  /**
+   * Board, never in spec.json: the elements signed copy rows drew (PRV-46),
+   * by row id, as the key holding just that text, or null when none does.
+   */
+  drawn?: Record<string, string | null>;
 }
 
 export interface Motion {
@@ -353,6 +358,12 @@ export interface RenderedRecord {
   section: string;
   text: string;
   to: string;
+  /**
+   * The key the drawn text is (the key holding just that text), or null
+   * when none is; its left edge and width are compared exactly. Recorded by
+   * the capture, never planned.
+   */
+  key?: string | null;
 }
 
 /** One frame of a list as the rendered reference records it. */

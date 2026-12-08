@@ -638,8 +638,13 @@
 
   const blockOf = (node) => {
     let el = node.parentElement;
-    while (el && getComputedStyle(el).display.startsWith("inline"))
+    // A boxless wrapper (display: contents) is no boundary: its text runs
+    // on with its neighbours' (PRV-46).
+    while (el) {
+      const d = getComputedStyle(el).display;
+      if (!d.startsWith("inline") && d !== "contents") break;
       el = el.parentElement;
+    }
     return el;
   };
 
@@ -676,6 +681,22 @@
               )
                 return NodeFilter.FILTER_REJECT;
               return NodeFilter.FILTER_SKIP;
+            }
+            // Text straight inside a boxless wrapper is judged on its own:
+            // the wrapper's visibility, and whether it renders (PRV-46).
+            const parent = node.parentElement;
+            if (parent && getComputedStyle(parent).display === "contents") {
+              if (getComputedStyle(parent).visibility !== "visible")
+                return NodeFilter.FILTER_REJECT;
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              if (
+                node.data.trim() &&
+                ![...range.getClientRects()].some(
+                  (r) => r.width > 0 && r.height > 0
+                )
+              )
+                return NodeFilter.FILTER_REJECT;
             }
             return NodeFilter.FILTER_ACCEPT;
           },
@@ -771,21 +792,27 @@
     for (const f of row.frames) {
       let found = frameMatches(els, excluded, f.selector);
       if (f.list) {
-        // What a rows-omitted row left out is not drawn: not a frame.
-        found = found.filter((el) => !el.closest("[data-fidelity-omit]"));
-        if (found.length < 2) {
+        // What a rows-omitted row left out is not drawn, nor is what does
+        // not render (a filtered card): neither is a frame. A list under a
+        // board loop is recorded at any length from one, since a filter can
+        // leave it one card (PRV-46).
+        found = found.filter(
+          (el) => !el.closest("[data-fidelity-omit]") && visible(el)
+        );
+        if (found.length < (f.loop ? 1 : 2)) {
           frames[f.id] = { count: found.length };
           continue;
         }
         frames[f.id] = {
           count: found.length,
-          list: found.map((el) =>
-            visible(el) ? frameData(el, keys, origin) : { hidden: true }
-          ),
+          list: found.map((el) => frameData(el, keys, origin)),
         };
-        held.push(...found.filter((el) => visible(el)));
+        held.push(...found);
         continue;
       }
+      // A list's site frames (PRV-46) are the matches that render, as the
+      // board's are: a card a filter hid is not one.
+      if (f.nth !== undefined) found = found.filter((el) => visible(el));
       if (f.nth !== undefined && found.length !== f.of) {
         frames[f.id] = { count: found.length, of: f.of };
         continue;
@@ -1722,14 +1749,18 @@
      * Draws the signed copy rows' built text (PRV-46). Each entry names, within
      * the elements its selector matches, the innermost element whose
      * rendered text is the entry's text (whitespace collapsed); it must be
-     * exactly one, and its whole text becomes the entry's `to`. Throws,
-     * naming the entry, when it is none or more than one.
+     * exactly one, its text one text node, and no row may have drawn it
+     * already. That text node alone becomes the entry's `to`, so every
+     * element inside it stays, and the element is marked with the row's id
+     * (`data-fidelity-render`), which measure() reports by key. Throws,
+     * naming the entry, otherwise.
      */
     render(spec) {
       const norm = (s) => s.replace(/\s+/g, " ").trim();
-      const textOf = (el) => {
+      /** The element's non-blank text nodes that render, in order. */
+      const shown = (el) => {
         const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-        let s = "";
+        const out = [];
         let n;
         while ((n = walker.nextNode())) {
           const range = document.createRange();
@@ -1738,10 +1769,11 @@
             n.data.trim() &&
             [...range.getClientRects()].some((r) => r.width > 0 && r.height > 0)
           )
-            s += n.data;
+            out.push(n);
         }
-        return norm(s);
+        return out;
       };
+      const textOf = (el) => norm(shown(el).map((n) => n.data).join(""));
       for (const entry of spec.entries) {
         const want = norm(entry.text);
         const roots = [...document.querySelectorAll(entry.selector)];
@@ -1755,7 +1787,23 @@
           throw new Error(
             `${entry.id}: ${bearers.length} elements within ${entry.selector} have the whole text "${entry.text}", not one`
           );
-        bearers[0].textContent = entry.to;
+        const el = bearers[0];
+        // A row is drawn once: an element another row drew is not drawn again.
+        const by = el.closest("[data-fidelity-render]");
+        if (by)
+          throw new Error(
+            `${entry.id}: "${entry.text}" is in an element ${by.getAttribute("data-fidelity-render")} already drew`
+          );
+        // Only the text changes: the element keeps every element inside it
+        // (a picture, a control), so nothing unsigned is left out.
+        const nodes = shown(el);
+        if (nodes.length !== 1)
+          throw new Error(
+            `${entry.id}: "${entry.text}" is ${nodes.length} text nodes within ${entry.selector}, not one`
+          );
+        const n = nodes[0];
+        n.data = `${/^\s*/.exec(n.data)[0]}${entry.to}${/\s*$/.exec(n.data)[0]}`;
+        el.setAttribute("data-fidelity-render", entry.id);
       }
     },
 
@@ -1785,6 +1833,25 @@
           order: 0,
           shows: showsOf(els, excluded),
         };
+        // The elements signed copy rows drew (PRV-46), each by the key that
+        // holds its text and nothing else, or null when no key does.
+        const drawn = {};
+        for (const el of document.querySelectorAll("[data-fidelity-render]")) {
+          if (!els.some((r) => r === el || r.contains(el))) continue;
+          if (excluded.some((x) => x === el || x.contains(el))) continue;
+          const text = (e) => e.textContent.replace(/\s+/g, " ").trim();
+          const hit = keys.filter(
+            (k) =>
+              (k.el === el || k.el.contains(el)) && text(k.el) === text(el)
+          );
+          const inner = hit.find(
+            (k) => !hit.some((o) => o !== k && k.el.contains(o.el))
+          );
+          drawn[el.getAttribute("data-fidelity-render")] = inner
+            ? inner.key
+            : null;
+        }
+        if (Object.keys(drawn).length) out.rows[row.id].drawn = drawn;
         if (row.frames && row.frames.length)
           Object.assign(
             out.rows[row.id],

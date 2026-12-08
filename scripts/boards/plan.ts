@@ -288,12 +288,34 @@ export const renderedPlan = (hides: Hide[]): RenderedRecord[] =>
  * runtime expands each `sc-for` into its rows, so no `sc-for` element is in
  * the rendered DOM, and its step is dropped.
  */
-export const renderedSelector = (board: string) =>
-  board
-    .split(">")
-    .map((s) => s.trim())
-    .filter((s) => s !== "sc-for")
-    .join(" > ");
+export function renderedSelector(board: string): string {
+  // The child combinators at the top level: never one inside a quoted
+  // value, an attribute selector or a pseudo-class's argument.
+  const steps: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let from = 0;
+  for (let i = 0; i < board.length; i++) {
+    const c = board[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === "\\") i++;
+    else if (c === "[" || c === "(") depth++;
+    else if (c === "]" || c === ")") depth--;
+    else if (c === ">" && depth === 0) {
+      steps.push(board.slice(from, i));
+      from = i + 1;
+    }
+  }
+  steps.push(board.slice(from));
+  // Only a step that is the sc-for element alone goes; any other step is
+  // kept exactly as written.
+  const kept = steps.filter((s) => s.trim() !== "sc-for");
+  if (kept.length === steps.length) return board;
+  return kept.map((s) => s.trim()).join(" > ");
+}
 
 /**
  * The frame rows in force here, for a regen to try against the rendered
@@ -304,7 +326,13 @@ export function listFramesFor(
   active: Deviation[],
   rows: Row[],
   where: Where
-): { id: string; section: string; board: string; selector: string }[] {
+): {
+  id: string;
+  section: string;
+  board: string;
+  selector: string;
+  loop: boolean;
+}[] {
   return rows.flatMap((row) =>
     active
       .filter(
@@ -320,6 +348,8 @@ export function listFramesFor(
         section: row.id,
         board: d.board,
         selector: renderedSelector(d.board),
+        // Under a board loop (an sc-for step): a list at any length.
+        loop: renderedSelector(d.board) !== d.board,
       }))
   );
 }

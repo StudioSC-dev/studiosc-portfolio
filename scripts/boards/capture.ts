@@ -113,6 +113,27 @@ const TYPES: Record<string, string> = {
 export const contentType = (file: string) =>
   TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream";
 
+/** Each recorded list frame's element and ancestors, named `<id>.<n>`. */
+function framedEls(
+  asked: { id: string; section: string }[],
+  measured: Capture
+): { name: string; section: string; el: number; path: number[] }[] {
+  return asked.flatMap((a) =>
+    (measured.rows[a.section]?.frames?.[a.id]?.list ?? []).flatMap((f, i) =>
+      f.el === undefined
+        ? []
+        : [
+            {
+              name: `${a.id}.${i + 1}`,
+              section: a.section,
+              el: f.el,
+              path: f.path ?? [],
+            },
+          ]
+    )
+  );
+}
+
 /**
  * A board context: the board, its photos and the runtime come from the
  * boards directory and the runtime bytes; Google Fonts is answered with the
@@ -612,6 +633,8 @@ export async function captureState(
       section: string;
       board: string;
       selector: string;
+      /** Under a board loop: recorded at any length from one. */
+      loop?: boolean;
     }[];
     /** The site reads the board's token names at its own scope. */
     tokenNames?: string[];
@@ -652,12 +675,23 @@ export async function captureState(
     (h) => late(h) && h.mode !== "rows-omitted" && h.mode !== "render"
   );
   const drawn = (opts.hide ?? []).filter((h) => h.mode === "render");
+  // A state held in flight is measured mid transition: nothing is changed
+  // in it, so a row that would change it stops the capture, by name.
+  const def = sections.states[req.state];
+  if ((reduce.length || rowsOut.length || drawn.length) && def?.inFlight)
+    throw new Error(
+      `${req.state} is held in flight: nothing can be unwrapped or left out` +
+        ` (${[...rowsOut, ...drawn]
+          .map((h) => h.id)
+          .concat(reduce.length ? [`${reduce.length} unwrapped or omitted`] : [])
+          .join(", ")})`
+    );
+
   if (hides.length) {
     await fid(page).hide(hides);
     await frames(page);
   }
   let motion = loadMotion;
-  const def = sections.states[req.state];
   if (req.state !== "default") {
     await fid(page).motionStart();
     // An in-flight state's transition is held the moment it is ready, so it
@@ -678,10 +712,6 @@ export async function captureState(
     await page.waitForTimeout(40);
     await fid(page).settle();
   }
-  if ((reduce.length || rowsOut.length || drawn.length) && def?.inFlight)
-    throw new Error(
-      `${req.state} is held in flight: nothing can be unwrapped or left out`
-    );
   // Rows first (PRV-43): each is bound to the board's data whole, before
   // anything within it changes.
   const omitted = rowsOut.length
@@ -722,7 +752,12 @@ export async function captureState(
               ...(r.frames ?? []),
               ...asked
                 .filter((a) => a.section === r.id)
-                .map((a) => ({ id: a.id, selector: a.selector, list: true })),
+                .map((a) => ({
+                  id: a.id,
+                  selector: a.selector,
+                  list: true,
+                  loop: a.loop,
+                })),
             ],
           }))
         : rows,
@@ -730,6 +765,11 @@ export async function captureState(
       tokens,
     }
   )) as Capture;
+  // The key each signed copy row drew (PRV-46), by section and row.
+  const drawnKeys: Record<string, string | null> = {};
+  for (const [id, row] of Object.entries(measured.rows))
+    for (const [d, key] of Object.entries(row?.drawn ?? {}))
+      drawnKeys[`${id}|${d}`] = key;
   const framed: FramedRecord[] = [];
   for (const a of asked) {
     const row = measured.rows[a.section];
@@ -752,6 +792,19 @@ export async function captureState(
       copy: row.frameCopy ?? row.copy,
     });
   }
+  // A list's frames are apart (PRV-46): one whose element holds another's,
+  // in this row or another, would have its height difference taken out
+  // twice, and the boxes alone cannot show it.
+  const listedEls = framedEls(asked, measured);
+  for (let i = 0; i < listedEls.length; i++)
+    for (let j = i + 1; j < listedEls.length; j++) {
+      const a = listedEls[i];
+      const b = listedEls[j];
+      if (a.el === b.el || a.path.includes(b.el) || b.path.includes(a.el))
+        throw new Error(
+          `${a.name} (${a.section}) and ${b.name} (${b.section}): one frame's element holds the other's; a list's frames must be apart`
+        );
+    }
   if (asked.length)
     for (const row of Object.values(measured.rows)) {
       if (!row) continue;
@@ -759,6 +812,7 @@ export async function captureState(
       delete row.frameCopy;
       delete row.keyEls;
     }
+  for (const row of Object.values(measured.rows)) if (row) delete row.drawn;
   if (opts.allMotion)
     everything.push(...(await takeMotion(page, rows, sections)));
   // The first full-page shot of a settled page fixes how every later shot
@@ -782,6 +836,7 @@ export async function captureState(
             section: h.section ?? "",
             text: h.text ?? "",
             to: h.to ?? "",
+            key: drawnKeys[`${h.section}|${h.id}`] ?? null,
           })),
         }
       : {}),

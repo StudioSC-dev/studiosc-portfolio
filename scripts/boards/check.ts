@@ -40,7 +40,9 @@ import {
   compareReducedMotion,
   compareRow,
   controlRefusal,
+  drawnKeys,
   foldCapture,
+  listRefusals,
   frameOverlaps,
   themeDiffers,
   type Refusal,
@@ -875,7 +877,7 @@ async function siteCapture(
               frames: framing.get(q.id)!.map((d) => ({
                 id: d.id,
                 selector: d.built,
-                ...listFrame.get(d.id),
+                ...listFrame.get(`${q.id}|${d.id}`),
               })),
             }
           : {}),
@@ -1161,7 +1163,10 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           }
           listRec.set(r.id, rec);
           const expanded = listFrameRows(d, rec);
-          for (const [id, at] of expanded.at) listFrame.set(id, at);
+          // By section and frame: a row signed for two sections pairs each
+          // list with its own count.
+          for (const [id, at] of expanded.at)
+            listFrame.set(`${r.id}|${id}`, at);
           framing.set(r.id, expanded.rows);
         }
         // The rows rows in force here (PRV-35), by row: each lets the
@@ -1306,6 +1311,12 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           // Lifted where no frame here folds anything (PRV-46).
           if (!rm && controlled.get(id)?.has(state))
             refusals.push(controlRefusal(controlled.get(id)!.get(state)!));
+          // A list's frames (PRV-46) are refused where they cannot be
+          // compared whole: held in flight, or beside board motion.
+          if (rec)
+            refusals.push(
+              ...listRefusals(label, !!def?.inFlight, rowMotion(ref.motion, row))
+            );
           // A dark capture holds a frame row only where the toggle changed
           // colours alone (PRV-34 final round, rule 4).
           if (g.theme === "dark") {
@@ -1438,9 +1449,25 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
             const b = ref.rows[row.id];
             const f = framed.get(row.id);
             const l = listed.get(row.id);
+            const rendered = ref.rendered ?? [];
             const board = b
-              ? applyToReference(f?.board ?? b, row.id, where, active)
+              ? applyToReference(
+                  f?.board ?? b,
+                  row.id,
+                  where,
+                  active,
+                  rendered.filter((x) => x.section === row.id).map((x) => x.id)
+                )
               : null;
+            // The keys signed copy rows drew are compared exactly (PRV-46).
+            const exact = drawnKeys(
+              row.id,
+              where,
+              rendered,
+              board,
+              f?.boardNames
+            );
+            failures.push(...exact.failures);
             failures.push(
               ...compareRow(
                 row.id,
@@ -1450,7 +1477,8 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
                   board,
                   f?.site ?? l?.site ?? capture.rows[row.id] ?? null,
                   rowAliases(active, row.id, where, b, pinned)
-                )
+                ),
+                exact.exact
               )
             );
             if (f) failures.push(...compareFrames(row.id, where, f.frames));

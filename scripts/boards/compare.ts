@@ -5,6 +5,7 @@
  */
 import type {
   FramedRecord,
+  RenderedRecord,
   Capture,
   Deviation,
   FrameMeasure,
@@ -67,13 +68,20 @@ export function applyToReference(
   ref: RowMeasure,
   section: string,
   where: Where,
-  deviations: Deviation[]
+  deviations: Deviation[],
+  drawn: string[] = []
 ): RowMeasure {
   let copy = ref.copy;
   let keys = ref.keys;
   for (const d of deviations) {
     if (!matchesWhere(d, section, where)) continue;
-    if (d.property === "copy" && d.board && copy.includes(d.board))
+    // A copy row the reference was drawn with (PRV-46) is in it already.
+    if (
+      d.property === "copy" &&
+      d.board &&
+      !drawn.includes(d.id) &&
+      copy.includes(d.board)
+    )
       copy = norm(copy.split(d.board).join(d.built));
     const m = /^key (\S+)$/.exec(d.property);
     if (m && d.built === "absent") {
@@ -116,12 +124,16 @@ function compareKey(
     actual: string | number
   ) => void,
   b: KeyMeasure,
-  s: KeyMeasure
+  s: KeyMeasure,
+  exact = false
 ) {
   const k = `key ${b.key}`;
   const axes = ["x", "y", "width", "height"] as const;
   axes.forEach((axis, i) => {
-    if (!within(b.box[i], s.box[i], TOLERANCE.key))
+    // A key a signed copy row drew (PRV-46): its left edge and width are
+    // the built text's own, so they are compared exactly.
+    const tol = exact && (axis === "x" || axis === "width") ? 0 : TOLERANCE.key;
+    if (!within(b.box[i], s.box[i], tol))
       push(`${k} ${axis}`, b.box[i], s.box[i]);
   });
   if (b.color !== s.color) push(`${k} color`, b.color, s.color);
@@ -154,12 +166,17 @@ function compareKey(
   }
 }
 
-/** Every visual check of one row in one state. */
+/**
+ * Every visual check of one row in one state. The keys in `exact` (those
+ * signed copy rows drew, PRV-46) have their left edge and width compared
+ * with no tolerance.
+ */
 export function compareRow(
   section: string,
   where: Where,
   ref: RowMeasure | null,
-  site: RowMeasure | null
+  site: RowMeasure | null,
+  exact: ReadonlySet<string> = new Set()
 ): Failure[] {
   const out: Failure[] = [];
   const push = (
@@ -192,7 +209,7 @@ export function compareRow(
     if (anchor(b)) continue;
     const s = siteKeys.get(b.key);
     if (!s) push(`key ${b.key}`, b.label || "present", "missing");
-    else compareKey(push, b, s);
+    else compareKey(push, b, s, exact.has(b.key));
   }
   const refKeys = new Set(ref.keys.map((k) => k.key));
   for (const s of site.keys)
@@ -485,6 +502,84 @@ export const controlRefusal = (actual: string): Refusal => ({
   actual,
   foldOnly: true,
 });
+
+/**
+ * Why a list frame row (PRV-46) cannot hold here, as refusals: in a state
+ * held in flight its pairs would skip their comparison, and the board's
+ * motion in its section cannot be bound to the frames, whose elements the
+ * reference does not record for motion. Each refuses the row by name.
+ */
+export function listRefusals(
+  label: string,
+  inFlight: boolean,
+  boardMotion: Motion[]
+): Refusal[] {
+  const out: Refusal[] = [];
+  if (inFlight)
+    out.push({
+      expected: "a state not held in flight, where a list's frames are compared",
+      actual: `${label} is held in flight`,
+    });
+  if (boardMotion.length)
+    out.push({
+      expected:
+        "no board motion in a list frame row's section (its frames are not recorded for motion)",
+      actual: boardMotion.map((m) => `${m.name} on ${m.key}`).join(", "),
+    });
+  return out;
+}
+
+/**
+ * The keys signed copy rows drew in a section (PRV-46), by their names in
+ * the board measure compared (`board`, after frame renames), whose left
+ * edge and width compareRow compares exactly; and a failure naming each row
+ * whose drawn text is not one such key, so it is never compared within a
+ * tolerance.
+ */
+export function drawnKeys(
+  section: string,
+  where: Where,
+  rendered: RenderedRecord[],
+  board: RowMeasure | null,
+  renames?: Map<string, string | null>
+): { exact: Set<string>; failures: Failure[] } {
+  const exact = new Set<string>();
+  const failures: Failure[] = [];
+  for (const r of rendered) {
+    if (r.section !== section || !board) continue;
+    const fail = (expected: string, actual: string) =>
+      failures.push({
+        section,
+        ...where,
+        property: `copy render ${r.id}`,
+        expected,
+        actual,
+      });
+    if (!r.key) {
+      fail(
+        `a key element holding just "${r.to}"`,
+        "none: the drawn text is in no key element of its own (its edges cannot be compared exactly)"
+      );
+      continue;
+    }
+    const name = renames?.has(r.key) ? renames.get(r.key) : r.key;
+    if (!name) {
+      fail(`a key outside every frame holding "${r.to}"`, `${r.key} is inside a frame`);
+      continue;
+    }
+    const k = board.keys.find((x) => x.key === name);
+    const want = norm(r.to).slice(0, 40);
+    if (!k || k.label !== want) {
+      fail(
+        `key ${name} reading ${JSON.stringify(want)}`,
+        k ? `it reads ${JSON.stringify(k.label)}` : "no such key"
+      );
+      continue;
+    }
+    exact.add(name);
+  }
+  return { exact, failures };
+}
 
 /**
  * Whether every frame row of a section here folds nothing (PRV-46): each
