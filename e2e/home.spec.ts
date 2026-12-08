@@ -652,6 +652,7 @@ homeTest("work previews", async ({ page, site }, testInfo) => {
 const SCOPE = [
   "components/home/",
   "components/work/",
+  "components/ui/StatusText.tsx",
   "components/blog/PostTeaser.tsx",
   "app/page.tsx",
   "app/work/page.tsx",
