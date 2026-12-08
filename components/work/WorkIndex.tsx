@@ -20,14 +20,16 @@ const OPTIONS = [
  * so a script leaves the filter inert for a visitor who arrives from another
  * page, while the browser runs a handler on markup React inserts. The page's
  * policy already allows inline code. It ships no client component, so the
- * filter adds nothing to the first load of any route.
+ * filter adds nothing to the first load of any route. It follows the list in
+ * the markup and reads the rows each time a button is pressed, so it works
+ * whenever the handler runs, even before every row has been parsed.
  */
-const FILTER = `(()=>{const w=document.querySelector('[data-work]'),b=[...w.querySelectorAll('button')],r=[...w.querySelectorAll('li')],o=${JSON.stringify(
+const FILTER = `(()=>{const w=document.querySelector('[data-work]'),b=[...w.querySelectorAll('button')],o=${JSON.stringify(
   OPTIONS.map((option) => option.value)
 ).replace(
   /"/g,
   "'"
-)};b.forEach((x,i)=>x.onclick=()=>{let n=0;b.forEach(y=>y.setAttribute('aria-pressed',y==x));r.forEach(y=>{const h=i>0&&y.dataset.status!=o[i];y.hidden=h;n+=!h});w.querySelector('p').textContent=(i?n+' of ':'')+r.length+' projects'})})()`;
+)};b.forEach((x,i)=>x.onclick=()=>{let n=0;const r=[...w.querySelectorAll('li')];b.forEach(y=>y.setAttribute('aria-pressed',y==x));r.forEach(y=>{const h=i>0&&y.dataset.status!=o[i];y.hidden=h;n+=!h});w.querySelector('p').textContent=(i?n+' of ':'')+r.length+' projects'})})()`;
 
 const BINDER = `<img src="data:," alt="" width="0" height="0" onerror="${FILTER}">`;
 
@@ -55,12 +57,12 @@ export default function WorkIndex({ projects }: { projects: ListedProject[] }) {
           {projects.length} projects
         </p>
       </div>
-      <div hidden dangerouslySetInnerHTML={{ __html: BINDER }} />
       <ol className="m-0 mt-5 list-none border-b border-rule p-0 md:mt-6">
         {projects.map((project) => (
           <ProjectRow key={project.slug} project={project} />
         ))}
       </ol>
+      <div hidden dangerouslySetInnerHTML={{ __html: BINDER }} />
     </div>
   );
 }

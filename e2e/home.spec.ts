@@ -456,7 +456,8 @@ homeTest("work filter", async ({ page, browser, site }, testInfo) => {
       .getByRole("banner")
       .getByRole("link", { name: "Work", exact: true })
       .click();
-    await page.waitForURL(/\/work$/);
+    await page.waitForURL((url) => url.pathname === "/work");
+    await expect(page.locator('[data-work] img[src="data:,"]')).toHaveCount(1);
     expect(
       await page.evaluate(
         () => (window as unknown as { __client?: boolean }).__client
@@ -580,10 +581,60 @@ homeTest(
       .getByRole("banner")
       .getByRole("link", { name: "Work", exact: true })
       .click();
-    await page.waitForURL(/\/work$/);
+    await page.waitForURL((url) => url.pathname === "/work");
     await page.waitForLoadState("networkidle");
     await expect(page.locator('[data-work] img[src="data:,"]')).toHaveCount(1);
+    // The filter has mounted once pressing a button takes effect.
+    await page.getByRole("button", { name: "In QA" }).click();
+    await expect(page.locator("[data-work] p[aria-live]")).toHaveText(
+      "2 of 4 projects"
+    );
     expect(problems).toEqual([]);
+  }
+);
+
+homeTest(
+  "work filter reads the rows when a button is pressed, not when it binds",
+  async ({ page }, testInfo) => {
+    chromiumOnly(testInfo);
+    const baseURL = String(testInfo.project.use.baseURL);
+    // The shipped binder, taken from the served page, placed in a fixture
+    // before any row exists (as when the image error fires mid-parse).
+    const html = await (await page.request.get(`${baseURL}/work`)).text();
+    const binder = html.match(/<img src="data:,"[^>]*onerror="[^"]*">/)?.[0];
+    expect(binder, "binder in the served HTML").toBeTruthy();
+    const buttons = ["All", "Live", "In QA", "In development"]
+      .map((label) => `<button type="button">${label}</button>`)
+      .join("");
+    await page.route("**/binder-fixture", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><div data-work><div role="group">${buttons}</div><p aria-live="polite">0 projects</p><ol id="rows"></ol>${binder}</div>`,
+      })
+    );
+    await page.goto("/binder-fixture");
+    // Wait until the handler has bound; the list is still empty.
+    await page.waitForFunction(
+      () =>
+        (
+          document.querySelector(
+            "[data-work] button"
+          ) as HTMLButtonElement | null
+        )?.onclick != null
+    );
+    expect(await page.locator("li").count()).toBe(0);
+    // The rows arrive after binding.
+    await page.evaluate(() => {
+      document.getElementById("rows")!.innerHTML = ["live", "in-qa", "in-qa"]
+        .map((s) => `<li data-status="${s}">${s}</li>`)
+        .join("");
+    });
+    await page.getByRole("button", { name: "In QA" }).click();
+    await expect(page.locator("[data-work] p")).toHaveText("2 of 3 projects");
+    await expect(page.locator("li[data-status]:visible")).toHaveCount(2);
+    await page.getByRole("button", { name: "All", exact: true }).click();
+    await expect(page.locator("[data-work] p")).toHaveText("3 projects");
+    await expect(page.locator("li[data-status]:visible")).toHaveCount(3);
   }
 );
 
@@ -618,12 +669,22 @@ homeTest(
           route === "/" ? 1 : 0
         );
         for (const g of holly) expect(g.count).toBe(4);
-        const exempt = new Set(
-          holly.map((g) => `${g.parent}|${g.count}|${g.width}|${g.height}`)
-        );
-        const others = (await detectCards(page)).grids.filter(
-          (g) => !exempt.has(`${g.parent}|${g.count}|${g.width}|${g.height}`)
-        );
+        // Only Holly's own stack is set aside: every grid on the page that
+        // looks like it (same parent description and size) must be that one
+        // stack, so a second grid cannot hide behind the same description.
+        const key = (g: {
+          parent: string;
+          count: number;
+          width: number;
+          height: number;
+        }) => `${g.parent}|${g.count}|${g.width}|${g.height}`;
+        const exempt = new Set(holly.map(key));
+        const all = (await detectCards(page)).grids;
+        expect(
+          all.filter((g) => exempt.has(key(g))).length,
+          `${route} at ${width}: exactly the Holly stack is exempt`
+        ).toBe(holly.length);
+        const others = all.filter((g) => !exempt.has(key(g)));
         expect(others, `${route} at ${width}`).toEqual([]);
       }
     }
@@ -900,8 +961,11 @@ async function walk(
     // from the markup), so a link removed from one cannot hide behind
     // another that still holds it.
     const menus = await page.evaluate(() => {
-      const pairs = (root: Element | null) =>
-        [...(root?.querySelectorAll("a[href]") ?? [])].map((el) => {
+      const links = (root: Element | null) => [
+        ...(root?.querySelectorAll("a[href]") ?? []),
+      ];
+      const pairs = (anchors: Element[]) =>
+        anchors.map((el) => {
           const a = el as HTMLAnchorElement;
           const url = new URL(a.href);
           const to =
@@ -917,15 +981,17 @@ async function walk(
         '[data-board-section="chrome/header"]'
       );
       const phone = header?.querySelector("[popover] nav") ?? null;
-      const desktop =
-        [...(header?.querySelectorAll("nav") ?? [])].find(
-          (n) => !phone || !phone.contains(n)
-        ) ?? null;
+      const popover = header?.querySelector("[popover]") ?? null;
+      // Every header anchor outside the popover: the wordmark and the
+      // desktop nav, in drawn order.
+      const outside = [...(header?.querySelectorAll("a[href]") ?? [])].filter(
+        (a) => !popover || !popover.contains(a)
+      );
       return {
-        header: pairs(desktop ?? null),
-        phone: pairs(phone),
+        header: pairs(outside),
+        phone: pairs(links(phone)),
         footer: pairs(
-          document.querySelector('[data-board-section="chrome/footer"]')
+          links(document.querySelector('[data-board-section="chrome/footer"]'))
         ),
       };
     });
