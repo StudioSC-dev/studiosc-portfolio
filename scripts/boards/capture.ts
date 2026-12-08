@@ -16,6 +16,7 @@ import {
   type Manifest,
   type Motion,
   type Row,
+  type RowsOmittedRecord,
   type Sections,
   type StateDef,
   type Step,
@@ -388,6 +389,7 @@ type Fid = {
     hold(at: number): Promise<[number, number, number, number] | null>;
     hide(e: { selector: string; mode?: string }[]): void;
     reduce(spec: unknown): unknown;
+    omitRows(spec: unknown): RowsOmittedRecord[];
     measure(spec: unknown): Capture;
   };
 };
@@ -588,7 +590,7 @@ export async function captureState(
   opts: {
     /**
      * Board elements to hide ("hide", "remove"), replace by their text
-     * ("unwrap") or leave out ("omit"); see Hide in plan.ts.
+     * ("unwrap") or leave out ("omit", "rows-omitted"); see Hide in plan.ts.
      */
     hide?: (Omit<Hide, "mode"> & { mode?: Hide["mode"] })[];
     /** The site reads the board's token names at its own scope. */
@@ -617,12 +619,15 @@ export async function captureState(
     await page.waitForTimeout(40);
     everything.push(...(await takeMotion(page, rows, sections)));
   }
-  // Unwrapped and omitted elements are changed once the state is reached,
-  // so its motion and steps are the board's own.
+  // Unwrapped and omitted elements, and omitted rows, are changed once the
+  // state is reached, so its motion and steps are the board's own.
   const late = (h: { mode?: Hide["mode"] }) =>
-    h.mode === "unwrap" || h.mode === "omit";
+    h.mode === "unwrap" || h.mode === "omit" || h.mode === "rows-omitted";
   const hides = (opts.hide ?? []).filter((h) => !late(h));
-  const reduce = (opts.hide ?? []).filter(late);
+  const rowsOut = (opts.hide ?? []).filter((h) => h.mode === "rows-omitted");
+  const reduce = (opts.hide ?? []).filter(
+    (h) => late(h) && h.mode !== "rows-omitted"
+  );
   if (hides.length) {
     await fid(page).hide(hides);
     await frames(page);
@@ -649,11 +654,20 @@ export async function captureState(
     await page.waitForTimeout(40);
     await fid(page).settle();
   }
+  if ((reduce.length || rowsOut.length) && def?.inFlight)
+    throw new Error(
+      `${req.state} is held in flight: nothing can be unwrapped or left out`
+    );
+  // Rows first (PRV-43): each is bound to the board's data whole, before
+  // anything within it changes.
+  const omitted = rowsOut.length
+    ? await page.evaluate(
+        (spec) => (window as unknown as Fid).__fidelity.omitRows(spec),
+        { entries: rowsOut }
+      )
+    : [];
+  if (rowsOut.length) await fid(page).settle();
   if (reduce.length) {
-    if (def?.inFlight)
-      throw new Error(
-        `${req.state} is held in flight: nothing can be unwrapped or left out`
-      );
     await page.evaluate(
       (spec) => (window as unknown as Fid).__fidelity.reduce(spec),
       { entries: reduce, keys: sections.keys }
@@ -682,6 +696,7 @@ export async function captureState(
     tokens: measured.tokens,
     rows: measured.rows,
     motion: opts.allMotion ? sortMotion(everything) : motion,
+    ...(omitted.length ? { omitted } : {}),
   };
   if (viewport) {
     // A view transition draws the viewport only: a row outside it is not in
