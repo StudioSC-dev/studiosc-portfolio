@@ -191,7 +191,8 @@ test("a post or the writing list loads the shared chunk once", async ({
           if (request.resourceType() === "script") finished.push(request);
         });
         const response = await page.goto(route, { waitUntil: "networkidle" });
-        expect(response?.status(), `${route}: status`).toBe(200);
+        // Soft, so each route reports its own result.
+        expect.soft(response?.status(), `${route}: status`).toBe(200);
         // Every local chunk that loaded successfully by the first network idle.
         const loaded = new Set<string>();
         for (const request of [...finished]) {
@@ -203,21 +204,25 @@ test("a post or the writing list loads the shared chunk once", async ({
           )
             loaded.add(chunkPath(url.pathname));
         }
-        expect(loaded.size, `${route}: scripts loaded`).toBeGreaterThan(0);
+        expect.soft(loaded.size, `${route}: scripts loaded`).toBeGreaterThan(0);
         // Every local chunk loaded by the first network idle that defines
         // next/image's client component.
         const defining = [...loaded]
           .filter((chunk) => modulesOf(chunk).has(image))
           .sort();
         const besideList = defining.filter((f) => !listFiles.includes(f));
-        expect(
-          besideList,
-          `${route}: loaded files defining next/image, beside the home and work list's`
-        ).toEqual(slugFiles);
-        expect(
-          besideList,
-          `${route}: one copy for the post and case-study pages`
-        ).toHaveLength(1);
+        expect
+          .soft(
+            besideList,
+            `${route}: loaded files defining next/image, beside the home and work list's`
+          )
+          .toEqual(slugFiles);
+        expect
+          .soft(
+            besideList,
+            `${route}: one copy for the post and case-study pages`
+          )
+          .toHaveLength(1);
       } finally {
         await context.close();
       }
