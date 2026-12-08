@@ -67,7 +67,7 @@ export default async function WorkPage() {
           >
             Every project
           </h1>
-          <p className="mt-3 text-[1.0625rem] leading-[1.625rem] md:mt-5 md:max-w-[40rem] md:text-lead">
+          <p className="mt-3 text-[1.0625rem] leading-[1.625rem] md:mt-5 md:max-w-[40rem] md:text-lead md:leading-7">
             Everything Seth has built and Christine has tested, live or still in
             the works.
           </p>
