@@ -39,6 +39,8 @@ const FILE = path.join(ROOT, "content", "blog", `${SLUG}.mdx`);
 const PHOTO_DIR = `public/blog/${SLUG}`;
 const SPEC_FILE = "e2e/studiosc-revamp.spec.ts";
 const POST_FILE = `content/blog/${SLUG}.mdx`;
+/** Allowed for the dated amendment only (2026-12-08). */
+const TICKET_FILE = "docs/tickets/PRV-21.md";
 const source = readFileSync(FILE, "utf8");
 const { data, content } = matter(source);
 
@@ -228,17 +230,19 @@ test.describe("StudioSC revamp post", () => {
       /generated/,
     ]);
 
-    // The directions: all three are named. Range is recorded on the boards
-    // (docs/boards/stickies.json, note range-intro). The other two names are
-    // not in the repository; fill OTHER_DIRECTIONS from the owner's notes.
-    const OTHER_DIRECTIONS: string[] = []; // TODO: two names, from the owner's notes
-    expect(
-      OTHER_DIRECTIONS,
-      "name the two directions that were not picked"
-    ).toHaveLength(2);
+    // The directions. Range is recorded on the boards
+    // (docs/boards/stickies.json, note range-intro). The three drawn
+    // directions are not in the repository: they are an owner-provided fact.
+    // owner design log 2026-11-19: a designer drew A "Marked proof"
+    // (recommended), B "Specimen cabinet" and C "Ship log"; none was taken as
+    // drawn; the owner's reaction to Hairline UI became Range.
+    const OTHER_DIRECTIONS = ["Marked proof", "Specimen cabinet", "Ship log"];
+    expect(OTHER_DIRECTIONS).toHaveLength(3);
     mentions("The three directions and why the owner picked Range", [
       "Range",
       ...OTHER_DIRECTIONS,
+      "did not take any of them as drawn",
+      "actually not bad, especially their light-dark transition",
       // The recorded reason: the owner's words in stickies.json, range-intro.
       "We need to convince people we can do ANYTHING",
       "proof of that",
@@ -249,6 +253,9 @@ test.describe("StudioSC revamp post", () => {
     const intro = stickies.notes["range-intro"].text;
     expect(intro).toContain("We need to convince people we can do ANYTHING");
     expect(intro).toContain("The portfolio page will be our proof of that");
+    expect(intro).toContain(
+      "hairline ui is actually not bad, especially their light-dark transition"
+    );
 
     mentions("The plates and the honest lab demos", [
       "Dashboards",
@@ -365,36 +372,96 @@ test.describe("StudioSC revamp post", () => {
     const opener = lighthouse("docs/perf/prv-5.json");
     expect(proof).toContain(`scored ${opener.perf} and ${opener.a11y}`);
 
-    // The numbers: at least one labelled before-and-after pair for the same
-    // measure, each value copied from a committed field. Fill PAIRS once the
-    // final measurements exist (docs/perf/after.json).
+    // The numbers (amended AC4, 2026-12-08): before-and-after pairs for the
+    // same measure, each value copied from a committed field. Measurements are
+    // labelled real; demo-fixture values stay labelled made up. The gate holds
+    // until PRV-18 commits docs/perf/after.json.
+    interface At {
+      file: string;
+      field: string[];
+    }
     interface Pair {
+      /** The phrase the numbers section uses for this measure. */
       measure: string;
       madeUp: boolean;
-      before: { file: string; field: string[] };
-      after: { file: string; field: string[] };
+      /** A pair that must appear; an optional pair is checked when both files exist. */
+      required: boolean;
+      before: At;
+      after: At;
     }
-    const PAIRS: Pair[] = []; // TODO: waits on the final measurements
-    expect(PAIRS.length, "no before-and-after pair yet").toBeGreaterThanOrEqual(
-      1
-    );
+    const BASELINE = "e2e/fixtures/perf-baseline.json";
+    const AFTER = "docs/perf/after.json";
+    // Pre-wired. To fill: write each pair's "Before" and "After" values into
+    // the numbers section. The after.json field paths assume the shape
+    // { routes: { "/": { median: { perf, a11y } } } }; adjust them to what
+    // PRV-18 commits. No before-measurement of Lighthouse is committed today,
+    // so those two pairs are optional and name the file PRV-18 would add.
+    const PAIRS: Pair[] = [
+      {
+        measure: "first-load JavaScript",
+        madeUp: false,
+        required: true,
+        before: { file: BASELINE, field: ["original", "/"] },
+        after: { file: BASELINE, field: ["current", "/"] },
+      },
+      {
+        measure: "Lighthouse performance",
+        madeUp: false,
+        required: false,
+        before: {
+          file: "docs/perf/before.json",
+          field: ["routes", "/", "median", "perf"],
+        },
+        after: { file: AFTER, field: ["routes", "/", "median", "perf"] },
+      },
+      {
+        measure: "Lighthouse accessibility",
+        madeUp: false,
+        required: false,
+        before: {
+          file: "docs/perf/before.json",
+          field: ["routes", "/", "median", "a11y"],
+        },
+        after: { file: AFTER, field: ["routes", "/", "median", "a11y"] },
+      },
+    ];
+    expect(
+      existsSync(path.join(ROOT, AFTER)),
+      `${AFTER} does not exist yet: the numbers wait on the final measurements`
+    ).toBe(true);
     const numbers = section("Before and after numbers");
+    const read = (at: At) => {
+      let v: unknown = JSON.parse(
+        readFileSync(path.join(ROOT, at.file), "utf8")
+      );
+      for (const key of at.field) v = (v as Record<string, unknown>)[key];
+      expect(
+        Number.isFinite(Number(v)),
+        `${at.file} ${at.field.join(".")}`
+      ).toBe(true);
+      return Number(v).toLocaleString("en-US");
+    };
+    let checked = 0;
     for (const pair of PAIRS) {
-      const read = (at: Pair["before"]) => {
-        let v: unknown = JSON.parse(
-          readFileSync(path.join(ROOT, at.file), "utf8")
-        );
-        for (const key of at.field) v = (v as Record<string, unknown>)[key];
-        return Number(v).toLocaleString("en-US");
-      };
+      const present = [pair.before, pair.after].every((at) =>
+        existsSync(path.join(ROOT, at.file))
+      );
+      if (!pair.required && !present) continue;
+      checked += 1;
+      expect(numbers, pair.measure).toContain(pair.measure);
       expect(numbers, pair.measure).toMatch(/Before/);
       expect(numbers, pair.measure).toMatch(/After/);
       expect(numbers, `before ${pair.before.file}`).toContain(
         read(pair.before)
       );
       expect(numbers, `after ${pair.after.file}`).toContain(read(pair.after));
-      if (pair.madeUp) expect(numbers).toMatch(/made[- ]up/i);
+      expect(numbers, pair.measure).toMatch(
+        pair.madeUp ? /made[- ]up/i : /real measurement/i
+      );
     }
+    expect(checked, "no before-and-after pair checked").toBeGreaterThanOrEqual(
+      1
+    );
   });
 
   // -------------------------------------------------------------------------
@@ -603,7 +670,11 @@ async function navOf(
 /** Files outside this ticket's scope. */
 function outsideScope(files: string[]): string[] {
   return files.filter(
-    (f) => f !== POST_FILE && f !== SPEC_FILE && !f.startsWith(`${PHOTO_DIR}/`)
+    (f) =>
+      f !== POST_FILE &&
+      f !== SPEC_FILE &&
+      f !== TICKET_FILE &&
+      !f.startsWith(`${PHOTO_DIR}/`)
   );
 }
 
@@ -613,7 +684,7 @@ test("changes stay within PRV-21 scope", async ({ browser }, testInfo) => {
 
   // The allowlist, on samples, so a wrong rule fails even with no PR.
   expect(
-    outsideScope([POST_FILE, SPEC_FILE, `${PHOTO_DIR}/a-800.webp`])
+    outsideScope([POST_FILE, SPEC_FILE, TICKET_FILE, `${PHOTO_DIR}/a-800.webp`])
   ).toEqual([]);
   expect(
     outsideScope(["package.json", "content/blog/other.mdx", "public/x.webp"])
