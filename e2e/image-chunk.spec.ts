@@ -1,4 +1,11 @@
-import { readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { expect, type Request, type TestInfo } from "@playwright/test";
@@ -13,6 +20,7 @@ import {
 } from "./support/git";
 import { stubVercelInsights } from "./support/page";
 import { BUDGET_ROUTES, firstLoadJs } from "./support/perf";
+import { compareBuilds, visibleMarkup } from "../scripts/compare-builds";
 
 /**
  * PRV-45: the post page (/blog/[slug]) and the case-study page (/work/[slug])
@@ -354,6 +362,59 @@ test("the blog routes drop and no other route moves", async ({
   for (const route of BUDGET_ROUTES)
     if (!(BLOG_ROUTES as readonly string[]).includes(route))
       expect(measured[route], route).toBe(BASE_BYTES[route]);
+});
+
+test("the build comparison drops only script preloads", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const preload = (href: string, order = 0) =>
+    order === 0
+      ? `<link rel="preload" as="script" fetchPriority="low" href="${href}"/>`
+      : `<link href='${href}' AS=script REL="preload">`;
+  const prefetch = (href: string) =>
+    `<link rel="prefetch" as="script" href="${href}"/>`;
+  const page = (head: string) =>
+    `<html><head>${head}<link rel="stylesheet" href="/a.css"/></head><body><img src="/x.webp"/><script src="/c.js"></script></body></html>`;
+
+  // A script preload goes, in either attribute order; a prefetch stays.
+  expect(visibleMarkup(page(preload("/1.js")))).toBe(
+    page("").replace(/<script.*<\/script>/, "")
+  );
+  expect(visibleMarkup(page(preload("/2.js", 1)))).toBe(
+    page("").replace(/<script.*<\/script>/, "")
+  );
+  expect(visibleMarkup(page(prefetch("/1.js")))).toContain(prefetch("/1.js"));
+  for (const rel of ["preload prefetch", "modulepreload"])
+    expect(
+      visibleMarkup(`<link rel="${rel}" as="script" href="/1.js">`)
+    ).not.toBe("");
+
+  // End to end: two builds that differ only in a script preload match; a
+  // difference in a script prefetch is reported.
+  const dir = mkdtempSync(path.join(os.tmpdir(), "compare-builds-"));
+  try {
+    const build = (name: string, head: string) => {
+      const next = path.join(dir, name, ".next");
+      mkdirSync(path.join(next, "server/app"), { recursive: true });
+      writeFileSync(path.join(next, "BUILD_ID"), name);
+      writeFileSync(
+        path.join(next, "prerender-manifest.json"),
+        JSON.stringify({ routes: { "/": {} } })
+      );
+      writeFileSync(
+        path.join(next, "app-path-routes-manifest.json"),
+        JSON.stringify({ "/page": "/" })
+      );
+      writeFileSync(path.join(next, "server/app/index.html"), page(head));
+      return path.join(dir, name);
+    };
+    const a = build("a", preload("/1.js") + prefetch("/p1.js"));
+    const b = build("b", preload("/2.js", 1) + prefetch("/p1.js"));
+    const c = build("c", preload("/1.js") + prefetch("/p2.js"));
+    expect(compareBuilds(a, b)).toEqual([]);
+    expect(compareBuilds(a, c)).toEqual(["index.html: markup differs"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 /** The home and work list's file on main before PRV-45, content-hashed. */

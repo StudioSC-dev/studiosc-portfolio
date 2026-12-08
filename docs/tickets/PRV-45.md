@@ -61,7 +61,9 @@
      elements and script preload links are removed: the same images, markup, `src`, `srcset` and `sizes`. The
      build's app routes and prerendered routes are unchanged. The gallery still works, a missing slug is still a
      404, and a post reached by a client-side link hydrates. T: manual, `npx tsx scripts/compare-builds.ts
-     <99f25c6-tree> <head-tree>` on the two production builds (Notes); `photos.spec.ts › gallery as drawn` and
+     <99f25c6-tree> <head-tree>` on two clean production builds (Notes), which drops only links whose `rel` is
+     exactly `preload` and whose `as` is `script`, so a changed script prefetch is reported (`image-chunk.spec.ts ›
+     the build comparison drops only script preloads`); `photos.spec.ts › gallery as drawn` and
      `writing.spec.ts › post as drawn` (`-g`); `image-chunk.spec.ts › a post reached by a link hydrates its gallery`
      (from `/blog` through the Life view to `/blog/first-marathon` without a full page load, then the gallery's
      next and thumbnail buttons move its counter).

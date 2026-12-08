@@ -7,19 +7,47 @@
  * that both builds prerender the same pages and serve the same routes
  * (`prerender-manifest.json` routes, `app-path-routes-manifest.json`), and
  * that every prerendered `.html` page is the same in both once its
- * `<script>` elements and script preload links are removed: the markup,
- * images, `src`, `srcset` and `sizes` visitors see. Chunk names and the
- * scripts that load them may differ. Prints one line per difference and a
- * summary, and exits 1 when anything differs.
+ * `<script>` elements and script preload links (`rel="preload"` with
+ * `as="script"`, in any attribute order) are removed: the markup, images,
+ * `src`, `srcset` and `sizes` visitors see. Chunk names and the scripts that
+ * load them may differ; any other link, a script prefetch included, may not.
+ * Prints one line per difference and a summary, and exits 1 when anything
+ * differs.
  */
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 
-/** A page's markup without its scripts or script preloads. */
+/** A tag's attributes, names lower-cased, in any order. */
+function attributes(tag: string): Map<string, string> {
+  const found = new Map<string, string>();
+  const attr =
+    /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  for (const m of tag
+    .replace(/^<link\b/i, "")
+    .replace(/\/?>$/, "")
+    .matchAll(attr))
+    found.set(m[1].toLowerCase(), m[2] ?? m[3] ?? m[4] ?? "");
+  return found;
+}
+
+/** A `<link>` whose `rel` is exactly `preload` and whose `as` is `script`. */
+function isScriptPreload(tag: string): boolean {
+  const attrs = attributes(tag);
+  return (
+    attrs.get("rel")?.trim().toLowerCase() === "preload" &&
+    attrs.get("as")?.trim().toLowerCase() === "script"
+  );
+}
+
+/**
+ * A page's markup without its `<script>` elements and its script preload
+ * links. Every other link stays, a script prefetch (`rel="prefetch"`)
+ * included, so a change to one is reported.
+ */
 export function visibleMarkup(html: string): string {
   return html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, "")
-    .replace(/<link\b[^>]*\bas="script"[^>]*\/?>/g, "");
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<link\b[^>]*>/gi, (tag) => (isScriptPreload(tag) ? "" : tag));
 }
 
 function htmlFiles(dir: string): string[] {
