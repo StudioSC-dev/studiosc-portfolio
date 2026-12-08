@@ -51,3 +51,30 @@ PRV-13
      covers the visual look only: layout, spacing, type, colour, copy, image frames, section order, visible motion
      and both themes. It does not cover demo behaviour or exact easing. A width that no board draws is skipped and
      listed in the PR for QA. T: `case-tt.spec.ts › PRV-13 fidelity rows`.
+
+## Amendment (orchestrator, 2026-12-06)
+
+- **Owner signature:** the owner signed rows D20 to D27 in `docs/boards/deviations.md` (2026-12-06). They let the
+  boards' grey "Screenshot to come" placeholder text (D20 to D23) and the placeholder boxes' lack of a picture (D24
+  to D27) differ from the built screenshots in `case/lead` and `case/shots`, at both widths and in both themes.
+  Frame sizes, section heights, the "Screenshots" heading and the captions are still compared.
+- **Scope:** the Files scope bullet adds `docs/boards/deviations.md`, rows D20 to D27 only (no other row added,
+  changed or removed), and this ticket file. AC5's scope test checks both.
+
+
+## Amendment (orchestrator, 2026-12-07)
+
+- **Scope:** the Files scope bullet adds `e2e/people.spec.ts`, limited to generalising the local-photo lookup
+  (`postPhotoOf`) so `/work/<slug>/<name>-<w>.webp` is checked against a JSON variant list in
+  `public/work/<slug>/`, exactly as `/blog/` is, and `public/work/tallyandtrace/photos.json`, the variant list for
+  this case study. Nothing the rule checks for `/img/` or `/blog/` is relaxed, and the list names exactly the files
+  that ship.
+- **Reason:** the lead and screenshots are the first local case images, and `people.spec.ts › sized variants`
+  (PRV-8) predates them: it failed with `/work/tallyandtrace/lead-1440.webp is not a listed variant`.
+- **Srcset:** the case template serves a case's own `/work/` WebP as it is (one file, no srcset), so the lookup
+  also lets a listed `/work/` image have no srcset. The srcset rule for every other local photo and for Cloudinary
+  images is unchanged, and any srcset candidate must still stand for the same source.
+- **AC5 count:** AC5's "exactly four file additions" reads, after this amendment, as five additions under
+  `public/work/tallyandtrace/`: the four WebPs and `public/work/tallyandtrace/photos.json`, each at that exact path
+  (a nested `photos.json` fails). Changes to `e2e/people.spec.ts` are limited to the lookup, the slot check and their
+  controls, checked line by line against the PR base.
