@@ -674,6 +674,40 @@ const SCOPE = [
   "docs/tickets/PRV-11.md",
   SECTIONS,
   MERGED,
+  // The signed rows D28-D35 and the references regen rewrote for them: the
+  // work and home boards' references for the states those rows name, and
+  // spec.json that records them. Exact paths, so any other reference fails.
+  "e2e/fidelity-harness.spec.ts",
+  "docs/boards/deviations.md",
+  "docs/boards/spec.json",
+  "docs/boards/ref/pages-work-desktop/work.contact-filter-dev-1440-dark.webp",
+  "docs/boards/ref/pages-work-desktop/work.contact-filter-dev-1440-light.webp",
+  "docs/boards/ref/pages-work-desktop/work.list-default-1440-dark.webp",
+  "docs/boards/ref/pages-work-desktop/work.list-default-1440-light.webp",
+  "docs/boards/ref/pages-work-desktop/work.list-filter-dev-1440-dark.webp",
+  "docs/boards/ref/pages-work-desktop/work.list-filter-dev-1440-light.webp",
+  "docs/boards/ref/pages-work-desktop/work.list-filter-live-1440-dark.webp",
+  "docs/boards/ref/pages-work-desktop/work.list-filter-live-1440-light.webp",
+  "docs/boards/ref/pages-work-desktop/work.list-filter-qa-1440-dark.webp",
+  "docs/boards/ref/pages-work-desktop/work.list-filter-qa-1440-light.webp",
+  "docs/boards/ref/pages-work-phone/work.list-default-390-dark.webp",
+  "docs/boards/ref/pages-work-phone/work.list-default-390-light.webp",
+  "docs/boards/ref/pages-work-phone/work.list-filter-dev-390-dark.webp",
+  "docs/boards/ref/pages-work-phone/work.list-filter-dev-390-light.webp",
+  "docs/boards/ref/pages-work-phone/work.list-filter-live-390-dark.webp",
+  "docs/boards/ref/pages-work-phone/work.list-filter-live-390-light.webp",
+  "docs/boards/ref/pages-work-phone/work.list-filter-qa-390-dark.webp",
+  "docs/boards/ref/pages-work-phone/work.list-filter-qa-390-light.webp",
+  "docs/boards/ref/range-dark-desktop/home.work-default+pre-D13-1440-dark.webp",
+  "docs/boards/ref/range-dark-desktop/home.work-default-1440-dark.webp",
+  "docs/boards/ref/range-light-desktop/home.work-default+pre-D13-1440-light.webp",
+  "docs/boards/ref/range-light-desktop/home.work-default-1440-light.webp",
+  "docs/boards/ref/range-phone/home.work-default+pre-D15-390-dark.webp",
+  "docs/boards/ref/range-phone/home.work-default+pre-D15-390-light.webp",
+  "docs/boards/ref/range-phone/home.work-default-390-dark.webp",
+  "docs/boards/ref/range-phone/home.work-default-390-light.webp",
+  "docs/boards/ref/range-phone/home.work-plate-prev-390-dark.webp",
+  "docs/boards/ref/range-phone/home.work-tab-ai-390-light.webp",
 ];
 const outsideScope = (files: string[]) =>
   files.filter(
@@ -749,13 +783,15 @@ homeTest("changes stay within PRV-11 scope", async ({ browser }, testInfo) => {
       "app/preview/home/page.tsx",
       "app/blog/page.tsx",
       "docs/boards/spec.json",
+      "docs/boards/ref/range-phone/home.work-default-390-dark.webp",
+      "docs/boards/ref/pages-about-desktop/about.believe-default-1440-light.webp",
       "e2e/real-plates.spec.ts",
       "e2e/cv.spec.ts",
     ])
   ).toEqual([
     "components/range/Plate.tsx",
     "app/blog/page.tsx",
-    "docs/boards/spec.json",
+    "docs/boards/ref/pages-about-desktop/about.believe-default-1440-light.webp",
     "e2e/cv.spec.ts",
   ]);
 

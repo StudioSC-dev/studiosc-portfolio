@@ -3418,7 +3418,7 @@ test.describe("fidelity harness", () => {
         ] = null;
       });
       expect(elsewhere.problems.join("\n")).toContain(
-        `${row}: pages-404-phone.dc.html, the undrawn evidence at 390, does not draw /preview/home`
+        `${row}: pages-404-phone.dc.html, the undrawn evidence at 390, does not draw /`
       );
       expect(elsewhere.undrawn).not.toContain(`${row} at 390`);
 

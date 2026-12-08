@@ -98,3 +98,15 @@ PRV-11
   hold `e2e/home.spec.ts` yet), up to 241,483 B. No other route and no other PR is covered.
 - **Scope extended:** `e2e/guards.spec.ts`, `e2e/case-template.spec.ts` and `e2e/support/perf.ts`, and
   `e2e/people.spec.ts` as already allowed. The scope test allows exactly those.
+
+## Amendment (signed rows, 2026-12-08)
+
+- **Why:** the owner signed deviation rows D28-D35 (work/list preview frames, the rows the site ships without, and the
+  count lines). `boards:regen` must rewrite the references they change, and the harness spec names the home route.
+- **Change:** `docs/boards/deviations.md` holds the rows. `boards:regen` re-rendered the five boards they touch (the
+  two work boards and the three home boards); only the captures whose content the rows change were rewritten in
+  `spec.json` and `docs/boards/ref/`, and every other capture and reference stays as main has it. Nothing is deleted.
+  `e2e/fidelity-harness.spec.ts` reads `/` for the undrawn-evidence message instead of `/preview/home`, which
+  796b447 removed.
+- **Scope extended:** `docs/boards/deviations.md`, `docs/boards/spec.json`, `e2e/fidelity-harness.spec.ts` and the
+  28 reference paths `git diff --name-only origin/main -- docs/boards/ref` lists. The scope test allows exactly those.
