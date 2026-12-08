@@ -118,3 +118,12 @@ PRV-11
 - **Change:** `components/ui/StatusText.tsx` gains an optional `as` prop (`"span"` or `"p"`, default `"span"`), so its
   other callers draw exactly what they drew. `components/work/ProjectRow.tsx` passes `as="p"` on desktop.
 - **Scope extended:** `components/ui/StatusText.tsx`. The scope test allows exactly that path.
+
+## Amendment (orchestrator, 2026-12-09)
+
+- **Why:** AC7 says each preview goes through PRV-8's loader. A case's own committed WebP has no variants to choose
+  between, and PRV-13 already lets the case template deliver those files directly.
+- **Change:** a preview whose image is a committed case WebP (`/work/<slug>/<file>.webp`) is delivered directly, as
+  PRV-13 allows. Cloudinary images and every other image still go through the loader. `home.spec.ts › work previews`
+  asserts both branches.
+- **Scope extended:** none.
