@@ -47,11 +47,13 @@ the board's value, within the usual tolerance, is then required.
   measured in each state, width and theme, every edge that follows it in the page is compared with Δ removed, and
   nothing else: the keys after it in its section, the section's height, and the gap lines of the sections after it,
   each gap through its two endpoints. A `frame` row suppresses no failure of its own. Where the board value
-  matches two or more elements of the rendered board (PRV-46), `boards:regen` records them (a list's frames, its
-  `sc-for` steps dropped), and the site's selector must match as many: the i-th site element is the frame of the
-  i-th recorded one, each pair compared as above and named `<id>.<i>`. Such a row is the only frame row in its
-  section, its frames must be apart, and it is refused in a state held in flight and beside board motion in its
-  section. A frame row is refused, by name, in a section and state a control is checked from or into, and beside
+  matches two or more shown elements of the rendered board, or one or more where it has an `sc-for` step (PRV-46),
+  `boards:regen` records them (a list's frames, its `sc-for` steps dropped). Only elements that render count, on
+  either side: a card a filter hides is not a frame. The site's selector must match as many shown elements: the
+  i-th is the frame of the i-th recorded one, each pair compared as above and named `<id>.<i>`. Such a row is the
+  only frame row in its section, and no single frame row may be signed in another section of the same page. Its
+  frames must be apart, and it is refused in a state held in flight and beside board motion in its section. A
+  board value that is a selector list (a top-level comma) with an `sc-for` step is refused, by row. A frame row is refused, by name, in a section and state a control is checked from or into, and beside
   a key across a frame's height that is not its ancestor, unless every frame row there folds nothing: each
   frame's height is exactly the board's, its left edge, top edge and width within a key's tolerance, and no
   control is the frame or inside it. Then every position is compared as measured, and only what is inside the
