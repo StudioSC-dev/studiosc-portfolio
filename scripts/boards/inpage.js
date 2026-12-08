@@ -733,40 +733,67 @@
    * row's copy without every frame that matched once, and `keyEls` each
    * key's element id, which motion is bound to.
    */
+  const frameData = (el, keys, origin) => {
+    const r = el.getBoundingClientRect();
+    const hit = keys.find((k) => k.el === el);
+    return {
+      el: idOf(el),
+      path: pathOf(el),
+      box: [
+        round(r.left + scrollX - origin.x),
+        round(r.top + scrollY - origin.y),
+        round(r.width),
+        round(r.height),
+      ],
+      key: hit ? hit.key : null,
+      inner: keys
+        .filter((k) => k.el !== el && el.contains(k.el))
+        .map((k) => k.key),
+      outer: keys
+        .filter((k) => k.el !== el && k.el.contains(el))
+        .map((k) => k.key),
+    };
+  };
+
+  /**
+   * A frame row on a list (PRV-46): `list` asks for every element a selector
+   * matches (two or more) to be measured, in order, as `list`; `nth` with
+   * `of` takes the nth of exactly `of` matches as the one frame, and a
+   * different count is reported as the count.
+   */
   const framesOf = (row, els, excluded, keys, origin) => {
     const frames = {};
     const held = [];
     for (const f of row.frames) {
       const found = frameMatches(els, excluded, f.selector);
-      if (found.length !== 1) {
+      if (f.list) {
+        if (found.length < 2) {
+          frames[f.id] = { count: found.length };
+          continue;
+        }
+        frames[f.id] = {
+          count: found.length,
+          list: found.map((el) =>
+            visible(el) ? frameData(el, keys, origin) : { hidden: true }
+          ),
+        };
+        held.push(...found.filter((el) => visible(el)));
+        continue;
+      }
+      if (f.nth !== undefined && found.length !== f.of) {
+        frames[f.id] = { count: found.length, of: f.of };
+        continue;
+      }
+      if (f.nth === undefined && found.length !== 1) {
         frames[f.id] = { count: found.length };
         continue;
       }
-      const el = found[0];
+      const el = f.nth === undefined ? found[0] : found[f.nth];
       if (!visible(el)) {
         frames[f.id] = { count: 1, hidden: true };
         continue;
       }
-      const r = el.getBoundingClientRect();
-      const hit = keys.find((k) => k.el === el);
-      frames[f.id] = {
-        count: 1,
-        el: idOf(el),
-        path: pathOf(el),
-        box: [
-          round(r.left + scrollX - origin.x),
-          round(r.top + scrollY - origin.y),
-          round(r.width),
-          round(r.height),
-        ],
-        key: hit ? hit.key : null,
-        inner: keys
-          .filter((k) => k.el !== el && el.contains(k.el))
-          .map((k) => k.key),
-        outer: keys
-          .filter((k) => k.el !== el && k.el.contains(el))
-          .map((k) => k.key),
-      };
+      frames[f.id] = { count: 1, ...frameData(el, keys, origin) };
       held.push(el);
     }
     return {
@@ -1683,6 +1710,47 @@
         });
       }
       return counts;
+    },
+
+    /**
+     * Draws the signed copy rows' built text (PRV-46). Each entry names, within
+     * the elements its selector matches, the innermost element whose
+     * rendered text is the entry's text (whitespace collapsed); it must be
+     * exactly one, and its whole text becomes the entry's `to`. Throws,
+     * naming the entry, when it is none or more than one.
+     */
+    render(spec) {
+      const norm = (s) => s.replace(/\s+/g, " ").trim();
+      const textOf = (el) => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let s = "";
+        let n;
+        while ((n = walker.nextNode())) {
+          const range = document.createRange();
+          range.selectNodeContents(n);
+          if (
+            n.data.trim() &&
+            [...range.getClientRects()].some((r) => r.width > 0 && r.height > 0)
+          )
+            s += n.data;
+        }
+        return norm(s);
+      };
+      for (const entry of spec.entries) {
+        const want = norm(entry.text);
+        const roots = [...document.querySelectorAll(entry.selector)];
+        const found = roots
+          .flatMap((r) => [r, ...r.querySelectorAll("*")])
+          .filter((el) => textOf(el) === want);
+        const bearers = found.filter(
+          (el) => !found.some((o) => o !== el && el.contains(o))
+        );
+        if (bearers.length !== 1)
+          throw new Error(
+            `${entry.id}: ${bearers.length} elements within ${entry.selector} have the whole text "${entry.text}", not one`
+          );
+        bearers[0].textContent = entry.to;
+      }
     },
 
     /** Measures rows; see scripts/boards/capture.ts for the shape. */

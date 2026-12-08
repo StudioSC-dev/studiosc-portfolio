@@ -28,6 +28,7 @@ import {
   checkSite,
   pairName,
   stillRow,
+  renderedKey,
   usesKey,
   type Only,
 } from "../scripts/boards/check";
@@ -44,6 +45,9 @@ import {
   foldCapture,
   frameOverlap,
   frameOverlaps,
+  listFrameProblem,
+  listFrameRows,
+  listedStill,
   themeDiffers,
   boundMotion,
   framedRows,
@@ -79,6 +83,7 @@ import {
   type BoardsDir,
   type Capture,
   type Deviation,
+  type FramedRecord,
   type KeyMeasure,
   type Later,
   type Manifest,
@@ -134,6 +139,9 @@ import {
   plannedCaptures,
   registerHash,
   rowStates,
+  listFramesFor,
+  renderedFor,
+  renderedPlan,
   rowsOmittedFor,
   rowsOmittedProblem,
   type BoardTheme,
@@ -15378,3 +15386,510 @@ function worktrees(): { path: string; head: string }[] {
     }))
     .filter((w) => w.path && w.head);
 }
+
+// --- PRV-46: signed copy rows at regen, and frame rows on lists -------------
+
+const P46_TICKET = "docs/tickets/PRV-46.md";
+const P46_ORIGIN = "http://p46.invalid";
+const P46_ROW: Row = {
+  id: "s",
+  section: "s",
+  route: "/work",
+  ticket: "PRV-46",
+  built: true,
+  board: "#s",
+  site: "#s",
+  render: [{ text: "10 projects" }],
+  sources: {
+    "1440": {
+      light: { board: "p46.dc.html", theme: "drawn" },
+      dark: { board: "p46.dc.html", theme: "toggle" },
+    },
+    "390": null,
+  },
+  states: ["default"],
+};
+const P46_SECTIONS: Sections = {
+  ...OMIT_SECTIONS,
+  keys: LIST_KEYS,
+  states: {},
+  rows: [P46_ROW],
+};
+const P46_WHERE: Where = { state: "default", width: "1440", theme: "light" };
+const P46_COPY: Deviation = {
+  id: "D31",
+  section: ["s"],
+  state: ["default"],
+  width: ["1440"],
+  theme: ["light"],
+  property: "copy",
+  board: "10 projects",
+  built: "4 projects",
+  from: "harness",
+  accepted: "owner, 2026-12-08",
+  expires: null,
+};
+const P46_FRAME: Deviation = {
+  id: "D28",
+  section: ["s"],
+  state: ["default"],
+  width: ["1440"],
+  theme: ["light"],
+  property: "frame",
+  board: 'ol > sc-for > li > div[aria-hidden="true"]:first-child',
+  built: "ol > li > .pv",
+  from: "harness",
+  accepted: "owner, 2026-12-08",
+  expires: null,
+};
+interface P46Card {
+  /** The preview frame's height. */
+  pv: number;
+  /** Inline style added to its frame, heading. */
+  pvStyle?: string;
+  hStyle?: string;
+}
+/**
+ * A work list page: a heading, a count line sized by its text and a list of
+ * cards, each a preview frame (aria-hidden), a heading and a link.
+ */
+const p46Html = (
+  count: string,
+  cards: P46Card[],
+  extra = "",
+  more = ""
+): string =>
+  "<style>body{margin:0;font:16px/24px sans-serif}#s{width:800px;padding:20px}" +
+  "h1{margin:0;font:700 40px/48px serif}.c{margin:8px 0 0 auto;width:fit-content;color:#555}" +
+  "ol{list-style:none;margin:16px 0 0;padding:0}li{padding:20px 0;border-top:1px solid #ccc}" +
+  ".pv{background:#ddd;width:200px}h2{margin:8px 0 0;font:600 22px/30px serif}</style>" +
+  `<section id="s"><h1>Every project</h1><p class="c">${count}</p><ol>${cards
+    .map(
+      (c, i) =>
+        `<li><div class="pv" aria-hidden="true" style="height:${c.pv}px;${c.pvStyle ?? ""}"></div>` +
+        `<h2 style="${c.hStyle ?? ""}">Card ${i + 1}</h2><a href="/work/${i}">Open</a></li>`
+    )
+    .join("")}${extra}</ol>${more}</section>`;
+async function p46Capture(
+  browser: Browser,
+  html: string,
+  side: "board" | "site",
+  opts: Parameters<typeof captureState>[5] = {},
+  queries?: (q: ReturnType<typeof rowQueries>) => ReturnType<typeof rowQueries>,
+  width = 900
+): Promise<Capture> {
+  const page = await browser.newPage({ viewport: { width, height: 1000 } });
+  try {
+    await page.addInitScript({ path: INPAGE });
+    await page.route(`${P46_ORIGIN}/**`, (route) =>
+      route.fulfill({ contentType: "text/html", body: html })
+    );
+    await page.goto(`${P46_ORIGIN}/work`);
+    const q = rowQueries([P46_ROW], [P46_ROW], side);
+    return await captureState(
+      page,
+      P46_SECTIONS,
+      queries ? queries(q) : q,
+      { state: "default", theme: "light", toggle: false },
+      side,
+      opts
+    );
+  } finally {
+    await page.close();
+  }
+}
+/** The board page and the capture regen makes of it, with the copy rows in force. */
+const p46Board = (
+  browser: Browser,
+  html: string,
+  rows: Deviation[],
+  width = 900
+) => {
+  const active = activeDeviations(rows, []);
+  return p46Capture(
+    browser,
+    html,
+    "board",
+    {
+      hide: renderedFor(active, [P46_ROW], P46_WHERE),
+      listFrames: listFramesFor(active, [P46_ROW], P46_WHERE),
+    },
+    undefined,
+    width
+  );
+};
+/**
+ * A list page compared as the check compares a row with a list frame row:
+ * the frames the board capture recorded are paired by index with the site's.
+ */
+async function p46Lines(
+  browser: Browser,
+  board: string,
+  site: string,
+  opts: { deviation?: Deviation; width?: number; recorded?: FramedRecord } = {}
+): Promise<string[]> {
+  const d = opts.deviation ?? P46_FRAME;
+  const width = opts.width ?? 900;
+  const ref = await p46Board(browser, board, [d], width);
+  const rec = opts.recorded ?? ref.framed?.[0];
+  if (!rec) return ["no frames recorded"];
+  const stale = listFrameProblem(d, rec);
+  if (stale) return [`frame ${d.id} board: ${stale}`];
+  const { rows, at } = listFrameRows(d, rec);
+  const cap = await p46Capture(
+    browser,
+    site,
+    "site",
+    {},
+    (q) =>
+      q.map((x) => ({
+        ...x,
+        frames: rows.map((r) => ({
+          id: r.id,
+          selector: r.built,
+          ...at.get(r.id),
+        })),
+      })),
+    width
+  );
+  return framedLines(
+    rows,
+    ref.rows.s!,
+    listedStill(ref.rows.s!, d.id, rec),
+    cap.rows.s!
+  );
+}
+const P46_BOARD = p46Html("10 projects", [
+  { pv: 100 },
+  { pv: 100 },
+  { pv: 100 },
+  { pv: 100 },
+]);
+/** The site draws the same page, with taller frames, and the signed count. */
+const p46Site = (n: number, pv = 160, each: Partial<P46Card>[] = []) =>
+  p46Html(
+    "10 projects",
+    Array.from({ length: n }, (_, i) => ({ pv, ...each[i] }))
+  );
+
+test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => {
+  test.beforeEach(() => chromiumOnly());
+
+  test("a copy row renders the reference with the signed text", async ({
+    browser,
+  }) => {
+    const site = p46Html("4 projects", [{ pv: 100 }]);
+    const drawn = await p46Board(browser, P46_BOARD, [P46_COPY]);
+    expect(drawn.rendered).toEqual([
+      { id: "D31", section: "s", text: "10 projects", to: "4 projects" },
+    ]);
+    // The count line is the one key whose box moves with its text.
+    const keyOf = (c: Capture) =>
+      c.rows.s!.keys.find(
+        (k) => k.label === "4 projects" || k.label === "10 projects"
+      )!;
+    const plain = await p46Board(browser, P46_BOARD, []);
+    const sitecap = await p46Capture(browser, site, "site");
+    expect(keyOf(plain).box, "the board's own line is wider").not.toEqual(
+      keyOf(sitecap).box
+    );
+    expect(keyOf(drawn).box, "the drawn line is the site's, exactly").toEqual(
+      keyOf(sitecap).box
+    );
+    // A site whose line sits one pixel off fails.
+    const off = await p46Capture(
+      browser,
+      p46Html("4 projects", [{ pv: 100 }]).replace(
+        "margin:8px 0 0 auto",
+        "margin:8px 1px 0 auto"
+      ),
+      "site"
+    );
+    expect(keyOf(drawn).box).not.toEqual(keyOf(off).box);
+  });
+
+  test("a copy row renders only where it is signed and named", async ({
+    browser,
+  }) => {
+    const here = (d: Deviation, row: Row = P46_ROW, w: Where = P46_WHERE) =>
+      renderedFor(activeDeviations([d], ["PRV-1"]), [row], w).length;
+    expect(here(P46_COPY)).toBe(1);
+    expect(here({ ...P46_COPY, state: ["filter-x"] }), "state").toBe(0);
+    expect(here({ ...P46_COPY, width: ["390"] }), "width").toBe(0);
+    expect(here({ ...P46_COPY, theme: ["dark"] }), "theme").toBe(0);
+    expect(here({ ...P46_COPY, section: ["n"] }), "section").toBe(0);
+    expect(here({ ...P46_COPY, built: "" }), "omit's empty value").toBe(0);
+    expect(here({ ...P46_COPY, board: "9 projects" }), "other text").toBe(0);
+    expect(here({ ...P46_COPY, expires: "PRV-1" }), "expired").toBe(0);
+    expect(
+      renderedFor(
+        activeDeviations([{ ...P46_COPY, expires: "PRV-1" }], []),
+        [P46_ROW],
+        P46_WHERE
+      ).length,
+      "not yet expired"
+    ).toBe(1);
+    expect(here(P46_COPY, { ...P46_ROW, render: undefined }), "no entry").toBe(
+      0
+    );
+    // Unsigned: the reference is the board's own, drawn as before.
+    const own = await p46Board(browser, P46_BOARD, []);
+    expect(own.rendered).toBeUndefined();
+    // A text that is not one element's whole text stops regen, by row.
+    for (const text of ["11 projects", "Card"]) {
+      const miss = p46Capture(browser, P46_BOARD, "board", {
+        hide: [
+          {
+            selector: "#s",
+            mode: "render",
+            text,
+            to: "x",
+            id: "D31",
+            section: "s",
+          },
+        ],
+      });
+      await expect(miss).rejects.toThrow(/D31: 0 elements|D31: \d+ elements/);
+    }
+    // Planned captures carry the rows; a reference drawn with others is stale.
+    const plan = plannedCaptures(
+      P46_SECTIONS,
+      boardThemes(P46_SECTIONS, "p46.dc.html", "1440").find(
+        (b) => b.theme === "light"
+      )!,
+      { deviations: [P46_COPY], merged: [] }
+    );
+    const want = renderedPlan(
+      plan.find((p) => p.key === "light/default")!.hide
+    );
+    expect(want).toEqual([
+      { id: "D31", section: "s", text: "10 projects", to: "4 projects" },
+    ]);
+    expect(renderedKey(want)).not.toBe(renderedKey([]));
+    expect(renderedKey(want)).not.toBe(
+      renderedKey([{ ...want[0], to: "3 projects" }])
+    );
+  });
+
+  for (const width of [900, 390])
+    test(`frame rows pair a list's frames at ${width}`, async ({ browser }) => {
+      for (const n of [4, 3]) {
+        const cards = Array.from({ length: n }, () => ({ pv: 100 }));
+        const board = p46Html("10 projects", cards);
+        // Taller frames and nothing else: it passes, with every edge after
+        // a frame compared with the height differences removed.
+        expect(
+          await p46Lines(browser, board, p46Site(n), { width }),
+          `${n} cards`
+        ).toEqual([]);
+        // Without the row the same page fails on the frames' heights.
+        const ref = await p46Capture(
+          browser,
+          board,
+          "board",
+          {},
+          undefined,
+          width
+        );
+        const site = await p46Capture(
+          browser,
+          p46Site(n),
+          "site",
+          {},
+          undefined,
+          width
+        );
+        expect(
+          compareRow("s", P46_WHERE, ref.rows.s!, site.rows.s!).length,
+          `${n} cards without the row`
+        ).toBeGreaterThan(0);
+      }
+    });
+
+  test("frame rows on a list cannot hide a real difference", async ({
+    browser,
+  }) => {
+    const lines = (site: string, board = P46_BOARD) =>
+      p46Lines(browser, board, site);
+    const has = async (site: string, what: RegExp, board?: string) =>
+      expect(await lines(site, board), what.source).toEqual(
+        expect.arrayContaining([expect.stringMatching(what)])
+      );
+    // A different count on the site.
+    await has(p46Site(3), /frame D28\.1 built: expected 4 elements/);
+    await has(p46Site(5), /frame D28\.1 built: expected 4 elements/);
+    // A frame's left edge, top edge or width.
+    await has(
+      p46Site(4, 160, [{}, { pvStyle: "margin-left:10px" }]),
+      /frame D28\.2/
+    );
+    await has(
+      p46Site(4, 160, [{}, {}, { pvStyle: "width:240px" }]),
+      /frame D28\.3/
+    );
+    await has(
+      p46Site(4, 160, [{ pvStyle: "margin-top:12px" }]),
+      /frame D28\.1|heading|control/
+    );
+    // A hidden frame on the site.
+    await has(
+      p46Site(4, 160, [{}, {}, {}, { pvStyle: "display:none" }]),
+      /frame D28\.4 built: expected one shown element/
+    );
+    // A hidden frame on the board.
+    await has(
+      p46Site(4),
+      /frame D28\.2 board: expected one shown element/,
+      p46Html("10 projects", [
+        { pv: 100 },
+        { pv: 100, pvStyle: "display:none" },
+        { pv: 100 },
+        { pv: 100 },
+      ])
+    );
+    // Frames of one row that overlap each other.
+    await has(
+      p46Site(4, 160, [{}, { pvStyle: "margin-top:-200px" }]),
+      /overlapping|frame D28/
+    );
+    // A key across a frame's height that is not its ancestor.
+    await has(
+      p46Html(
+        "10 projects",
+        Array.from({ length: 4 }, () => ({ pv: 160 })),
+        "",
+        '<p style="position:absolute;top:0;left:700px;height:900px;margin:0">x</p>'
+      ),
+      /no key across the frame's height/
+    );
+    // A difference outside the frames is still reported.
+    await has(
+      p46Site(4, 160, [{}, {}, { hStyle: "font-size:30px;line-height:40px" }]),
+      /./
+    );
+    expect(
+      (
+        await lines(
+          p46Site(4, 160, [
+            {},
+            {},
+            { hStyle: "font-size:30px;line-height:40px" },
+          ])
+        )
+      ).filter((l) => !l.includes("frame D28")).length
+    ).toBeGreaterThan(0);
+    // A selector the reference did not record: stale until regenerated.
+    const ref = await p46Board(browser, P46_BOARD, [P46_FRAME]);
+    expect(
+      await p46Lines(browser, P46_BOARD, p46Site(4), {
+        deviation: { ...P46_FRAME, board: "ol > li > h2" },
+        recorded: ref.framed![0],
+      })
+    ).toEqual([
+      expect.stringMatching(
+        /frame D28 board: .*where the reference recorded ol > sc-for > li/
+      ),
+    ]);
+  });
+
+  test("a frame row on one element still needs one match", async ({
+    browser,
+  }) => {
+    // One element on the rendered board: nothing is recorded, and the row
+    // resolves from the markup as it did.
+    const one = await p46Board(browser, p46Html("10 projects", [{ pv: 100 }]), [
+      P46_FRAME,
+    ]);
+    expect(one.framed).toBeUndefined();
+    expect(one.rows.s).not.toHaveProperty("frames");
+    expect(one.rows.s).not.toHaveProperty("frameCopy");
+    expect(one.rows.s).not.toHaveProperty("keyEls");
+    // The site matching four where the board has one still fails.
+    const ref = one.rows.s!;
+    const site = await p46Capture(browser, p46Site(4), "site", {}, (q) =>
+      q.map((x) => ({
+        ...x,
+        frames: [{ id: "D28", selector: P46_FRAME.built }],
+      }))
+    );
+    const still = synthStill(ref, { D28: [null, [0, 0, 200, 100]] });
+    expect(
+      resolveFrames("s", P46_WHERE, [P46_FRAME], ref, still, site.rows.s!, null)
+        .failures.map(describeFailure)
+        .join("\n")
+    ).toContain("frame D28 built: expected one element matching");
+    // A refusal still fails the frame row, by name.
+    const refused = resolveFrames(
+      "s",
+      P46_WHERE,
+      [P46_FRAME],
+      ref,
+      still,
+      site.rows.s!,
+      null,
+      [],
+      [
+        {
+          expected: "a section and state no control is checked in",
+          actual: "the control check into filter starts here",
+        },
+      ]
+    );
+    expect(refused.failures.map(describeFailure)).toContain(
+      "s [default, 1440, light] frame D28: expected a section and state no control is checked in, got the control check into filter starts here"
+    );
+  });
+
+  test("regen of the committed register is unchanged", () => {
+    // No section holds a render entry and no copy row names one: the plan
+    // of every committed board is what it was, with no render and no frame
+    // record asked for.
+    const boards = loadBoards(BOARDS);
+    for (const r of boards.sections.rows)
+      expect(r.render, `${r.id} has no render entry`).toBeUndefined();
+    const spec = boards.spec;
+    for (const [board, ref] of Object.entries(spec.boards))
+      for (const [key, c] of Object.entries(ref.captures)) {
+        expect(c.rendered, `${board} ${key}`).toBeUndefined();
+        expect(c.framed, `${board} ${key}`).toBeUndefined();
+      }
+    for (const [board, ref] of Object.entries(spec.boards))
+      for (const bt of boardThemes(boards.sections, board, ref.width))
+        for (const p of plannedCaptures(boards.sections, bt, boards))
+          expect(
+            p.hide.filter((h) => h.mode === "render"),
+            `${board} ${p.key}`
+          ).toEqual([]);
+  });
+
+  test("PRV-46 changes only scoped paths", () => {
+    const range = prRange();
+    test.skip(!range, "a build without PR_HEAD_SHA has no PR to judge");
+    const { base, head } = range!;
+    test.skip(
+      existsAt(base, P46_TICKET),
+      `${base} already holds ${P46_TICKET}: PRV-46's scope is checked on its own PR`
+    );
+    expect(existsAt(head, P46_TICKET), "the PR adds its ticket").toBe(true);
+    const changed = git([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      `${base}...${head}`,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    const scope =
+      /^(scripts\/boards\/(plan|capture|inpage|check|compare|model)\.(ts|js)$|scripts\/boards-regen\.ts$|e2e\/fidelity-harness\.spec\.ts$|docs\/boards\/deviations\.md$|docs\/tickets\/PRV-46\.md$)/;
+    expect(
+      changed.filter((f) => !scope.test(f)),
+      "outside Scope"
+    ).toEqual([]);
+    // No tolerance changes.
+    const tol = (sha: string) =>
+      /export const TOLERANCE = \{[^}]*\} as const;/.exec(
+        git(["show", `${sha}:scripts/boards/compare.ts`])
+      )?.[0];
+    expect(tol(head)).toBe(tol(base));
+  });
+});

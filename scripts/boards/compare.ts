@@ -4,6 +4,7 @@
  * the section, state, width, theme, property, expected and actual value.
  */
 import type {
+  FramedRecord,
   Capture,
   Deviation,
   FrameMeasure,
@@ -473,7 +474,7 @@ export interface Refusal {
 export interface Frame {
   id: string;
   /** The board's element: its key in the reference, and that key's box. */
-  boardKey: string;
+  boardKey: string | null;
   board: Box;
   /** The reference's keys inside it. */
   boardInner: string[];
@@ -617,6 +618,66 @@ export function frameOverlaps(
 }
 
 /**
+ * A frame row the reference recorded the frames of (PRV-46) as one frame row
+ * for each: `<id>.<n>`, with the index and count its site query takes.
+ */
+export function listFrameRows(
+  d: Deviation,
+  rec: FramedRecord
+): { rows: Deviation[]; at: Map<string, { nth: number; of: number }> } {
+  const at = new Map<string, { nth: number; of: number }>();
+  const rows = rec.frames.map((_, i) => {
+    const id = `${d.id}.${i + 1}`;
+    at.set(id, { nth: i, of: rec.frames.length });
+    return { ...d, id };
+  });
+  return { rows, at };
+}
+
+/**
+ * Why a frame row cannot use the frames the reference recorded for it, or
+ * null: the reference recorded them for another board value, so it is stale
+ * until regenerated.
+ */
+export const listFrameProblem = (
+  d: Deviation,
+  rec: FramedRecord
+): string | null =>
+  rec.selector === d.board
+    ? null
+    : `${d.board} where the reference recorded ${rec.selector} (run boards:regen)`;
+
+/**
+ * The reference's row with the frames it recorded for a list frame row as
+ * the board's own measure of them, in place of the committed markup's.
+ */
+export function listedStill(
+  ref: RowMeasure,
+  id: string,
+  rec: FramedRecord
+): RowMeasure {
+  return {
+    ...ref,
+    frameCopy: rec.copy,
+    frames: Object.fromEntries(
+      rec.frames.map((f, i) => [
+        `${id}.${i + 1}`,
+        f.hidden
+          ? { count: 1, hidden: true }
+          : {
+              count: 1,
+              box: f.box,
+              key: f.key,
+              inner: f.inner,
+              outer: f.outer,
+              listed: rec.frames.length,
+            },
+      ])
+    ),
+  };
+}
+
+/**
  * The frame rows of a section here, resolved: each selector must match
  * exactly one element on its side, the board's must be a key element of the
  * reference, and the board's markup must be the one the reference measured
@@ -696,7 +757,15 @@ export function resolveFrames(
       push(d, "board", `one element matching ${d.board}`, elements(bCount));
       ok = false;
     }
-    if (sCount !== 1) {
+    if (s?.of !== undefined) {
+      push(
+        d,
+        "built",
+        `${s.of} elements matching ${d.built}, the frames the reference recorded`,
+        elements(sCount)
+      );
+      ok = false;
+    } else if (sCount !== 1) {
       push(d, "built", `one element matching ${d.built}`, elements(sCount));
       ok = false;
     }
@@ -750,7 +819,13 @@ export function resolveFrames(
       }
     }
     if (!ok) continue;
-    const boardKey = b!.key ? ref!.keys.find((k) => k.key === b!.key) : null;
+    // A frame of a list is the reference's own element (PRV-46), which need
+    // not be a key: its box is the one the reference recorded.
+    const boardKey = b!.key
+      ? ref!.keys.find((k) => k.key === b!.key)
+      : b!.listed !== undefined && b!.box
+        ? { key: null, box: b!.box }
+        : null;
     if (!boardKey) {
       push(
         d,

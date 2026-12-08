@@ -14,6 +14,7 @@ import {
   type Deviation,
   type Later,
   type Row,
+  type RenderedRecord,
   type RowsOmittedRecord,
   type Sections,
   type Theme,
@@ -64,8 +65,10 @@ const boardOf = (bt: BoardTheme) =>
  */
 export interface Hide {
   selector: string;
-  mode: "hide" | "remove" | "unwrap" | "omit" | "rows-omitted";
+  mode: "hide" | "remove" | "unwrap" | "omit" | "rows-omitted" | "render";
   text?: string;
+  /** render (PRV-46): the built text drawn where the board has `text`. */
+  to?: string;
   /**
    * rows-omitted: the deviation's id, the section (row id) it is signed for
    * and that section's board element, the other sections the board draws
@@ -228,6 +231,95 @@ export function omittedFor(
         selector: row.board,
         mode: "omit" as const,
         text: o.text,
+      }))
+  );
+}
+
+/**
+ * The elements the signed copy rows in force here draw with their built
+ * text (PRV-46): each row's `render` entry whose text an active `copy` row
+ * with a built value names exactly, for that row, state, width and theme.
+ * The element within the row `selector` names whose whole text is `text` is
+ * drawn with the row's built value.
+ */
+export function renderedFor(
+  active: Deviation[],
+  rows: Row[],
+  where: Where
+): Hide[] {
+  return rows.flatMap((row) =>
+    (row.render ?? []).flatMap((o) =>
+      active
+        .filter(
+          (d) =>
+            d.property === "copy" &&
+            d.built !== "" &&
+            d.board === o.text &&
+            d.section.includes(row.id) &&
+            d.state.includes(where.state) &&
+            d.width.includes(where.width) &&
+            d.theme.includes(where.theme)
+        )
+        .map((d) => ({
+          selector: row.board,
+          mode: "render" as const,
+          text: o.text,
+          to: d.built,
+          id: d.id,
+          section: row.id,
+        }))
+    )
+  );
+}
+
+/** The render entries among a capture's hides, as the capture records them. */
+export const renderedPlan = (hides: Hide[]): RenderedRecord[] =>
+  hides
+    .filter((h) => h.mode === "render")
+    .map((h) => ({
+      id: h.id ?? "",
+      section: h.section ?? "",
+      text: h.text ?? "",
+      to: h.to ?? "",
+    }));
+
+/**
+ * A frame row's board value as the rendered board answers it (PRV-46): the
+ * runtime expands each `sc-for` into its rows, so no `sc-for` element is in
+ * the rendered DOM, and its step is dropped.
+ */
+export const renderedSelector = (board: string) =>
+  board
+    .split(">")
+    .map((s) => s.trim())
+    .filter((s) => s !== "sc-for")
+    .join(" > ");
+
+/**
+ * The frame rows in force here, for a regen to try against the rendered
+ * board (PRV-46): where one matches two or more elements, the capture
+ * records the frames (FramedRecord).
+ */
+export function listFramesFor(
+  active: Deviation[],
+  rows: Row[],
+  where: Where
+): { id: string; section: string; board: string; selector: string }[] {
+  return rows.flatMap((row) =>
+    active
+      .filter(
+        (d) =>
+          d.property === "frame" &&
+          d.section.includes(row.id) &&
+          d.state.includes(where.state) &&
+          d.width.includes(where.width) &&
+          d.theme.includes(where.theme)
+      )
+      .map((d) => ({
+        id: d.id,
+        section: row.id,
+        board: d.board,
+        selector: renderedSelector(d.board),
       }))
   );
 }
@@ -809,6 +901,7 @@ export function plannedCaptures(
         const plan = capture(state, rm, pending, [
           ...hiddenFor(register.deviations, merged, bt.rows, where, pending),
           ...omittedFor(then, bt.rows, where),
+          ...renderedFor(then, bt.rows, where),
           ...rowsOmittedFor(then, bt.rows, where),
         ]);
         const had = requested.get(plan.key);
@@ -849,6 +942,7 @@ export function plannedCaptures(
               pending
             ),
             ...omittedFor(active, bt.rows, where),
+            ...renderedFor(active, bt.rows, where),
             ...rowsOmittedFor(active, bt.rows, where),
           ])
         );
