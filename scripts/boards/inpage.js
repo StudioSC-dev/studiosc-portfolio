@@ -1432,6 +1432,156 @@
     },
 
     /**
+     * Leaves board rows out for "rows-omitted" entries (PRV-43; Hide in
+     * scripts/boards/plan.ts), once a state is reached and before reduce.
+     * Each entry names its section's board element (`root`, one element),
+     * a row selector (a list and its rows, joined by `>`), the other
+     * sections the board draws here, the other elements the harness tracks
+     * (`tracked`, each within its row's element), the paths a row may
+     * credit, and `marks`: each path of the board's data with its marker.
+     * The selector's matches within the section are the rows. Each must be
+     * one of its list's repeated project rows: its whole chain inside the
+     * section; neither inside another section nor holding one, nor holding
+     * a tracked element; and every element its list holds a match too (so
+     * no wrapper, and no part of a row, is one). Each row's links, read as
+     * rowPath in plan.ts reads them, name exactly one entry of the data,
+     * every one of them that entry or a credit, and no two rows name the
+     * same entry. Each row whose entry holds the marker true is left out
+     * with its space. Anything else throws, naming the deviation. Returns,
+     * per entry, what it was (the section's root and the signed line's hash
+     * with it), the path of each list from the root, and the paths of the
+     * rows it left out.
+     */
+    omitRows(spec) {
+      const pathOf = (href) => {
+        const raw = (href || "").trim();
+        if (!raw || raw.startsWith("#")) return null;
+        try {
+          const url = new URL(raw, "http://board.invalid/");
+          if (url.origin !== "http://board.invalid") return null;
+          return url.pathname.replace(/\/+$/, "") || "/";
+        } catch {
+          return null;
+        }
+      };
+      return spec.entries.map((entry) => {
+        const stop = (why) => {
+          throw new Error(`rows-omitted ${entry.id}: ${why}`);
+        };
+        const marks = entry.marks;
+        if (!marks) stop("no data from the board's markup");
+        const roots = [...document.querySelectorAll(entry.root)];
+        if (roots.length !== 1)
+          stop(
+            `${entry.root} (${entry.section}) matches ${roots.length} elements, not one`
+          );
+        const root = roots[0];
+        const rows = [...root.querySelectorAll(entry.selector)];
+        if (!rows.length)
+          stop(`${entry.selector} matches no row in ${entry.section}`);
+        const depth = entry.selector.split(">").length - 1;
+        const inner = (entry.others || []).flatMap((o) =>
+          [...root.querySelectorAll(o.board)].map((el) => [
+            `${o.id}, another section`,
+            el,
+          ])
+        );
+        const held = [
+          ...inner,
+          ...(entry.tracked || []).flatMap((t) =>
+            [...document.querySelectorAll(t.within)]
+              .flatMap((w) => [...w.querySelectorAll(t.selector)])
+              .filter((el) => root.contains(el))
+              .map((el) => [t.what, el])
+          ),
+        ];
+        const credits = new Set(entry.credits || []);
+        const matched = new Set(rows);
+        for (const row of rows) {
+          let top = row;
+          for (let i = 0; i < depth && top; i++) top = top.parentElement;
+          if (!top || !root.contains(top))
+            stop(
+              `${entry.selector} matches a row whose list is not inside ${entry.section}`
+            );
+          const other = inner.find(([, el]) => el.contains(row));
+          if (other) stop(`${entry.selector} matches a row inside ${other[0]}`);
+          const holds = held.find(([, el]) => row.contains(el));
+          if (holds)
+            stop(`${entry.selector} matches a row that holds ${holds[0]}`);
+          for (const sibling of row.parentElement.children)
+            if (!matched.has(sibling))
+              stop(
+                `${entry.selector} matches a row whose list also holds a ${sibling.tagName.toLowerCase()} that is not one of its rows`
+              );
+        }
+        const byPath = new Map();
+        const bound = rows.map((row) => {
+          const links = [
+            ...(row.matches("a[href]") ? [row] : []),
+            ...row.querySelectorAll("a[href]"),
+          ];
+          const named = [
+            ...new Set(
+              links
+                .map((a) => pathOf(a.getAttribute("href")))
+                .filter((p) => p !== null && Object.hasOwn(marks, p))
+            ),
+          ];
+          if (named.length !== 1)
+            stop(
+              `${entry.selector} matches a row whose links name ${
+                named.length ? named.join(", ") : "no entry"
+              } of the board's data, not one entry`
+            );
+          const loose = links.find((a) => {
+            const p = pathOf(a.getAttribute("href"));
+            return p !== named[0] && !credits.has(p);
+          });
+          if (loose)
+            stop(
+              `${entry.selector} matches a row with a link to ${loose.getAttribute(
+                "href"
+              )}, which names neither its entry ${named[0]} nor a credit`
+            );
+          if (byPath.has(named[0]))
+            stop(`${entry.selector} matches two rows that name ${named[0]}`);
+          byPath.set(named[0], row);
+          return [row, named[0]];
+        });
+        const left = [];
+        for (const [row, p] of bound)
+          if (marks[p] === true) {
+            row.setAttribute("data-fidelity-omit", "");
+            row.style.setProperty("display", "none", "important");
+            left.push(p);
+          }
+        const pathFrom = (el) => {
+          const steps = [];
+          for (let at = el; at && at !== root; at = at.parentElement)
+            steps.unshift(
+              `${at.tagName.toLowerCase()}:nth-child(${
+                [...at.parentElement.children].indexOf(at) + 1
+              })`
+            );
+          return steps.join(" > ") || ":scope";
+        };
+        return {
+          id: entry.id,
+          section: entry.section,
+          root: entry.root,
+          selector: entry.selector,
+          marker: entry.marker,
+          register: entry.register,
+          lists: [
+            ...new Set(rows.map((r) => pathFrom(r.parentElement))),
+          ].sort(),
+          rows: left.sort(),
+        };
+      });
+    },
+
+    /**
      * Changes a reached board state before it is measured (Hide in
      * scripts/boards/plan.ts). Each "unwrap" element is replaced by its own
      * child nodes, so its text stays where it was, as plain text. Each
