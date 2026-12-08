@@ -384,47 +384,25 @@ test.describe("StudioSC revamp post", () => {
       /** The phrase the numbers section uses for this measure. */
       measure: string;
       madeUp: boolean;
-      /** A pair that must appear; an optional pair is checked when both files exist. */
-      required: boolean;
       before: At;
       after: At;
     }
     const BASELINE = "e2e/fixtures/perf-baseline.json";
     const AFTER = "docs/perf/after.json";
-    // Pre-wired. To fill: write each pair's "Before" and "After" values into
-    // the numbers section. The after.json field paths assume the shape
-    // { routes: { "/": { median: { perf, a11y } } } }; adjust them to what
-    // PRV-18 commits. No before-measurement of Lighthouse is committed today,
-    // so those two pairs are optional and name the file PRV-18 would add.
+    // Pre-wired. To fill: write the "Before" and "After" values into the
+    // numbers section. Only first-load JavaScript is a pair: no Lighthouse
+    // before-measurement is committed. Lighthouse figures from
+    // docs/perf/after.json may appear as single real measurements; they are
+    // optional until that file's shape is known (SINGLES is then filled).
     const PAIRS: Pair[] = [
       {
         measure: "first-load JavaScript",
         madeUp: false,
-        required: true,
         before: { file: BASELINE, field: ["original", "/"] },
         after: { file: BASELINE, field: ["current", "/"] },
       },
-      {
-        measure: "Lighthouse performance",
-        madeUp: false,
-        required: false,
-        before: {
-          file: "docs/perf/before.json",
-          field: ["routes", "/", "median", "perf"],
-        },
-        after: { file: AFTER, field: ["routes", "/", "median", "perf"] },
-      },
-      {
-        measure: "Lighthouse accessibility",
-        madeUp: false,
-        required: false,
-        before: {
-          file: "docs/perf/before.json",
-          field: ["routes", "/", "median", "a11y"],
-        },
-        after: { file: AFTER, field: ["routes", "/", "median", "a11y"] },
-      },
     ];
+    const SINGLES: { measure: string; at: At }[] = [];
     expect(
       existsSync(path.join(ROOT, AFTER)),
       `${AFTER} does not exist yet: the numbers wait on the final measurements`
@@ -443,10 +421,6 @@ test.describe("StudioSC revamp post", () => {
     };
     let checked = 0;
     for (const pair of PAIRS) {
-      const present = [pair.before, pair.after].every((at) =>
-        existsSync(path.join(ROOT, at.file))
-      );
-      if (!pair.required && !present) continue;
       checked += 1;
       expect(numbers, pair.measure).toContain(pair.measure);
       expect(numbers, pair.measure).toMatch(/Before/);
@@ -458,6 +432,12 @@ test.describe("StudioSC revamp post", () => {
       expect(numbers, pair.measure).toMatch(
         pair.madeUp ? /made[- ]up/i : /real measurement/i
       );
+    }
+    // A single real measurement is checked against its field when listed.
+    for (const single of SINGLES) {
+      expect(numbers, single.measure).toContain(single.measure);
+      expect(numbers, single.measure).toContain(read(single.at));
+      expect(numbers, single.measure).toMatch(/real measurement/i);
     }
     expect(checked, "no before-and-after pair checked").toBeGreaterThanOrEqual(
       1
