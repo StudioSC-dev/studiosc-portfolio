@@ -1,7 +1,11 @@
 import { photoProps } from "@/lib/image-loader";
 import type { ProjectImage } from "@/types";
 
-/** A screenshot a case ships itself, under `public/work/<slug>/`, served as it is. */
+/**
+ * A screenshot a case ships itself, under `public/work/<slug>/`: already a
+ * sized WebP, so it is served as it is (`unoptimized`), with the same
+ * attributes the site's loader path gives every other preview.
+ */
 const OWN = /^\/work\/[a-z0-9-]+\/[a-z0-9._-]+\.webp$/;
 
 const FRAME =
@@ -11,9 +15,9 @@ const SIZES = "(min-width: 768px) 11rem, 5.5rem";
 
 /**
  * A project's preview in the Work board's frame: 11rem wide at 16 to 10 on
- * desktop, a 5.5rem square on a phone. The image goes through the site's
- * loader on the server, as a plain `<img>` (a case's own file is served as it
- * is), so no image component ships to the page. A project with no image
+ * desktop, a 5.5rem square on a phone. Every image is resolved on the server
+ * by the site's loader (`photoProps`, a case's own file served as it is) and
+ * drawn as a plain `<img>`, so no image component ships to the page. A project with no image
  * draws the board's neutral frame.
  */
 export function Preview({
@@ -43,35 +47,20 @@ export function Preview({
       </div>
     );
   }
-  const own = OWN.test(image.src);
-  const props = own
-    ? null
-    : photoProps({
-        src: image.src,
-        alt: image.alt,
-        width: image.width,
-        height: image.height,
-        sizes: SIZES,
-        style: { color: "inherit" },
-        className: "block size-full object-cover object-top",
-      });
+  const props = photoProps({
+    src: image.src,
+    alt: image.alt,
+    width: image.width,
+    height: image.height,
+    sizes: SIZES,
+    unoptimized: OWN.test(image.src),
+    style: { color: "inherit" },
+    className: "block size-full object-cover object-top",
+  });
   return (
     <div className={FRAME}>
-      {props ? (
-        // eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text -- photoProps() is next/image's own output, alt included
-        <img {...props} />
-      ) : (
-        // eslint-disable-next-line @next/next/no-img-element -- a case's own file is served as it is
-        <img
-          src={image.src}
-          alt={image.alt}
-          width={image.width}
-          height={image.height}
-          loading="lazy"
-          decoding="async"
-          className="block size-full object-cover object-top"
-        />
-      )}
+      {/* eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text -- photoProps() is next/image's own output, alt included */}
+      <img {...props} />
     </div>
   );
 }
