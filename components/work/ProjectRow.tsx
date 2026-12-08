@@ -52,33 +52,51 @@ export function ProjectRow({ project }: { project: ListedProject }) {
   return (
     <li
       data-status={project.status}
-      className="flex items-start gap-3 border-t border-rule py-5 md:grid md:grid-cols-[11rem_minmax(0,4fr)_minmax(0,6fr)_minmax(0,2fr)] md:gap-8 md:py-6"
+      className="flex items-start gap-3 border-t border-rule py-5 md:grid md:grid-cols-[11rem_minmax(0,4fr)_minmax(0,6fr)_minmax(0,2fr)] md:items-stretch md:gap-8 md:py-6"
     >
       <Preview image={project.preview} colour={project.colour} />
       <Swatch colour={project.colour} className="mt-[0.4375rem] md:hidden" />
       <div className="min-w-0 flex-1 md:contents">
-        <div className="md:flex md:items-start md:gap-3.5">
-          <Swatch colour={project.colour} className="mt-2 hidden md:block" />
-          <div className="flex items-baseline justify-between gap-3 md:block">
-            <h2 className="m-0 text-[1.25rem] leading-[1.625rem] font-semibold tracking-normal md:text-[1.625rem] md:leading-8 md:tracking-[-0.015em]">
+        {/* The boards draw the title as a heading beside the swatch on
+            desktop and as one line with its status on a phone, so each is
+            drawn at its own width and the other is not rendered. */}
+        <div className="hidden md:flex md:items-start md:gap-3.5">
+          <Swatch colour={project.colour} className="mt-2" />
+          <div>
+            <h2 className="m-0 flex flex-wrap items-baseline gap-x-2.5 gap-y-1 text-[1.625rem] leading-8 font-semibold tracking-[-0.015em]">
               <a href={href} className="text-ink no-underline">
                 {project.name}
               </a>
             </h2>
             <StatusText
+              as="p"
               status={project.status}
-              className="block flex-none text-[0.8125rem] leading-5 font-semibold md:mt-1 md:text-[0.875rem]"
+              className="m-0 mt-1 text-[0.875rem] leading-5 font-semibold"
             />
           </div>
         </div>
+        <p className="m-0 flex items-baseline justify-between gap-3 md:hidden">
+          <span className="inline-flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <a
+              href={href}
+              className="font-display text-[1.25rem] leading-[1.625rem] font-semibold text-ink no-underline"
+            >
+              {project.name}
+            </a>
+          </span>
+          <StatusText
+            status={project.status}
+            className="flex-none text-[0.8125rem] leading-5 font-semibold"
+          />
+        </p>
         <div>
-          <p className="m-0 mt-1 text-[0.9375rem] leading-[1.375rem] md:mt-0 md:text-copy">
+          <p className="m-0 mt-1 text-[0.9375rem] leading-[1.375rem] md:mt-0 md:text-copy md:leading-[1.625rem]">
             {project.summary}
           </p>
-          <p className="m-0 mt-1 text-[0.875rem] leading-5 text-muted md:text-small">
+          <p className="m-0 mt-1 text-[0.875rem] leading-5 text-muted md:text-small md:leading-6">
             {project.stack}
           </p>
-          <p className="m-0 mt-2 text-[0.875rem] leading-5 font-semibold md:text-small">
+          <p className="m-0 mt-2 text-[0.875rem] leading-5 font-semibold md:text-small md:leading-6">
             <Credit credit={project.credit} />
           </p>
         </div>
