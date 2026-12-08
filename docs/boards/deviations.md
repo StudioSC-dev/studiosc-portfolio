@@ -61,6 +61,23 @@ the board's value, within the usual tolerance, is then required.
   run; its box and its text must keep the board's right edge within a key's tolerance, its type and colour are
   compared as the board's, and it then reads as the board's. Any other failure leaves the section compared as if
   unsigned. A `rows` row suppresses no failure of its own.
+- `rows-capped` rows let a list show the newest posts in the board's rows, under a count of all of them. The board
+  value is a row selector on the board and the built value a row selector on the site, each scoped to the row's
+  section. The committed board's copy and key element labels must be the reference's (every box compared is the
+  reference's), and on it the board selector must match at least one row, all holding the key elements of one template
+  and together every key between them; no script data or `sc-for` is needed. The site must show exactly as many rows,
+  each holding the key elements the board's row at its place holds, and each is compared with that row but for its own
+  text: a key element whose left and right edges the board's rows all hold, as it is; any other key element's width
+  may differ by exactly its rendered text's, with its text at the same place in its box, and a right edge the board's
+  rows hold stays held; its top, height, colours, type and the gaps around it as ever, so a title that wraps onto
+  another line still fails. Outside the rows, one key element's label may differ from the board's, the count: the
+  board's label holds one number and the site's reads the same but for it. Its width may differ by exactly its text's,
+  its left edge stays or moves by that width, and a key element on its line may move by that width and nothing else.
+  The rows' copy then reads as the board's rows', and the count's as the board's. Which posts the rows show, their
+  order and the count's number are checked against the content by the test that owns the list (`cappedContent`): the
+  newest posts, newest first, and the count of all of them. Any other difference, in the section or any other, is
+  compared as if unsigned, and a failure of the board's rows, the row count or a row's key elements leaves the whole
+  section so compared. A `rows-capped` row suppresses no failure of its own.
 - `rows-omitted` rows leave rows the board's data marks out of the reference, for a list the site ships without them.
   The board value reads `` `<list> > <row>` where `sample` is true ``: a row selector, two or more element names,
   ids, classes or attribute tests joined by `>` (nothing else), and the marker, a boolean field of the board
@@ -159,4 +176,5 @@ PRV-22 seeds the rows below. A row applies once the owner signs and dates it in 
 | D16 | home/plate-finance-interior, home/plate-ai-interior | tab-finance, tab-finance-rm, plate-next, plate-next-rm, tab-ai, tab-ai-rm | 1440, 390 | light, dark | `font` | `IBM Plex Sans` | `ibmPlexSans sha256:ac171bbd1451a7cdcbb5a2322bc2c3d27811b7e1d60a25c2970a7e72a3789dab` | the cut keeps the fragment font under the 40 KiB gate with the peso sign (owner ruling 2026-11-27) | owner, 2026-11-27 | - |
 | D17 | post-work/article | default, default-rm | 1440, 390 | light, dark | `frame` | `figure` | `figure:not([aria-busy])` | the post's diagram is Mermaid generated from its own MDX; the board draws a static flowchart (owner, 2026-12-01) (default-rm added by the owner, 2026-12-02) | owner, 2026-12-01 | - |
 | D18 | blog-work/list | default, default-rm, filter-tt, filter-tt-rm, filter-cc, filter-cc-rm, filter-site, filter-site-rm, filter-workflow, filter-workflow-rm | 1440, 390 | light, dark | `rows` | `ol > sc-for > li` | `ol > li` | blog lists hold posts published after the boards were drawn; each extra post must look like a board row (owner, 2026-12-02) | owner, 2026-12-02 | - |
+| D18b | case/posts | default, default-rm | 1440, 390 | light, dark | `rows-capped` | `ol > li` | `ol > li` | case-study posts panels hold posts published after the boards were drawn; the count follows the real posts and each shown post must look like a board row (owner, 2026-12-05) | owner, 2026-12-05 | - |
 | D19 | home/plate-finance-interior, home/plate-sites-interior, home/plate-testing-interior | tab-finance, tab-finance-rm, plate-next, plate-next-rm, tab-sites, tab-sites-rm, tab-testing, tab-testing-rm, plate-prev, plate-prev-rm | 1440, 390 | light, dark | `later` | `a[href="#seth"], a[href="#christine"]` | `text` | each plate's credit line ships as plain text until PRV-8 links the names (owner, 2026-12-02: "Only the three with the line") | owner, 2026-12-02 | PRV-8 |

@@ -1296,7 +1296,8 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
             totals.get(
               `${g.board}|${g.width}|${g.theme}|${rm}|${id}|${d.id}`
             ) ?? null,
-            posts
+            posts,
+            ref.tokens
           );
           failures.push(...resolved.failures);
           if (resolved.listed) listed.set(id, resolved.listed);

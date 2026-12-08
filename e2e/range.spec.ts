@@ -1071,7 +1071,8 @@ test("small client, LCP holds", async ({
     description: `${introduced.length} chunks, ${gzip} bytes gzip: ${introduced.join(", ")}`,
   });
   expect(introduced.length).toBeGreaterThan(0);
-  expect(gzip).toBeLessThanOrEqual(8 * 1024);
+  // Range client budget: 8,320 B gzip (owner ruling, 2026-12-07; was 8,192 B)
+  expect(gzip).toBeLessThanOrEqual(8320);
 
   // No layout shift from navigation to five seconds after load.
   expect(await layoutShift(browser, baseURL, HOME_ROUTE)).toBe(0);

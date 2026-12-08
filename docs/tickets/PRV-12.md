@@ -57,3 +57,54 @@ PRV-12
       routes match exactly the byte totals captured by the PRV-1 measurement at `measured_sha`. T:
       `guards.spec.ts › JS within baseline` (inherited cap and provenance) and `case-template.spec.ts › recorded JS
       matches measurements`.
+
+## Merge notes
+
+- PRV-10 merges first. Its `da6602a` (the lazy-image fix in `scripts/boards/capture.ts`) is not on this branch or on `main`. PRV-12 then merges `main`, drops its uncommitted local copy of that change, and reruns its fidelity rows (`case-template.spec.ts › PRV-12 fidelity rows`) on a clean head, with visitor loading unchanged.
+- PRV-14 merges first. The post-fixture test (`writing about the project`) must pass against PRV-14's real `lib/posts-schema.ts` on the merged head. Until then it reads the schema if present and assumes `technical` and `non-technical` otherwise.
+- The PRV-3 check `content-model.spec.ts › status words from the set` was amended: a case page's status word is the set's label or its plate wording, because the board's case plate shows the plate wording ("In QA with Christine").
+
+## Known gaps
+
+- Remote screenshots: the offline Cloudinary stub cannot prove that a remote asset exists. The deployed preview checks remote assets, not this suite.
+- The exact JS record (`perf-baseline.json`) is verified independently by CI's `recorded JS matches measurements` on the PR range.
+- Layouts the boards do not draw: no screenshots, a one-panel Who frame, gallery grids with one or two entries, projects with zero posts, and intro or extra sections on cases other than Tally & Trace.
+- Swatch colours are defined only for Tally & Trace and Central Command. Portfolio's `runsOn: Vercel` comes from the repo's CLAUDE.md.
+- The body's "Screenshots" section is always dropped. The contact call is `hidden md:block` at 390.
+- `generateMetadata` still says "Tally And Trace".
+- Follow-up: `ChristineLine` and `components/work/RelatedPosts.tsx` are unused and were not deleted here.
+- The schema docs in CLAUDE.md are not updated.
+- Only six of the 24 invalid frontmatter fixtures are built for real; the loader covers all 24.
+- Proposed deviation, awaiting owner signature: none new.
+
+## Amendment (orchestrator, 2026-12-05)
+
+- **Merge:** `main` at `8467e44` (PRV-10 and the work merged before it) is merged into this branch. The PRV-5 and
+  PRV-8 conflicts take `main`'s side, `merged.json` is `main`'s list plus `PRV-12`, and `perf-baseline.json` is
+  `main`'s, unchanged by this ticket. The uncommitted local copy of PRV-10's lazy-image fix is dropped, as the
+  Merge notes say.
+- **Photos:** PRV-10's photos are local files under `/img/`, which the Cloudinary image loader refuses. The Who
+  panel's photos and a case's local-photo screenshots are now resolved on the server through PRV-10's
+  `photoProps()` (`lib/image-loader.ts`) and rendered as next/image's own `<img>` markup. A priority lead is
+  preloaded with React's `preload()`. Cloudinary sources and a case's own WebP files stay on next/image. Both files
+  are in `components/case/`.
+- **D18b (owner-signed, 2026-12-05):** the T&T posts panel follows the real posts. It shows the three newest and
+  "All N posts" counts every one, while the board draws nine posts and three rows. The owner extended D18 to this
+  panel. D18's `rows` kind cannot express a list that drops board rows, so the harness gains one narrow kind,
+  `rows-capped`. It requires the same row count as the board and compares each row with the board's row at its
+  place, except for its own text. The count may change only its number, and the content check (`cappedContent`)
+  ties the rows and N to the content. The legend in `docs/boards/deviations.md` explains the kind.
+  For this purpose only, the Files scope gains `scripts/boards/compare.ts` (the `rows-capped` kind),
+  `e2e/fidelity-harness.spec.ts` (its tests) and `docs/boards/deviations.md` (the legend entry and the D18b row).
+  `case-template.spec.ts › changes stay within PRV-12 scope` allows these paths and checks that `deviations.md`
+  changes no row and adds only D18b. `case-template.spec.ts › PRV-12 fidelity rows` also checks the panel's
+  rows and count against the content.
+  Sol's audit found `rows-capped` looser than that. The fixes need what a row's container and a key's text style
+  look like, which the page measures only in `scripts/boards/inpage.js` and `scripts/boards/model.ts`. They join
+  the scope for this alone, as added check-only measures. The recheck adds one argument in `scripts/boards/check.ts` (the theme colours the
+  reference recorded, so a row's rule is held in its recorded colour). `capture.ts` stays out.
+- **AC10 does not apply:** this ticket adds 0 bytes of first-load JS. Every budget route measures exactly what
+  `main` measures, so no `current` value changes, and `current` may only go down.
+- **Known gap:** a case whose lead is a local photo renders it on the server with a priority preload. The page's
+  RSC payload then carries that preload hint, so a link prefetch could load the photo early. No case uses a local
+  photo lead today.

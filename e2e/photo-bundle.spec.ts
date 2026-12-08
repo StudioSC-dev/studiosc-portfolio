@@ -956,7 +956,8 @@ test("initial range js shrinks", async ({ browser, baseURL }, testInfo) => {
   });
   expect(now.chunks.length).toBeGreaterThan(0);
   expect(was.gzip - now.gzip).toBeGreaterThanOrEqual(2500);
-  expect(now.gzip).toBeLessThanOrEqual(8 * 1024);
+  // Range client budget: 8,320 B gzip (owner ruling, 2026-12-07; was 8,192 B)
+  expect(now.gzip).toBeLessThanOrEqual(8320);
 });
 
 // ===========================================================================

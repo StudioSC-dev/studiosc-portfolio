@@ -15,6 +15,20 @@ export function pointsAtObsoleteAccount(value: string): boolean {
   return account.toLowerCase().replace(/\.git$/, "") === "studiosc";
 }
 
+const positiveInteger = z.number().int().positive();
+
+/** A case image: every field is required, the size as a positive integer. */
+const projectImageSchema = z.strictObject({
+  src: z.string().min(1),
+  width: positiveInteger,
+  height: positiveInteger,
+  alt: z.string().min(1),
+});
+
+const projectShotSchema = projectImageSchema.extend({
+  caption: z.string().min(1),
+});
+
 /**
  * Project frontmatter. Strict, so a leftover key (for example one of the old
  * status booleans) fails instead of being ignored.
@@ -28,6 +42,9 @@ export const projectFrontmatterSchema = z.strictObject({
   summary: z.string().min(1).max(80),
   builtWith: z.array(z.string().min(1)).min(1).max(3),
   thumbnail: z.string().optional(),
+  runsOn: z.array(z.string().min(1)).min(1).max(3).optional(),
+  lead: projectImageSchema.optional(),
+  screenshots: z.array(projectShotSchema).max(3).optional(),
   githubUrl: z
     .string()
     .refine((url) => !pointsAtObsoleteAccount(url), {

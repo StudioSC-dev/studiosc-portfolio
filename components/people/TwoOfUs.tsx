@@ -70,7 +70,7 @@ function Photo({ person }: { person: Person }) {
   );
 }
 
-function Panel({ person }: { person: Person }) {
+function Panel({ person, home }: { person: Person; home: boolean }) {
   const nameId = `${person.id}-name`;
   return (
     <article
@@ -113,13 +113,18 @@ function Panel({ person }: { person: Person }) {
       </ul>
       <div className="mt-5 flex flex-col gap-2 text-small font-semibold md:flex-row md:flex-wrap md:items-center md:gap-3">
         {person.cv.ready && (
-          <a href={person.cv.path} className={`${BUTTON} bg-ink text-gallery`}>
+          <a
+            href={person.cv.path}
+            data-count={home ? `cv-${person.id}-home` : undefined}
+            className={`${BUTTON} bg-ink text-gallery`}
+          >
             <DownloadIcon />
             Download CV (PDF)
           </a>
         )}
         <a
           href={`mailto:${person.email}`}
+          data-count={home ? `email-${person.id}-home` : undefined}
           className={`${BUTTON} border border-ink text-ink`}
         >
           Email {person.firstName}
@@ -144,6 +149,7 @@ export function TwoOfUs({
   boardSection: "home/people" | "about/people";
 }) {
   const [first, second] = PEOPLE;
+  const home = boardSection === "home/people";
   return (
     <section
       id="people"
@@ -151,6 +157,10 @@ export function TwoOfUs({
       data-board-section={boardSection}
       className="px-4 pt-12 md:mx-auto md:box-content md:max-w-page md:px-10 md:pt-20"
     >
+      {home && (
+        // Counted once per home view when it first enters the viewport.
+        <div data-reach="" aria-hidden="true" className="h-0" />
+      )}
       <h2
         id="people-title"
         className="text-center text-section-phone font-semibold md:text-left md:text-section"
@@ -158,12 +168,12 @@ export function TwoOfUs({
         The two of us
       </h2>
       <div className="mt-4 rounded-person border border-ink bg-plate md:mt-5 md:grid md:grid-cols-[minmax(0,1fr)_1px_minmax(0,1fr)]">
-        <Panel person={first} />
+        <Panel person={first} home={home} />
         <div
           aria-hidden="true"
           className="mx-4 h-px bg-ink md:mx-0 md:my-10 md:h-auto"
         />
-        <Panel person={second} />
+        <Panel person={second} home={home} />
       </div>
       <p className="mt-6 text-center font-display text-[1.125rem] leading-6 font-semibold md:text-title md:leading-7">
         <a href="/contact" className={LINK}>
