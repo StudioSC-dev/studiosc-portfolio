@@ -47,7 +47,6 @@
     Old names, aliased to the nearest Range token so pages not yet rebuilt render
     in the Range palette. PRV-18 deletes every alias left unused.
   */
-  --paper: var(--gallery);
   --surface: var(--plate);
   --sunken: var(--peek);
   --line: var(--rule);
@@ -188,7 +187,6 @@
   --color-danger: var(--danger);
 
   /* Old names, until PRV-18 retires them */
-  --color-paper: var(--paper);
   --color-surface: var(--surface);
   --color-sunken: var(--sunken);
   --color-line: var(--line);

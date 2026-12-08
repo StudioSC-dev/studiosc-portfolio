@@ -4021,19 +4021,27 @@ test.describe("Range design system", () => {
     const css = read(CSS);
     expect(docGaps(markdown, liveAliases(css))).toEqual([]);
 
-    // PRV-18 deletes an unused alias and its row: the rest still hold.
-    const lessPaper = css.replace(/^\s*--paper: var\(--gallery\);\n/m, "");
-    expect(Object.keys(liveAliases(lessPaper))).toHaveLength(5);
+    // PRV-18 deletes an unused alias and its row: the rest still hold. Any
+    // live alias stands in, so the test holds as aliases are deleted.
+    const live = liveAliases(css);
+    const [alias, target] = Object.entries(live)[0]!;
+    const lessAlias = css.replace(
+      new RegExp(`^\\s*${alias}: var\\(${target}\\);\\n`, "m"),
+      ""
+    );
+    expect(Object.keys(liveAliases(lessAlias))).toHaveLength(
+      Object.keys(live).length - 1
+    );
     expect(
-      docGaps(withoutRow(markdown, "--paper"), liveAliases(lessPaper))
+      docGaps(withoutRow(markdown, alias), liveAliases(lessAlias))
     ).toEqual([]);
 
     // An entry removed from the doc fails.
     expect(docGaps(withoutRow(markdown, "--frag-cc-news"))).toContain(
       "Product palettes: --frag-cc-news"
     );
-    expect(docGaps(withoutRow(markdown, "--paper"))).toContain(
-      "Legacy aliases: --paper -> --gallery"
+    expect(docGaps(withoutRow(markdown, alias))).toContain(
+      `Legacy aliases: ${alias} -> ${target}`
     );
     expect(docGaps(withoutSection(markdown, "Lab tag"))).toContain(
       "Components: Lab tag"
