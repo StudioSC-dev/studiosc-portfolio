@@ -78,42 +78,68 @@ function manifestOf(page: string): ClientManifest {
 /** `/_next/static/chunks/x.js` or `static/chunks/x.js` as `static/chunks/x.js`. */
 const chunkPath = (url: string) => url.replace(/^.*?(static\/chunks\/)/, "$1");
 
+/** The page's entry key in its manifest's `entryJSFiles`. */
+const pageEntry = (page: string) =>
+  `[project]/app${page === "/" ? "" : page}/page`;
+
 /**
- * The chunks the page segment adds to the root layout's: its own chunks and
- * any layout's between the root and the page.
+ * The page segment's own chunks: those its entry lists beyond every layout's
+ * (the root layout's and any nested one, such as the post route's).
  */
 function pageChunks(page: string): string[] {
-  const manifest = manifestOf(page);
-  const entry =
-    manifest.entryJSFiles[`[project]/app${page === "/" ? "" : page}/page`];
-  const root = manifest.entryJSFiles[ROOT_LAYOUT];
-  if (!entry || !root) throw new Error(`${page}: no page or root entry`);
-  const inRoot = root.map(chunkPath);
-  return entry.map(chunkPath).filter((c) => !inRoot.includes(c));
+  const { entryJSFiles } = manifestOf(page);
+  const entry = entryJSFiles[pageEntry(page)];
+  if (!entry || !entryJSFiles[ROOT_LAYOUT])
+    throw new Error(`${page}: no page or root entry`);
+  const inLayouts = Object.entries(entryJSFiles)
+    .filter(([key]) => key.endsWith("/layout"))
+    .flatMap(([, chunks]) => chunks.map(chunkPath));
+  return entry.map(chunkPath).filter((c) => !inLayouts.includes(c));
 }
 
-const chunkModules = new Map<string, Set<string>>();
+/** The chunks of the page's layouts below the root layout. */
+function nestedLayoutChunks(page: string): string[] {
+  const { entryJSFiles } = manifestOf(page);
+  const root = entryJSFiles[ROOT_LAYOUT].map(chunkPath);
+  return Object.entries(entryJSFiles)
+    .filter(([key]) => key.endsWith("/layout") && key !== ROOT_LAYOUT)
+    .flatMap(([, chunks]) => chunks.map(chunkPath))
+    .filter((c) => !root.includes(c));
+}
 
 /**
- * The module ids a chunk defines. The chunk only pushes its module factories
- * onto `TURBOPACK`; none of them runs here.
+ * The module ids a chunk's source registers. A chunk only pushes its module
+ * factories onto `TURBOPACK` (none of them runs here): after the leading
+ * script, a run of one or more ids, then the factory they all name.
  */
-function modulesOf(chunk: string): Set<string> {
-  const cached = chunkModules.get(chunk);
-  if (cached) return cached;
+function definedIds(source: string): Set<string> {
   const pushed: unknown[][] = [];
   const sandbox = {
     TURBOPACK: { push: (entry: unknown[]) => pushed.push(entry) },
   };
-  runInNewContext(readFileSync(path.join(NEXT, chunk), "utf8"), sandbox);
+  runInNewContext(source, sandbox);
   const ids = new Set<string>();
-  for (const entry of pushed)
-    for (let i = 1; i < entry.length - 1; i++)
-      if (
-        (typeof entry[i] === "number" || typeof entry[i] === "string") &&
-        typeof entry[i + 1] === "function"
-      )
-        ids.add(String(entry[i]));
+  for (const entry of pushed) {
+    let run: string[] = [];
+    for (const item of entry.slice(1)) {
+      if (typeof item === "number" || typeof item === "string")
+        run.push(String(item));
+      else {
+        if (typeof item === "function") for (const id of run) ids.add(id);
+        run = [];
+      }
+    }
+  }
+  return ids;
+}
+
+const chunkModules = new Map<string, Set<string>>();
+
+/** The module ids a chunk of the build defines. */
+function modulesOf(chunk: string): Set<string> {
+  const cached = chunkModules.get(chunk);
+  if (cached) return cached;
+  const ids = definedIds(readFileSync(path.join(NEXT, chunk), "utf8"));
   chunkModules.set(chunk, ids);
   return ids;
 }
@@ -128,45 +154,76 @@ function imageId(): string {
   return String(ids[0]);
 }
 
+/** The files among `chunks` that define module `id`, sorted. */
+const definers = (chunks: readonly string[], id: string) =>
+  [...new Set(chunks.filter((chunk) => modulesOf(chunk).has(id)))].sort();
+
 /** The files among `pages`' own chunks that define module `id`, sorted. */
 const holders = (pages: readonly string[], id: string) =>
-  [
-    ...new Set(
-      pages.flatMap((page) =>
-        pageChunks(page).filter((chunk) => modulesOf(chunk).has(id))
-      )
-    ),
-  ].sort();
+  definers(pages.flatMap(pageChunks), id);
+
+/**
+ * The home and work-list pages' own file defining next/image: one file, which
+ * both pages name.
+ */
+function listFile(image: string): string {
+  const [home, work] = LIST_PAGES.map((page) => holders([page], image));
+  expect(home, "/ names one file defining next/image").toHaveLength(1);
+  expect(work, "/work names the same file").toEqual(home);
+  return home[0];
+}
+
+test("the chunk parser reads every id a factory registers", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const push = (items: string) =>
+    `(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push([null,${items}]);`;
+  // A factory registered under several consecutive ids, as Turbopack packs them.
+  expect([...definedIds(push("5500,92536,function(){}"))].sort()).toEqual([
+    "5500",
+    "92536",
+  ]);
+  expect(
+    [...definedIds(push('1,()=>{},"a",2,3,function(){},{x:1}'))].sort()
+  ).toEqual(["1", "2", "3", "a"]);
+  // Ids with no factory after them register nothing.
+  expect([...definedIds(push("7,{x:1},8"))]).toEqual([]);
+});
 
 test("the post and case-study pages share one chunk", async ({}, testInfo) => {
   chromiumOnly(testInfo);
   const image = imageId();
   const [blog, work] = SLUG_PAGES.map(pageChunks);
 
-  // next/image's client component is in one file across both pages' own
-  // chunks, and each page lists that file.
-  const files = holders(SLUG_PAGES, image);
+  // next/image's client component is in one file across both page segments'
+  // own chunks, and each page lists that file.
+  const files = definers([...blog, ...work], image);
   expect(
     files,
     "files in the two pages' own chunks defining next/image"
   ).toHaveLength(1);
-  expect(blog, "/blog/[slug] lists the shared file").toContain(files[0]);
-  expect(work, "/work/[slug] lists the shared file").toContain(files[0]);
+  const [shared] = files;
+  expect(blog, "/blog/[slug] lists the shared file").toContain(shared);
+  expect(work, "/work/[slug] lists the shared file").toContain(shared);
 
-  // Every module both pages load comes from one chunk both pages list.
-  const inBlog = (id: string) => blog.filter((c) => modulesOf(c).has(id));
-  const inWork = (id: string) => work.filter((c) => modulesOf(c).has(id));
-  const inBoth = [...new Set(blog.flatMap((c) => [...modulesOf(c)]))].filter(
-    (id) => inWork(id).length > 0
-  );
-  expect(inBoth, "the pages share client modules").toContain(image);
-  const split = inBoth.filter((id) => {
-    const [b, w] = [inBlog(id), inWork(id)];
-    return b.length !== 1 || w.length !== 1 || b[0] !== w[0];
+  // Every module both page segments load is defined exactly once across
+  // their own chunks, in that same file.
+  const modules = (chunks: string[]) =>
+    new Set(chunks.flatMap((c) => [...modulesOf(c)]));
+  const workModules = modules(work);
+  const common = [...modules(blog)].filter((id) => workModules.has(id));
+  expect(common, "the pages share client modules").toContain(image);
+  const elsewhere = common.filter((id) => {
+    const at = definers([...blog, ...work], id);
+    return at.length !== 1 || at[0] !== shared;
   });
-  expect(split, `modules in more than one chunk: ${blog} vs ${work}`).toEqual(
-    []
-  );
+  expect(elsewhere, `shared modules outside ${shared}`).toEqual([]);
+
+  // No layout between the root and either page defines next/image.
+  for (const page of SLUG_PAGES)
+    expect(
+      definers(nestedLayoutChunks(page), image),
+      `${page}: layout chunks defining next/image`
+    ).toEqual([]);
 });
 
 test("a post or the writing list loads the shared chunk once", async ({
@@ -176,50 +233,41 @@ test("a post or the writing list loads the shared chunk once", async ({
   chromiumOnly(testInfo);
   const image = imageId();
   const slugFiles = holders(SLUG_PAGES, image);
-  const listFiles = holders(LIST_PAGES, image);
-  expect(listFiles, "the home and work list pages share one file").toHaveLength(
-    1
-  );
+  const list = listFile(image);
+  const origin = new URL(baseURL!).origin;
   for (const route of BLOG_ROUTES) {
     await test.step(route, async () => {
       const context = await browser.newContext({ baseURL });
       try {
         const page = await context.newPage();
         await stubVercelInsights(page);
+        // Every completed request, whatever its resource type.
         const finished: Request[] = [];
-        page.on("requestfinished", (request) => {
-          if (request.resourceType() === "script") finished.push(request);
-        });
+        page.on("requestfinished", (request) => finished.push(request));
         const response = await page.goto(route, { waitUntil: "networkidle" });
         // Soft, so each route reports its own result.
         expect.soft(response?.status(), `${route}: status`).toBe(200);
-        // Every local chunk that loaded successfully by the first network idle.
+        // Every same-origin JS chunk that loaded successfully by the first
+        // network idle.
         const loaded = new Set<string>();
         for (const request of [...finished]) {
           const url = new URL(request.url());
           if (
-            url.origin === new URL(baseURL!).origin &&
-            url.pathname.startsWith("/_next/static/chunks/") &&
+            url.origin === origin &&
+            /^\/_next\/static\/chunks\/.+\.js$/.test(url.pathname) &&
             (await request.response())?.ok()
           )
             loaded.add(chunkPath(url.pathname));
         }
-        expect.soft(loaded.size, `${route}: scripts loaded`).toBeGreaterThan(0);
-        // Every local chunk loaded by the first network idle that defines
-        // next/image's client component.
-        const defining = [...loaded]
-          .filter((chunk) => modulesOf(chunk).has(image))
-          .sort();
-        const besideList = defining.filter((f) => !listFiles.includes(f));
+        expect.soft(loaded.size, `${route}: chunks loaded`).toBeGreaterThan(0);
+        const defining = definers([...loaded], image);
+        // Exactly the post and case-study pages' file and the list's file.
+        expect
+          .soft(defining, `${route}: loaded files defining next/image`)
+          .toEqual([...new Set([...slugFiles, list])].sort());
         expect
           .soft(
-            besideList,
-            `${route}: loaded files defining next/image, beside the home and work list's`
-          )
-          .toEqual(slugFiles);
-        expect
-          .soft(
-            besideList,
+            defining.filter((f) => f !== list),
             `${route}: one copy for the post and case-study pages`
           )
           .toHaveLength(1);
@@ -308,11 +356,22 @@ test("the blog routes drop and no other route moves", async ({
       expect(measured[route], route).toBe(BASE_BYTES[route]);
 });
 
+/** The home and work list's file on main before PRV-45, content-hashed. */
+const LIST_FILE = "static/chunks/2os99o4qt-rby.js";
+
+test("the home and work list keep their chunk", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const own = ownPr();
+  test.skip("skip" in own, `${"skip" in own ? own.skip : ""}`);
+  expect(listFile(imageId())).toBe(LIST_FILE);
+});
+
 /** The PR's whole diff: each path with its status. */
 const SCOPE = [
   "A\tapp/blog/[slug]/layout.tsx",
   `A\t${TICKET}`,
   `A\t${SPEC_FILE}`,
+  "A\tscripts/compare-builds.ts",
 ];
 
 test("the PR changes only the ticket's files", async ({}, testInfo) => {
