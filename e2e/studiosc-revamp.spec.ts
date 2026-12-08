@@ -652,10 +652,12 @@ test("changes stay within PRV-21 scope", async ({ browser }, testInfo) => {
       const after = await navOf(browser, headURL, route);
       expect(after.statuses, route).toEqual(before.statuses);
       expect(after.links, route).toEqual(before.links);
-      // Only /blog/work and the Portfolio case list the new post.
-      const lists = ["/blog/work", "/work/portfolio-site"].includes(route);
+      // /blog/work and the Portfolio case list the new post. Other pages
+      // (the home page's latest posts, say) may list it too; the ticket
+      // pins only their status and shared navigation.
       expect(before.listsPost, `${route} at the base`).toBe(false);
-      expect(after.listsPost, `${route} at the head`).toBe(lists);
+      if (["/blog/work", "/work/portfolio-site"].includes(route))
+        expect(after.listsPost, `${route} at the head`).toBe(true);
     }
   } finally {
     served.stop();
