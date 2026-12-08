@@ -234,3 +234,38 @@ in silence. No tolerance changes.
   regen. No committed work board records motion in `work/list`.
 - **D28's phone board.** The board value does not match the phone board, which nests the frame one level deeper. That
   is a fix to the signed row and is with the owner. The harness is not changed to work around it.
+
+## Amendment (2026-12-09, final pass): recheck fixes
+
+The recheck at 0ee7866 left four items open, plus a note. Each one is fixed here or refused by name. No tolerance
+changes.
+
+- **The exact comparison binds to the element drawn.** Regen records a key only when the element `render()` edited
+  is itself a key. An ancestor's key is never used, because its box does not move with the drawn text. Otherwise
+  the row fails as `copy render <id>`. On the work boards and the site, the count line is a `<p>` holding only the
+  count, so it is its own key and D31–D34 are unaffected.
+- **A list frame row with a single frame row in another section of the same page is refused.** Regen records a
+  list's board ancestry but not a single frame's. Every row involved is named, and those sections are compared
+  without frames.
+- **A selector list under `sc-for` is refused.** A board value with a top-level comma and an `sc-for` step is never
+  recorded, and the check refuses it by row (`loopSelectorProblem`).
+- **Exact diagnostics.** The top-edge and overlap plants now assert their exact lines. The check is also run for a
+  copy row that was edited and for one that was newly signed.
+- **The register header** now documents one-card lists under `sc-for`, visible-only matching, and both refusals.
+
+**AC (amendment):**
+
+16. **A drawn element that is not itself a key fails, by row.** An unkeyed span inside a keyed paragraph fails as
+    `copy render D31` at 1440 and at 390. T: `› a copy row renders the reference with the signed text at 1440` and
+    `› … at 390`.
+17. **Mixed frame rows and selector lists are refused by name, end to end.** An edited copy row and a newly signed
+    one are each reported stale in every section checked. T: `› PRV-46 list frames and a copy row through regen and
+    the check › they go through regen and the check`, and `› the sc-for rewrite keeps the rest of the selector as
+    written` (`loopSelectorProblem` and `listFramesFor`).
+18. **Exact plant lines.** A frame moved 12 px down reports `frame D28.1 y` and the gap before it. Overlapping
+    frames report the overlap line alone. T: `› frame rows on a list cannot hide a real difference`.
+
+**Known gaps (amendment):**
+
+- **A page cannot combine a list frame row with a single frame row in another section.** Recording a single frame's
+  board ancestry at regen would lift this. No committed page signs both.
