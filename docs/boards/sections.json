@@ -2523,6 +2523,12 @@
         {
           "text": "Sample"
         }
+      ],
+      "render": [
+        { "text": "10 projects" },
+        { "text": "4 of 10 projects" },
+        { "text": "3 of 10 projects" },
+        { "text": "2 of 10 projects" }
       ]
     },
     {
