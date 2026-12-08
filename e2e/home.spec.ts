@@ -529,6 +529,64 @@ homeTest("work filter", async ({ page, browser, site }, testInfo) => {
   }
 });
 
+homeTest(
+  "work filter binder is inert without JS and quiet with it",
+  async ({ browser, page }, testInfo) => {
+    chromiumOnly(testInfo);
+    const baseURL = String(testInfo.project.use.baseURL);
+    // The binder is one hidden image that cannot load, in the served HTML.
+    const html = await (await page.request.get(`${baseURL}/work`)).text();
+    expect(html.match(/src="data:,"/g) ?? []).toHaveLength(1);
+
+    // Without JavaScript it does nothing: all four, All pressed, "4 projects".
+    const plain = await browser.newContext({
+      baseURL,
+      javaScriptEnabled: false,
+      viewport: SIZES[1440],
+    });
+    try {
+      const bare = await plain.newPage();
+      await bare.goto("/work");
+      await expect(bare.locator('[data-work] img[src="data:,"]')).toHaveCount(
+        1
+      );
+      await expect(bare.locator('[data-work] img[src="data:,"]')).toBeHidden();
+      expect(await state(bare)).toEqual({
+        pressed: ["All"],
+        count: "4 projects",
+        shown: 4,
+      });
+    } finally {
+      await plain.close();
+    }
+
+    // With JavaScript, on a direct visit and after a client-side navigation:
+    // no console error, no page error and no failed request or error status.
+    const problems: string[] = [];
+    page.on("console", (m) => {
+      if (m.type() === "error") problems.push(`console: ${m.text()}`);
+    });
+    page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
+    page.on("requestfailed", (r) =>
+      problems.push(`failed: ${r.url()} ${r.failure()?.errorText}`)
+    );
+    page.on("response", (r) => {
+      if (r.status() >= 400) problems.push(`${r.status()}: ${r.url()}`);
+    });
+    await open(page, "/work", 1440);
+    await expect(page.locator('[data-work] img[src="data:,"]')).toHaveCount(1);
+    await open(page, "/", 1440);
+    await page
+      .getByRole("banner")
+      .getByRole("link", { name: "Work", exact: true })
+      .click();
+    await page.waitForURL(/\/work$/);
+    await page.waitForLoadState("networkidle");
+    await expect(page.locator('[data-work] img[src="data:,"]')).toHaveCount(1);
+    expect(problems).toEqual([]);
+  }
+);
+
 // ---------------------------------------------------------------------------
 // AC5
 
