@@ -40,7 +40,7 @@ export default function WorkIndex({ projects }: { projects: ListedProject[] }) {
         />
         <p
           aria-live="polite"
-          className="m-0 mt-3 text-[0.875rem] leading-5 text-muted md:mt-0 md:text-small"
+          className="m-0 mt-3 text-[0.875rem] leading-5 text-muted md:mt-0 md:text-small md:leading-6"
         >
           {projects.length} projects
         </p>
