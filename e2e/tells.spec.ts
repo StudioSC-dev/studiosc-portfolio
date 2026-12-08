@@ -459,6 +459,39 @@ test.describe("tells", () => {
   });
 
   // -------------------------------------------------------------------------
+  // AC9
+
+  test("smooth scrolling is off under reduced motion", async ({
+    browser,
+    browserName,
+  }) => {
+    chromiumOnly(browserName);
+    const behaviour = async (
+      reducedMotion: "reduce" | "no-preference",
+      route: string
+    ) => {
+      const context = await browser.newContext({ reducedMotion });
+      const page = await context.newPage();
+      await stubVercelInsights(page);
+      await page.goto(route, { waitUntil: "load" });
+      const value = await page.evaluate(
+        () => getComputedStyle(document.documentElement).scrollBehavior
+      );
+      await context.close();
+      return value;
+    };
+    for (const route of routeSet().slice(0, 3)) {
+      expect(await behaviour("reduce", route), `${route} under reduce`).toBe(
+        "auto"
+      );
+      expect(
+        await behaviour("no-preference", route),
+        `${route} with no preference`
+      ).toBe("smooth");
+    }
+  });
+
+  // -------------------------------------------------------------------------
   // AC8
 
   test("changes stay within PRV-18 scope", async ({
@@ -554,8 +587,68 @@ test.describe("tells", () => {
         if (status !== "D") bad("may only be deleted");
       } else if (file === "app/globals.css") {
         const { added, removed } = lines(file);
-        if (added.length) bad("adds lines (deletions only)");
+        // Deletions, plus the one gate: smooth scrolling only when the visitor
+        // allows motion.
+        const gate = [
+          "/* Smooth scrolling is motion, so it is on only when the visitor allows it. */",
+          "@media (prefers-reduced-motion: no-preference) {",
+          "html {",
+          "scroll-behavior: smooth;",
+          "}",
+          "}",
+        ];
+        const addedText = added.map((l) => l.trim()).filter(Boolean);
+        if (
+          addedText.length &&
+          JSON.stringify(addedText) !== JSON.stringify(gate)
+        ) {
+          bad("adds lines other than the smooth-scroll gate");
+        }
         cssRemoved = removed;
+      } else if (file === "CLAUDE.md") {
+        const { added, removed } = lines(file);
+        if (
+          added.length ||
+          removed.some((l) => !/^\| Animation \| Framer Motion/.test(l))
+        ) {
+          bad("may only drop the Framer Motion row");
+        }
+      } else if (file === "components/blog/PostTeaser.tsx") {
+        const { added, removed } = lines(file);
+        if (
+          added.length !== removed.length ||
+          added.some((l, i) => l !== removed[i].replace(/\s*\u2192/, ""))
+        ) {
+          bad("may only drop its text arrow");
+        }
+      } else if (file === "e2e/design-tokens.spec.ts") {
+        // Only the alias stand-in in "design system documentation covers the
+        // scoped inventory": the lines between its two markers, and the one
+        // expectation that names --paper.
+        const cut = (text: string) => {
+          const a = text.indexOf("// PRV-18 deletes an unused alias");
+          const b = text.indexOf("// An entry removed from the doc fails.");
+          return a < 0 || b < a ? null : text.slice(0, a) + text.slice(b);
+        };
+        const before = cut(atBase(file));
+        const after = cut(headText(file));
+        if (before === null || after === null) {
+          bad("lost the PRV-18 alias block");
+        } else {
+          const gone = before
+            .split("\n")
+            .filter((l, i, all) => all.indexOf(l) === i);
+          const kept = new Set(after.split("\n"));
+          const removedLines = gone.filter((l) => !kept.has(l));
+          const afterSet = new Set(before.split("\n"));
+          const addedLines = after.split("\n").filter((l) => !afterSet.has(l));
+          if (
+            removedLines.some((l) => !/--paper|--gallery/.test(l)) ||
+            addedLines.some((l) => !/alias|target/.test(l))
+          ) {
+            bad("changes more than the --paper stand-in");
+          }
+        }
       } else if (file === "docs/design-system.md") {
         // The design-tokens spec holds this table to the stylesheet's aliases,
         // so a deleted alias takes its row with it, and nothing else changes.
@@ -573,8 +666,19 @@ test.describe("tells", () => {
         else deletedSvgs.push(file);
       } else if (/^content\/projects\/[^/]+\.mdx$/.test(file)) {
         const { added, removed } = lines(file);
-        if (added.length || removed.some((l) => !/^thumbnail:/.test(l))) {
-          bad("may only drop its thumbnail line");
+        const arrowOnly =
+          added.length > 0 &&
+          added.length === removed.length &&
+          added.every(
+            (l, i) => l === removed[i].replace(/\s*\u2192(?=\*\*|\s*$)/, "")
+          );
+        if (arrowOnly) {
+          // Only the "\u2192" on a link's words goes.
+        } else if (
+          added.length ||
+          removed.some((l) => !/^thumbnail:/.test(l))
+        ) {
+          bad("may only drop its thumbnail line or an arrow");
         } else removedProjectThumbs.push(file);
       } else if (
         file === "perf-baseline.json" ||

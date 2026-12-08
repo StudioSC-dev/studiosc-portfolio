@@ -263,7 +263,13 @@
 
 html {
   background-color: var(--gallery);
-  scroll-behavior: smooth;
+}
+
+/* Smooth scrolling is motion, so it is on only when the visitor allows it. */
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
 }
 
 body {
