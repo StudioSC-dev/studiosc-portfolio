@@ -85,3 +85,16 @@ PRV-11
   of 8,182 B. This restores the check; it does not loosen it, and the 8,192 B cap is unchanged.
   The same adjustment applies to `real-plates.spec.ts › static, phone-fit, small` and to `photo-bundle.spec.ts`'s
   `initialRangeJs` helper, which share the baseline-page pattern (a cutover consequence, not a retarget).
+
+## Amendment (owner ruling, 2026-12-08)
+
+- **Why:** PRV-16 (+6,528 B, a duplicated `next/image` chunk) and PRV-23 (+285 B) raised the first-load JS of `/blog`
+  and `/blog/tallyandtrace-performance` on main without remeasuring `perf-baseline.json`, so main's recorded 234,670 B
+  is stale (it measures 241,483 B). Owner ruling, "record now, trim later": PRV-11 may record the true figures, up to
+  241,483 B on those two routes; a later ticket removes the duplicate chunk.
+- **Change:** `e2e/fixtures/perf-baseline.json` records PRV-11's measured `/blog` and `/blog/tallyandtrace-performance`
+  values. The "no budget went up" rule in `guards.spec.ts`, `people.spec.ts` and `case-template.spec.ts` gets one
+  exception, `recordCeiling` in `e2e/support/perf.ts`: those two routes, in PRV-11's own PR (a base that does not
+  hold `e2e/home.spec.ts` yet), up to 241,483 B. No other route and no other PR is covered.
+- **Scope extended:** `e2e/guards.spec.ts`, `e2e/case-template.spec.ts` and `e2e/support/perf.ts`, and
+  `e2e/people.spec.ts` as already allowed. The scope test allows exactly those.
