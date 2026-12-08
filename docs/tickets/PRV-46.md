@@ -34,7 +34,7 @@
     frames: each one's box (relative to its row, as keys are), the key it is (or none), the keys inside it and the
     keys holding it, whether it is shown, and the row's copy without them, with the selector it matched. The
     selector is the row's board value with its `sc-for` steps removed (the runtime's rendered board has no `sc-for`
-    elements). A row that matches none or one element records nothing, and is resolved from the committed markup as
+    elements). Elements inside a row a rows-omitted row left out are not drawn, so they are not counted or recorded. A row that matches none or one element records nothing, and is resolved from the committed markup as
     it is today.
   - **The check pairs them.** Where the reference holds the frames recorded for the row's current board value, the
     row is resolved from them, not from the markup: the site's selector must match exactly as many elements as the
@@ -73,7 +73,7 @@
      elements and whose site selector matches n, each pair is compared as a frame (AC text above): a site that
      differs from the board only inside the frames, or in the frames' heights, passes, with every edge after a frame
      compared with the height differences removed; the same site fails without the row. T: `› frame rows pair a
-     list's frames` (n = 4 and n = 3 cards, at 1440 and 390).
+     list's frames` (n = 4 and n = 3 cards, at 1440 and 390), and `› frames of rows a rows-omitted row left out are not recorded`.
   4. **A pair cannot hide a real difference.** The row fails, naming it and the pair, for: a different count on the
      site (fewer or more than the reference's), a pair whose left edge, top edge or width differs, a hidden frame
      on either side, frames of the same row or of two rows that overlap or hold one another, a key across a
