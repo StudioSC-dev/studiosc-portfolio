@@ -94,3 +94,72 @@
 - **Report (not a change): the control refusal.** Why it exists, what exactly relaxing it for PRV-11's D28 would
   change, and a plant that the narrower rule still catches what the refusal guarded, for the owner's decision.
   Recorded in the PR description, not in code.
+
+## Amendment (2026-12-08): zero-fold frame rows, and copy through display:contents
+
+D28 still cannot pass on `work/list`. The card headings sit beside the preview frames, so the beside-key rule refuses
+the row, and the filter controls are checked between states, so rule 1 refuses it too. The site is being changed in
+parallel so that each preview box is exactly the size of the board's frame, which makes the fold zero. This amendment
+narrows the two refusals to the case where a fold is possible, and fixes the site's copy reading as empty inside its
+`md:contents` card wrapper. It replaces the design bullet "The refusal where a control is checked stays" for the
+zero-fold case only. No tolerance changes.
+
+- **Zero-fold exemption (`flatFrames`, `controlRefusal`).** For a section, state, width and theme, every frame row
+  there must resolve to one shown element on each side (each frame of a list, PRV-46, counts as one), and for each:
+  - the board and site boxes have exactly the same height, so the fold is 0;
+  - the left edge, top edge and width are equal within a key's tolerance, as `compareFrames` already compares them;
+  - no `control:` key is the frame, or is inside it, on either side.
+
+  Where all of that holds, positions are compared unfolded. Rule 1 (the control refusal) and the beside-key rule
+  (rule 2) do not apply, and the rows only leave out the frames' contents. A fold of any size, even 1 px, a frame
+  that does not resolve, or a control inside a frame keeps both refusals exactly as before. The decision is made per
+  capture, on that capture's measured frames.
+- **Copy through `display: contents`.** `copyOf` reads through any element with `display: contents`. It skips that
+  element's missing box and judges each child on its own. Before, only the capped-row reading did this; now the row
+  copy, a frame row's copy without its frames, and the list readings do too.
+
+**AC (amendment):**
+
+7. **A zero-fold frame row is compared unfolded and takes no fold-only refusal.** These cases hold:
+   - In a control state pair (All to Apps), D28's list frames have the board's boxes, and each card's heading and
+     link are beside its frame. This passes in both states, and the control check passes too. A single frame with a
+     key beside it and the same box on both sides also passes.
+   - A site frame 1 px taller or 1 px shorter is refused by name, by rule 1 and by the beside-key rule.
+   - Beside a zero-fold frame, a link moved 3 px fails its key check, and a filter that does not press fails the
+     control check. Each is the only line reported.
+   - A control inside a frame, on either side, is still refused by rule 1.
+   - A heading beside a zero-fold frame that moves one pixel past the key tolerance (3 px) is reported. At the
+     tolerance (2 px) it holds, as any key does.
+
+   T: `fidelity-harness.spec.ts › PRV-46 zero-fold frame rows`:
+   - `› a zero-fold frame beside a heading in a control state pair passes`
+   - `› a zero-fold frame 1 px taller on the site is refused by name`
+   - `› a moved control beside a zero-fold frame still fails its control check`
+   - `› a control inside a zero-fold frame still fails`
+   - `› a heading beside a zero-fold frame that moves is compared unfolded`
+8. **Nothing changes outside the zero-fold case.** These cases are not flat: 1 px taller, 1 px shorter, 60 px
+   taller, a frame 3 px off the board's left edge, and a control inside the frame. In each, the control refusal
+   resolves exactly as the pre-amendment refusal did, failures and frames alike, and the rows are still refused
+   without it. The tolerances are PRV-22's. T: `› no refusal or tolerance changes outside the zero-fold case`, and
+   `› PRV-46 changes only scoped paths` (TOLERANCE against the PR base).
+9. **copyOf reads through `display: contents`.** A card wrapped in one or two `display: contents` elements reads the
+   same row copy and frame copy as the bare card. What is hidden inside the wrapper stays unread. No element in any
+   committed board's markup computes `display: contents`, so no committed board's copy changes. T:
+   `fidelity-harness.spec.ts › PRV-46 copy through display:contents › copyOf reads text inside display:contents` and
+   `› no committed board has an element with display:contents`.
+
+**Known gaps (amendment):**
+
+- **The control check still reads the frames' contents** (writer, 2026-12-08). `compareControl` compares snapshots
+  measured with the frames in, on both sides. Under the exemption, a change inside a site frame (a picture, a pressed
+  element, a scroll) could therefore stand in for a change the board makes outside its frames. The row copy is safe:
+  the per-state comparison checks it without the frames. Closing the gap would take site snapshots measured without
+  the frames in an exempted state, which is a new in-page measure, and is not done here. On `work/list` the board's
+  frames are neutral and the board shows no pictures, so only the filter's pressed state is checked, and the filter
+  links are outside the frames.
+- **A control is recognised by its key name** (`control:N`). A row's own named key is categorised as a frame, so a
+  control element that a row names as a key would not count. No committed row names one.
+- **The brief's "moves 1 px" heading plant.** A key's tolerance is 2 px (unchanged), so a 1 px move holds whether
+  or not a frame row applies. The plant moves the heading one pixel past the tolerance instead.
+- **`display: contents` is checked on the committed boards' markup only.** The canvas runtime is not in the repo, so
+  the boards as the runtime renders them were not measured.
