@@ -110,3 +110,11 @@ PRV-11
   796b447 removed.
 - **Scope extended:** `docs/boards/deviations.md`, `docs/boards/spec.json`, `e2e/fidelity-harness.spec.ts` and the
   24 reference paths `git diff --name-only origin/main -- docs/boards/ref` lists. The scope test allows exactly those.
+
+## Amendment (orchestrator, 2026-12-09)
+
+- **Why:** the board draws a work row's status as a paragraph on desktop, and `components/ui/StatusText.tsx` drew only
+  a `span`.
+- **Change:** `components/ui/StatusText.tsx` gains an optional `as` prop (`"span"` or `"p"`, default `"span"`), so its
+  other callers draw exactly what they drew. `components/work/ProjectRow.tsx` passes `as="p"` on desktop.
+- **Scope extended:** `components/ui/StatusText.tsx`. The scope test allows exactly that path.
