@@ -13,17 +13,27 @@ const OPTIONS = [
  * Filters the list in place, on the server's own markup: the buttons are in
  * the order of OPTIONS, a row's `data-status` is its status and "Tested by
  * us" has no button, so it shows under All only. A visitor without JavaScript
- * sees every project and All pressed. It is inline, so the filter adds no
- * script request to the first load of every route (the bundler gathers
- * client components into chunks the whole site loads).
+ * sees every project and All pressed.
+ *
+ * The code is an event handler on an image that cannot load, not a `<script>`:
+ * React inserts a script during a client-side navigation without running it,
+ * so a script leaves the filter inert for a visitor who arrives from another
+ * page, while the browser runs a handler on markup React inserts. The page's
+ * policy already allows inline code. It ships no client component, so the
+ * filter adds nothing to the first load of any route.
  */
-const FILTER = `(()=>{const w=document.querySelector("[data-work]"),b=[...w.querySelectorAll("button")],r=[...w.querySelectorAll("li")],o=${JSON.stringify(
+const FILTER = `(()=>{const w=document.querySelector('[data-work]'),b=[...w.querySelectorAll('button')],r=[...w.querySelectorAll('li')],o=${JSON.stringify(
   OPTIONS.map((option) => option.value)
-)};b.forEach((x,i)=>x.onclick=()=>{let n=0;b.forEach(y=>y.setAttribute("aria-pressed",y==x));r.forEach(y=>{const h=i>0&&y.dataset.status!=o[i];y.hidden=h;n+=!h});w.querySelector("p").textContent=(i?n+" of ":"")+r.length+" projects"})})()`;
+).replace(
+  /"/g,
+  "'"
+)};b.forEach((x,i)=>x.onclick=()=>{let n=0;b.forEach(y=>y.setAttribute('aria-pressed',y==x));r.forEach(y=>{const h=i>0&&y.dataset.status!=o[i];y.hidden=h;n+=!h});w.querySelector('p').textContent=(i?n+' of ':'')+r.length+' projects'})})()`;
+
+const BINDER = `<img src="data:," alt="" width="0" height="0" onerror="${FILTER}">`;
 
 /**
  * The filter, the count and the list on /work. Every project is in the first
- * HTML. The pressed button is drawn from `aria-pressed`, which the script
+ * HTML. The pressed button is drawn from `aria-pressed`, which the filter
  * moves.
  */
 export default function WorkIndex({ projects }: { projects: ListedProject[] }) {
@@ -45,12 +55,12 @@ export default function WorkIndex({ projects }: { projects: ListedProject[] }) {
           {projects.length} projects
         </p>
       </div>
+      <div hidden dangerouslySetInnerHTML={{ __html: BINDER }} />
       <ol className="m-0 mt-5 list-none border-b border-rule p-0 md:mt-6">
         {projects.map((project) => (
           <ProjectRow key={project.slug} project={project} />
         ))}
       </ol>
-      <script dangerouslySetInnerHTML={{ __html: FILTER }} />
     </div>
   );
 }
