@@ -16285,3 +16285,70 @@ test.describe("PRV-46 zero-fold frame rows", () => {
     });
   });
 });
+
+// --- PRV-46 amendment: copy through display:contents -----------------------
+
+test.describe("PRV-46 copy through display:contents", () => {
+  test.beforeEach(() => chromiumOnly());
+
+  test("copyOf reads text inside display:contents", async ({ browser }) => {
+    // The site's md:contents card wrapper has no box of its own: what it
+    // holds is read, frame and all, as if the wrapper were not there.
+    const card = (open: string, close: string, extra = "") =>
+      "<style>body{margin:0;font:16px/24px sans-serif}#s{width:800px;padding:20px}" +
+      "ol{list-style:none;margin:0;padding:0}.pv{height:100px;width:200px;background:#ddd}</style>" +
+      `<section id="s"><h1>Every project</h1><ol><li>${open}` +
+      '<div class="pv" aria-hidden="true"><span>Screenshot</span></div>' +
+      `<h2>Card 1</h2><a href="/work/0">Open</a>${extra}${close}</li></ol></section>`;
+    const wrapped = card('<div style="display:contents">', "</div>");
+    const frames = (q: ReturnType<typeof rowQueries>) =>
+      q.map((x) => ({ ...x, frames: [{ id: "D28", selector: "ol > li .pv" }] }));
+    const read = async (html: string) =>
+      (await p46Capture(browser, html, "site", {}, frames)).rows.s!;
+    const through = await read(wrapped);
+    expect(through.copy).toBe("Every project Screenshot Card 1 Open");
+    expect(through.frameCopy, "the frame left out").toBe(
+      "Every project Card 1 Open"
+    );
+    // The same as the card without its wrapper.
+    const bare = await read(card("", ""));
+    expect(through.copy).toBe(bare.copy);
+    expect(through.frameCopy).toBe(bare.frameCopy);
+    // Nested wrappers too; what is hidden inside one stays unread.
+    const nested = await read(
+      card(
+        '<div style="display:contents"><div style="display:contents">',
+        "</div></div>",
+        '<p style="display:none">Gone</p><p style="visibility:hidden">Unseen</p>'
+      )
+    );
+    expect(nested.copy).toBe("Every project Screenshot Card 1 Open");
+  });
+
+  test("no committed board has an element with display:contents", async ({
+    browser,
+  }) => {
+    // Reading through display:contents changes no committed board's copy:
+    // none of their markup computes it.
+    const page = await browser.newPage();
+    try {
+      await page.route("**", (route) => route.abort());
+      const boards = readdirSync(BOARDS).filter((f) => f.endsWith(".dc.html"));
+      expect(boards.length).toBeGreaterThan(0);
+      for (const f of boards) {
+        await page.setContent(readFileSync(path.join(BOARDS, f), "utf8"), {
+          waitUntil: "domcontentloaded",
+        });
+        const n = await page.evaluate(
+          () =>
+            [...document.querySelectorAll("*")].filter(
+              (el) => getComputedStyle(el).display === "contents"
+            ).length
+        );
+        expect(n, f).toBe(0);
+      }
+    } finally {
+      await page.close();
+    }
+  });
+});

@@ -643,8 +643,12 @@
     return el;
   };
 
-  /** A row's visible text, whitespace normalised, child rows left out. */
-  const copyOf = (els, excluded, held = [], marks = null, through = false) => {
+  /**
+   * A row's visible text, whitespace normalised, child rows left out. An
+   * element with `display: contents` has no box of its own, so it is read
+   * through: its children count as shown or not on their own (PRV-46).
+   */
+  const copyOf = (els, excluded, held = [], marks = null) => {
     let text = "";
     let lastBlock = null;
     for (const root of els) {
@@ -668,7 +672,7 @@
                 excluded.some((x) => x === node) ||
                 held.some((x) => x === node) ||
                 (!visible(node) &&
-                  !(through && getComputedStyle(node).display === "contents"))
+                  getComputedStyle(node).display !== "contents")
               )
                 return NodeFilter.FILTER_REJECT;
               return NodeFilter.FILTER_SKIP;
@@ -880,7 +884,7 @@
         ].join(" | "),
       },
       texts: inside.map((k, j) => (leaf[j] ? copyOf([k.el], excluded) : null)),
-      own: copyOf([el], excluded, [], marks, true),
+      own: copyOf([el], excluded, [], marks),
     };
   };
 
