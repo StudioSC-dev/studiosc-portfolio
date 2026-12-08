@@ -163,3 +163,74 @@ zero-fold case only. No tolerance changes.
   or not a frame row applies. The plant moves the heading one pixel past the tolerance instead.
 - **`display: contents` is checked on the committed boards' markup only.** The canvas runtime is not in the repo, so
   the boards as the runtime renders them were not measured.
+
+## Amendment (2026-12-09): diff-audit fixes, one-card lists and filtered cards
+
+The diff audit at e23e463 returned NO-GO, and an end-to-end run of PRV-11 on this branch found two more gaps. Each
+finding is fixed or refused here. A combination that no committed signed row needs is refused by name, never passed
+in silence. No tolerance changes.
+
+- **The drawn copy is compared exactly.** `render()` marks the element it draws. Regen records the key holding just
+  that text as `rendered[].key`, which is not part of the stale comparison. The check compares that key's left edge and
+  width with no tolerance (`drawnKeys`, `compareRow`'s `exact`). A drawn text that is no key of its own fails as
+  `copy render <id>`.
+- **Drawing changes only the text.** `render()` replaces the one text node holding the text, so every element inside
+  the bearer stays. Text spread over more than one text node, or an element another row already drew, stops regen and
+  names the row. `applyToReference` skips the copy rows the reference was drawn with, so no row is applied twice.
+- **A list's frames must be apart.** At regen, every recorded frame's element and ancestors are compared, across all
+  lists in the capture. A frame whose element holds another's stops regen, naming both `<id>.<n>` with their sections.
+- **List pairing is per section.** The check keys each expanded frame's count by section and frame, so a row signed
+  for two lists holds each to its own count.
+- **Refused by name.** A list frame row in a state held in flight, a list frame row beside board motion in its
+  section, and a list frame row with another frame row in the same section (as before). Regen also stops, naming the
+  rows, when a held state would have rows drawn or left out.
+- **`copyOf`.** Text directly inside a `display: contents` wrapper is read only if the wrapper is visible and the text
+  renders. A wrapper is not a block boundary, so inline text across it reads as one word.
+- **`sc-for` steps.** Only a top-level `>` step that is `sc-for` alone is dropped. Quoted values, attribute selectors
+  and pseudo-class arguments are kept as written.
+- **One-card lists (PRV-11 run).** A frame row whose board value has an `sc-for` step is recorded as a list at any
+  length from one, so a filter that leaves one card still pairs it.
+- **Filtered cards (PRV-11 run).** A list's frames, on the board and on the site, are only the matches that render,
+  judged by the same visibility rule as keys. A card hidden by a filter is not a frame on either side.
+- **Gates and register.** The committed-register and committed-markup checks and the scope check run only on PRV-46's
+  own PR (`onPrv46`). The register header describes copy rendering, list frames and the zero-fold exemption.
+
+**AC (amendment):**
+
+10. **The drawn count line is compared exactly.** At 1440 and 390, the aligned site passes. Moving the count line
+    1 px left reports `key <k> x`, and making it 1 px wider reports `key <k> width`. A drawn text in no key fails by
+    row. T: `› PRV-46 signed copy rows at regen and frame rows on lists › a copy row renders the reference with the
+    signed text at 1440` and `› … at 390`.
+11. **Drawing changes only the text, once.** A picture inside the count line stays, so a site without it fails. Split
+    text and a second draw of one element stop regen by row. A built value that holds the board text is not applied
+    twice. T: `› a copy row draws only the text, and once`.
+12. **Regen refuses nested frames and held-state edits by name.** T: `› a list's frames must be apart on the board`,
+    `› a held state stops a capture that would draw or leave rows out, by row`, and `› a list frame row is refused held
+    in flight and beside board motion`.
+13. **The selector rewrite and the list rules.** T: `› the sc-for rewrite keeps the rest of the selector as written`,
+    `› a list under a board loop is recorded at one frame`, `› a list counts only the frames that render`, and the
+    updated `› frame rows on a list cannot hide a real difference` (a hidden frame is now one too few or one too
+    many).
+14. **`copyOf` through wrappers.** Hidden direct text is not read, inline text across a wrapper reads as one word, and
+    frame copy is left out through nested wrappers. T: `› copyOf reads text inside display:contents`.
+15. **End to end.** A copy of the fixture canvas signs a list frame row for two lists and a copy row for one count
+    line. `boards:regen` records each list per section: two and three frames by default, one and two in the Live
+    filter. The check then runs on the fixture site through the real filter, at 1440 and 390:
+    - The aligned site passes.
+    - A frame 1 px taller is refused by rule 1 (motion on) and by the beside-key rule (reduced motion).
+    - The count line 1 px left or 1 px wider fails at each width.
+    - A wider gap between the lists fails.
+    - An extra card in the shorter list is held to that list's own count.
+    - Unsigning the copy row is reported stale in every checked section.
+    - A second frame row in the section, a held state, and board motion are each refused by name.
+
+    T: `› PRV-46 list frames and a copy row through regen and the check › they go through regen and the check`.
+
+**Known gaps (amendment):**
+
+- **A list with no rendered match is not recorded.** The row then resolves from the committed markup, as a frame row
+  always has, and the count against the site's list fails there. No committed state empties a signed list.
+- **List frames beside board motion are refused, not bound.** Binding them would need motion ancestry recorded at
+  regen. No committed work board records motion in `work/list`.
+- **D28's phone board.** The board value does not match the phone board, which nests the frame one level deeper. That
+  is a fix to the signed row and is with the owner. The harness is not changed to work around it.
