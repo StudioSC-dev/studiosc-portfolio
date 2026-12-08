@@ -597,14 +597,25 @@ test.describe("tells", () => {
           "}",
           "}",
         ];
+        // The diff may align the braces differently, so each added line must
+        // belong to the gate, and the stylesheet must hold the gate whole.
         const addedText = added.map((l) => l.trim()).filter(Boolean);
-        if (
-          addedText.length &&
-          JSON.stringify(addedText) !== JSON.stringify(gate)
-        ) {
+        if (addedText.some((l) => !gate.includes(l))) {
           bad("adds lines other than the smooth-scroll gate");
         }
+        const gateBlock = new RegExp(
+          "@media \\(prefers-reduced-motion: no-preference\\) \\{\\s*html \\{\\s*scroll-behavior: smooth;\\s*\\}\\s*\\}"
+        );
+        if (addedText.length && !gateBlock.test(headText(file))) {
+          bad("the smooth-scroll gate is not whole");
+        }
+        if (/^html \{[^}]*scroll-behavior/m.test(headText(file))) {
+          bad("html still scrolls smoothly regardless of motion preference");
+        }
         cssRemoved = removed;
+      } else if (file === "docs/tickets/PRV-18.md") {
+        const { removed } = lines(file);
+        if (removed.length) bad("may only be amended, not edited");
       } else if (file === "CLAUDE.md") {
         const { added, removed } = lines(file);
         if (
