@@ -127,3 +127,19 @@ PRV-11
   PRV-13 allows. Cloudinary images and every other image still go through the loader. `home.spec.ts › work previews`
   asserts both branches.
 - **Scope extended:** none.
+
+## Amendment (orchestrator, 2026-12-09)
+
+- **Why:** the cutover changes what `/` and `/work` draw, so four specs written against the old home fail for a
+  reason this ticket causes (CI on #62 showed it): `chrome.spec.ts`, `design-tokens.spec.ts`, `image-chunk.spec.ts`
+  and `writing.spec.ts`.
+- **Change:** each is retargeted for the new home and `/work`, and each keeps checking the same property. A route
+  or element is dropped only where the property no longer applies, with the reason in a comment. `chrome.spec.ts`
+  reads `/`'s project statuses in the work list (`#work`) and checks `/work`'s heading itself, as `/work` no longer
+  uses `PageHeader`. `design-tokens.spec.ts` samples body paragraphs apart from the plates' Display project names,
+  samples the Range pages' headings, display text and 0.8125rem labels beside the old classes, and checks the focus
+  ring of every rendered control (a control with `display: none` cannot take focus). `image-chunk.spec.ts` reads
+  next/image's id from the post and case pages, and asserts that `/` and `/work` load no next/image chunk.
+  `writing.spec.ts` uses `recordCeiling`, as the other specs do.
+- **Scope extended:** `e2e/chrome.spec.ts`, `e2e/design-tokens.spec.ts`, `e2e/image-chunk.spec.ts` and
+  `e2e/writing.spec.ts`. The scope test allows exactly those paths.
