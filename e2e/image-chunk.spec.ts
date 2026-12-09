@@ -417,8 +417,16 @@ test("the home and work list load no next/image chunk", async ({}, testInfo) => 
       manifestOf(page).clientModules[IMAGE],
       `${page} does not load next/image's client component`
     ).toBeUndefined();
+    // A page with no client component has no entry of its own (`/work`
+    // since PRV-11), so it has no own chunk to define next/image.
+    let own: string[] = [];
+    try {
+      own = pageChunks(page);
+    } catch (error) {
+      if (!/no page or root entry/.test(String(error))) throw error;
+    }
     expect(
-      holders([page], image),
+      definers(own, image),
       `${page}: own chunks defining next/image`
     ).toEqual([]);
   }
