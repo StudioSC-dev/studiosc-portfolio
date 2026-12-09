@@ -203,7 +203,7 @@ test.describe("tells", () => {
               /\bBeing built by Seth · Christine tests it next\b/g,
               ...openTo.map((t) => new RegExp(`Open to ${escape(t)}`, "g")),
               /\b[A-Z][a-z]{2,8}\.? \d{1,2}, \d{4}(?: · \d+ min)? · (?:Non-Technical|Technical)\b/g,
-              /\b[A-Z][a-z]{2,8}\.? \d{1,2}, \d{4} · [^\n·]+/g,
+              /\b[A-Z][a-z]{2,8}\.? \d{1,2}, \d{4} · [^\n·]+?(?=\s*(?:\n|$))/g,
             ];
             for (const row of document.querySelectorAll(
               'li, tr, [role="row"], [role="listitem"]'
@@ -1147,7 +1147,9 @@ test.describe("tells", () => {
     ]) {
       if (existsAtHead(file)) problems.push(`${file} is still there`);
     }
-    expect(referencesAtHead("LinkedInIcon")).toEqual([]);
+    for (const ref of referencesAtHead("LinkedInIcon")) {
+      problems.push(`LinkedInIcon is still referenced by ${ref}`);
+    }
     for (const name of ["file", "globe", "next", "vercel", "window"]) {
       const refs = referencesAtHead(`${name}\\.svg`);
       if (refs.length)
