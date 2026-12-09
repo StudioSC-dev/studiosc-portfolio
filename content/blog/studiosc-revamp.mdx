@@ -15,7 +15,7 @@ This post is about how we rebuilt it. Every figure in the demo examples below is
 
 "Looks generated" is easy to say and hard to fix, so we wrote down what we meant. The old home page introduced the studio without showing what we can do. The header, the page and the footer did not line up. The default missing-page screen broke the theme, and the footer and the contact page both pointed at a placeholder Instagram link. Writing was one mixed list with a search box and animated cards.
 
-We also listed the small habits that make a page look machine-made. One is tiny labels in capital letters with wide gaps between the letters. Another is arrows tacked onto the end of link text. A third is dots between bits of small print, or rows of identical cards, or words like "Sample" left on the page. We turned the list into a scan, so the last check of the rebuild reads every page for those habits instead of trusting our eyes.
+We also listed the small habits that make a page look machine-made. One is tiny labels in capital letters with wide gaps between the letters. Another is arrows tacked onto the end of link text. A third is dots between bits of small print, or rows of identical cards, or words like "Sample" left on the page. We turned the list into a scan. The last check of the rebuild reads the site's listed pages and one missing-page example for those habits, instead of trusting our eyes. It leaves the text of articles out.
 
 ## The three directions and why the owner picked Range
 
@@ -33,11 +33,11 @@ The seven tabs are Dashboards, Finance, Mobile, AI features, 3D and motion, Site
 
 Every plate that shows real work says who checked it, as a credit line that links to Seth and Christine. Three of the plates show work nobody has hired us for yet. Mobile is a habit tracker, AI features is a reply helper, and 3D and motion is a six-sided cube built from CSS. Each carries a dashed "Lab demo" tag and says so in plain words: "Nobody's hired us for one of these yet. We built this so you don't have to take our word for it."
 
-The reply helper makes no network request, and the cube is plain CSS for now. A 3D library would add about 150 kilobytes, and we have not planned one. The demo code for a plate only loads the first time someone picks that plate.
+The reply helper makes no network request, and the cube is plain CSS for now. An estimate on the board puts one common 3D library at about 150 kilobytes, and we have not planned one. The code for each of the three lab demos only loads the first time someone picks its plate. The plates for real work are part of the page itself.
 
 ## Motion with reduced-motion fallbacks
 
-We relaxed our own rule against motion for this one site, because the site is the proof of what we can do. The rule we kept is that nothing starts by itself. The one exception is the load moment, where the two headline lines rise and the dots fade in over about 0.9 seconds, once.
+We relaxed our own rule against motion for this one site, because the site is the proof of what we can do. The rule we kept is that nothing starts by itself, with two small exceptions. One is the load moment on the home page, where the two headline lines rise and the dots fade in over about 0.9 seconds, once. The other is the missing-page screen, where Holly wiggles and twitches her ears once when it loads.
 
 Picking a tab swaps the blue word and slides the plate in from the side it came from. The moon button switches the theme with a circle that spreads from the button over 0.56 seconds, in browsers that support it. Photo galleries crossfade, and Holly's prints tuck behind one another.
 
@@ -63,18 +63,20 @@ Then the skill drafts the post in a voice guide that sets how we sound. We say "
 
 We did not want to judge the new site by eye, so every change has a check that either passes or stops the pull request. Here is what each one covers.
 
-The look is checked by a test that compares the site against the written design system, and the design system against the boards. A Lighthouse run on the home page, three runs and the middle one kept, gave a performance score of 100 and an accessibility score of 98. The opening page, before it went public, scored 100 and 100.
+The look is checked by a test that compares the site against the written design system, and the design system against the boards. If either one drifts from the other, the test fails.
 
-Each page is compared with its board at two widths and in both themes. A difference fails the ticket unless it is in a register of accepted differences with Seth's signature, and a row stops counting once the ticket it waits on has merged.
+We also ran Lighthouse on the way, three runs each time with the middle score kept. Both of these are earlier stages, not the final result. After the design system went in, the home page scored 100 for performance and 98 for accessibility. The opening page, on its own preview address before it went public, scored 100 and 100. The final scores are in the numbers section below.
 
-The lab demos have their own tests. One asserts that drafting a reply makes zero network requests, and another that the habit counter reads right from none done to all four. Every address from before the rebuild is kept in a list, and each must still answer, or redirect to a page that does. Every image goes through a metadata check that rejects any file carrying hidden data, at the commit and again in the online build. A scan for private details runs over the same files.
+Every page that has a board is compared with that board's reference pictures, section by section, at two widths and in both themes. A difference fails the check unless it is in a register of accepted differences with Seth's signature. Some of those differences are temporary. When the ticket a row waits on has merged, the row stops counting and the normal comparison runs again.
+
+The lab demos have their own tests. One asserts that drafting a reply makes zero network requests, and another that the habit counter reads right from none done to all four. Every address from before the rebuild is kept in a list, and each must still answer, or redirect to a page that does. Every image file goes through a check of its hidden metadata, which fails any file that carries some, at the commit and again in the online build. A separate scan reads the text files for private details, for example a server path or a key.
 
 ## Before and after numbers
 
 We want a before and after that anyone can check against a file in the repository. Both of the figures below are real measurements. Neither one is a made-up demo figure.
 
-The first is first-load JavaScript, which is the code the home page downloads before it goes quiet. A browser has to fetch that code to show the page, so less of it is better.
+The first is first-load JavaScript, which is the code the browser downloads on a first visit to the home page, counted until the network first goes quiet. Less of it means less to download. You can check the figures in our [performance baseline file](https://github.com/StudioSC-dev/studiosc-portfolio/blob/main/e2e/fixtures/perf-baseline.json).
 
-Before: 276,828 bytes. After: 227,463 bytes. That is a real measurement of the old site and of the finished one, and the drop is 17.8 per cent.
+Before: 276,828 bytes. After: 227,463 bytes. The drop is 17.8 per cent. Both figures are real measurements, one of the old site and one of the finished one.
 
-The second is Lighthouse, a tool that scores a page. We ran it on the home page three times and kept the middle score. As a real measurement, the home page scored 100 for performance and 100 for accessibility. One of the three runs scored 66 for performance, and the other two scored 100. We have no Lighthouse score for the old site to set beside these, so we show them on their own.
+The second is Lighthouse, a tool that scores a page. We ran it on the finished home page three times and kept the middle score. As a real measurement, the home page scored 100 for performance and 100 for accessibility. One of the three runs scored 66 for performance, and the other two scored 100. The runs are in our [Lighthouse results file](https://github.com/StudioSC-dev/studiosc-portfolio/blob/main/docs/perf/after.json). We never saved a Lighthouse score from before the rebuild, so there is nothing to set beside these, and we show them on their own.
