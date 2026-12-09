@@ -389,11 +389,9 @@ test.describe("StudioSC revamp post", () => {
     }
     const BASELINE = "e2e/fixtures/perf-baseline.json";
     const AFTER = "docs/perf/after.json";
-    // Pre-wired. To fill: write the "Before" and "After" values into the
-    // numbers section. Only first-load JavaScript is a pair: no Lighthouse
-    // before-measurement is committed. Lighthouse figures from
-    // docs/perf/after.json may appear as single real measurements; they are
-    // optional until that file's shape is known (SINGLES is then filled).
+    // First-load JavaScript is the one pair: no Lighthouse before-measurement
+    // is committed. The Lighthouse medians (three runs, middle kept) from
+    // docs/perf/after.json are single real measurements.
     const PAIRS: Pair[] = [
       {
         measure: "first-load JavaScript",
@@ -402,7 +400,16 @@ test.describe("StudioSC revamp post", () => {
         after: { file: BASELINE, field: ["current", "/"] },
       },
     ];
-    const SINGLES: { measure: string; at: At }[] = [];
+    const SINGLES: { measure: string; at: At }[] = [
+      {
+        measure: "performance",
+        at: { file: AFTER, field: ["routes", "/", "median", "perf"] },
+      },
+      {
+        measure: "accessibility",
+        at: { file: AFTER, field: ["routes", "/", "median", "a11y"] },
+      },
+    ];
     expect(
       existsSync(path.join(ROOT, AFTER)),
       `${AFTER} does not exist yet: the numbers wait on the final measurements`

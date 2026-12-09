@@ -7,8 +7,6 @@ category: "work"
 projectSlug: "portfolio-site"
 ---
 
-{/* TODO: the numbers section and the directions section each hold a marked placeholder. The spec fails until both are filled from the final measurements and the owner's notes. */}
-
 The old version of this site worked. Pages loaded fast and nothing was broken. It still looked like a site that nobody had made decisions about, and a studio that builds things should not have one of those.
 
 This post is about how we rebuilt it. Every figure in the demo examples below is made up. No real client or household data appears here.
@@ -73,6 +71,10 @@ The lab demos have their own tests. One asserts that drafting a reply makes zero
 
 ## Before and after numbers
 
-We want a before and after that anyone can check against a file in the repository. The pair below is taken from real measurements of the old site and the finished one, and any example figures from the demos are made up.
+We want a before and after that anyone can check against a file in the repository. Both of the figures below are real measurements. Neither one is a made-up demo figure.
 
-[TODO: the before and after pairs go here, each labelled as a real measurement, with each value copied from its cited committed field. It waits on the final measurements.]
+The first is the JavaScript the home page downloads before it goes quiet. This is the code a browser has to fetch to show the page, so less of it is better.
+
+Before: 276,828 bytes. After: 227,463 bytes. That is a real measurement of the old site and of the finished one, and the drop is 17.8 per cent.
+
+The second is Lighthouse, a tool that scores a page. We ran it on the home page three times and kept the middle score. As a real measurement, the home page scored 100 for performance and 100 for accessibility. One of the three runs scored 66 for performance, and the other two scored 100. We have no Lighthouse score for the old site to set beside these, so we show them on their own.
