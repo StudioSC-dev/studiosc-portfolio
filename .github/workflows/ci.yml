@@ -24,8 +24,30 @@ jobs:
       - name: Check formatting
         run: npm run format -- --check
 
+  # The Playwright suite, split across five runners. Plain --shard=k/N slices
+  # by test count in project order, and nearly all of the run time is in the
+  # chromium project (much of it in fidelity-harness.spec.ts), so one shard
+  # would keep almost all of it. Each lane below is a filter: lanes 1-4 split
+  # chromium (fidelity-harness.spec.ts and the rest, each halved by --shard),
+  # lane 5 runs the other four projects. The job named `test` below
+  # (test-result) checks that the lanes together list every test exactly once.
   test:
+    name: test shard ${{ matrix.shard }}/5
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            lane: '--project=chromium --grep "fidelity-harness\.spec\.ts" --shard=1/2'
+          - shard: 2
+            lane: '--project=chromium --grep "fidelity-harness\.spec\.ts" --shard=2/2'
+          - shard: 3
+            lane: '--project=chromium --grep-invert "fidelity-harness\.spec\.ts" --shard=1/2'
+          - shard: 4
+            lane: '--project=chromium --grep-invert "fidelity-harness\.spec\.ts" --shard=2/2'
+          - shard: 5
+            lane: '--project=firefox --project=webkit --project="Mobile Chrome" --project="Mobile Safari"'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,17 +60,73 @@ jobs:
         run: npm ci
       - name: Install Playwright browsers
         run: npx playwright install --with-deps
+      - name: List this shard's tests
+        run: npx playwright test --list --reporter=list ${{ matrix.lane }} | grep '^  \[' > "$RUNNER_TEMP/shard-list.txt"
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       - name: Run Playwright tests
-        run: npm run test:e2e
+        run: npm run test:e2e -- ${{ matrix.lane }}
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: playwright-report
+          name: playwright-report-shard-${{ matrix.shard }}
           path: playwright-report/
           retention-days: 30
+      # Only a shard whose tests passed uploads its list.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shard-list-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard-list.txt
+          retention-days: 30
+
+  # The check named `test`: passes only when every shard passed and the
+  # shards' lists together are the whole suite, each test once.
+  test-result:
+    name: test
+    needs: test
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every shard passed
+        run: |
+          if [ "$SHARDS" != "success" ]; then
+            echo "the test shards finished with result: $SHARDS"
+            exit 1
+          fi
+        env:
+          SHARDS: ${{ needs.test.result }}
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: "npm"
+      - name: Install dependencies
+        run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shard-list-*
+          path: ${{ runner.temp }}/shard-lists
+      - name: The shards ran every test once
+        run: |
+          npx playwright test --list --reporter=list | grep '^  \[' | sort > "$RUNNER_TEMP/suite.txt"
+          cat "$RUNNER_TEMP"/shard-lists/shard-list-*/shard-list.txt | sort > "$RUNNER_TEMP/shards.txt"
+          echo "suite: $(wc -l < "$RUNNER_TEMP/suite.txt") tests; shards: $(wc -l < "$RUNNER_TEMP/shards.txt")"
+          dupes=$(uniq -d "$RUNNER_TEMP/shards.txt")
+          if [ -n "$dupes" ]; then
+            echo "tests in more than one shard:"
+            echo "$dupes"
+            exit 1
+          fi
+          diff "$RUNNER_TEMP/suite.txt" "$RUNNER_TEMP/shards.txt"
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
 
   build:
     runs-on: ubuntu-latest
