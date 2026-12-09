@@ -42,8 +42,16 @@ function routeSet(): string[] {
   return [...fixture.urls, UNKNOWN_URL];
 }
 
+/**
+ * Desktop Chromium only, the idiom the other measuring specs use: the Mobile
+ * Chrome project also runs Chromium, but with a phone's emulation, so its
+ * first-load bytes and renders are not the ones recorded.
+ */
 function chromiumOnly(name: string): void {
-  test.skip(name !== "chromium", "PRV-18's scans run in Chromium only");
+  test.skip(
+    name !== "chromium" || test.info().project.name !== "chromium",
+    "PRV-18's scans run in the desktop Chromium project only"
+  );
 }
 
 /**
@@ -90,6 +98,16 @@ function read(file: string): string {
 
 // ---------------------------------------------------------------------------
 // AC1
+
+// Pin how text is rasterised. Glyph edges depend on the host's font
+// hinting, which differs between machines and moves 3% to 8% of the pixels
+// of a text-dense page; the committed after shots (docs/perf/after) are
+// drawn with full hinting and no LCD text, so the comparison asks for that.
+test.use({
+  launchOptions: {
+    args: ["--font-render-hinting=full", "--disable-lcd-text"],
+  },
+});
 
 test.describe("tells", () => {
   test("no framer", () => {
