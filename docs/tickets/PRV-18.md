@@ -100,3 +100,8 @@ another) are not card grids and are skipped.
 - **AC9:** with reduced motion emulated, `html` computes `scroll-behavior: auto`; with no preference it computes
   `smooth`. T: `tells.spec.ts › smooth scrolling is off under reduced motion`.
 - AC8's scope test allows exactly the edits above.
+
+## Known gaps, 2026-12-09 (orchestrator decision after the Sol audit)
+
+- AC3 does not drive the contact form's error and sent states: they need the API mocked, and the fidelity suite (PRV-22) already reaches them through the form's own controls.
+- AC2 reads a status's label at every `data-status` element and at the case header's Status fact. A status written as plain text anywhere else is not found by the scan.
