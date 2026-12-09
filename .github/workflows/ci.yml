@@ -61,8 +61,10 @@ jobs:
       - name: Install Playwright browsers
         run: npx playwright install --with-deps
       - name: List this shard's tests
-        run: npx playwright test --list --reporter=list ${{ matrix.lane }} | grep '^  \[' > "$RUNNER_TEMP/shard-list.txt"
+        shell: bash
+        run: npx playwright test --list --reporter=json ${{ matrix.lane }}
         env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/shard-list.json
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       - name: Run Playwright tests
@@ -80,7 +82,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: shard-list-${{ matrix.shard }}
-          path: ${{ runner.temp }}/shard-list.txt
+          path: ${{ runner.temp }}/shard-list.json
           retention-days: 30
 
   # The check named `test`: passes only when every shard passed and the
@@ -113,17 +115,69 @@ jobs:
           pattern: shard-list-*
           path: ${{ runner.temp }}/shard-lists
       - name: The shards ran every test once
+        shell: bash
         run: |
-          npx playwright test --list --reporter=list | grep '^  \[' | sort > "$RUNNER_TEMP/suite.txt"
-          cat "$RUNNER_TEMP"/shard-lists/shard-list-*/shard-list.txt | sort > "$RUNNER_TEMP/shards.txt"
-          echo "suite: $(wc -l < "$RUNNER_TEMP/suite.txt") tests; shards: $(wc -l < "$RUNNER_TEMP/shards.txt")"
-          dupes=$(uniq -d "$RUNNER_TEMP/shards.txt")
-          if [ -n "$dupes" ]; then
-            echo "tests in more than one shard:"
-            echo "$dupes"
-            exit 1
-          fi
-          diff "$RUNNER_TEMP/suite.txt" "$RUNNER_TEMP/shards.txt"
+          lists=()
+          for k in 1 2 3 4 5; do
+            list="$RUNNER_TEMP/shard-lists/shard-list-$k/shard-list.json"
+            if [ ! -s "$list" ]; then
+              echo "shard $k/5 uploaded no test list"
+              exit 1
+            fi
+            lists+=("$list")
+          done
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/suite.json" npx playwright test --list --reporter=json > /dev/null
+          node - "$RUNNER_TEMP/suite.json" "${lists[@]}" <<'EOF'
+          // Every discovered test as one id: project id and name (empty for
+          // an unnamed project), file, location and title path.
+          const fs = require("fs");
+          const [suiteFile, ...shardFiles] = process.argv.slice(2);
+          const ids = (file) => {
+            const report = JSON.parse(fs.readFileSync(file, "utf8"));
+            if (report.errors?.length) {
+              throw new Error(`${file}: ${JSON.stringify(report.errors)}`);
+            }
+            const out = [];
+            const walk = (suite, titles) => {
+              for (const spec of suite.specs ?? []) {
+                for (const t of spec.tests) {
+                  out.push(JSON.stringify([t.projectId, t.projectName, spec.file,
+                    spec.line, spec.column, ...titles, spec.title, spec.id]));
+                }
+              }
+              for (const child of suite.suites ?? []) {
+                walk(child, [...titles, child.title]);
+              }
+            };
+            for (const fileSuite of report.suites) walk(fileSuite, []);
+            return out;
+          };
+          const suite = ids(suiteFile);
+          const inSuite = new Set(suite);
+          const seen = new Map();
+          const twice = [];
+          for (const file of shardFiles) {
+            for (const id of ids(file)) {
+              if (seen.has(id)) twice.push(id);
+              seen.set(id, file);
+            }
+          }
+          const missing = suite.filter((id) => !seen.has(id));
+          const extra = [...seen.keys()].filter((id) => !inSuite.has(id));
+          console.log(`suite: ${suite.length} tests; shards: ${seen.size + twice.length}`);
+          const show = (label, list) => {
+            if (!list.length) return;
+            console.log(`${label}: ${list.length}`);
+            for (const id of list.slice(0, 50)) console.log(`  ${id}`);
+          };
+          show("tests in more than one shard", twice);
+          show("tests in no shard", missing);
+          show("tests not in the suite", extra);
+          const bad =
+            !suite.length || inSuite.size !== suite.length ||
+            twice.length || missing.length || extra.length;
+          process.exit(bad ? 1 : 0);
+          EOF
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
