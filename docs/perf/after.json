@@ -1,0 +1,230 @@
+{
+  "measured_sha": "8d98bc0f86af248a9c3e2ec713ba73f4bcce384f",
+  "lighthouse_version": "13.6.0",
+  "routes": {
+    "/": {
+      "runs": [
+        {
+          "perf": 66,
+          "a11y": 100,
+          "lcp_ms": 2769.6,
+          "cls": 0
+        },
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 908.5,
+          "cls": 0
+        },
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 947.4,
+          "cls": 0
+        }
+      ],
+      "median": {
+        "perf": 100,
+        "a11y": 100,
+        "lcp_ms": 947.4,
+        "cls": 0
+      }
+    },
+    "/work": {
+      "runs": [
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 906.3,
+          "cls": 0
+        },
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 905.8,
+          "cls": 0
+        },
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 907.1,
+          "cls": 0
+        }
+      ],
+      "median": {
+        "perf": 100,
+        "a11y": 100,
+        "lcp_ms": 906.3,
+        "cls": 0
+      }
+    },
+    "/work/tallyandtrace": {
+      "runs": [
+        {
+          "perf": 95,
+          "a11y": 100,
+          "lcp_ms": 2969.5,
+          "cls": 0
+        },
+        {
+          "perf": 95,
+          "a11y": 100,
+          "lcp_ms": 2945.6,
+          "cls": 0
+        },
+        {
+          "perf": 98,
+          "a11y": 100,
+          "lcp_ms": 2408.3,
+          "cls": 0
+        }
+      ],
+      "median": {
+        "perf": 95,
+        "a11y": 100,
+        "lcp_ms": 2945.6,
+        "cls": 0
+      }
+    },
+    "/blog": {
+      "runs": [
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 1058.8,
+          "cls": 0
+        },
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 1057.7,
+          "cls": 0
+        },
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 1060.5,
+          "cls": 0
+        }
+      ],
+      "median": {
+        "perf": 100,
+        "a11y": 100,
+        "lcp_ms": 1058.8,
+        "cls": 0
+      }
+    },
+    "/blog/tallyandtrace-performance": {
+      "runs": [
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 906.7,
+          "cls": 0
+        },
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 908,
+          "cls": 0
+        },
+        {
+          "perf": 95,
+          "a11y": 100,
+          "lcp_ms": 905.7,
+          "cls": 0
+        }
+      ],
+      "median": {
+        "perf": 100,
+        "a11y": 100,
+        "lcp_ms": 906.7,
+        "cls": 0
+      }
+    },
+    "/about": {
+      "runs": [
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 906.3,
+          "cls": 0
+        },
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 907,
+          "cls": 0
+        },
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 906.5,
+          "cls": 0
+        }
+      ],
+      "median": {
+        "perf": 100,
+        "a11y": 100,
+        "lcp_ms": 906.5,
+        "cls": 0
+      }
+    },
+    "/seth": {
+      "runs": [
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 907.6,
+          "cls": 0
+        },
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 906.3,
+          "cls": 0
+        },
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 907.8,
+          "cls": 0
+        }
+      ],
+      "median": {
+        "perf": 100,
+        "a11y": 100,
+        "lcp_ms": 907.6,
+        "cls": 0
+      }
+    },
+    "/christine": {
+      "runs": [
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 907.4,
+          "cls": 0
+        },
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 908.4,
+          "cls": 0
+        },
+        {
+          "perf": 100,
+          "a11y": 100,
+          "lcp_ms": 906.4,
+          "cls": 0
+        }
+      ],
+      "median": {
+        "perf": 100,
+        "a11y": 100,
+        "lcp_ms": 907.4,
+        "cls": 0
+      }
+    }
+  }
+}
