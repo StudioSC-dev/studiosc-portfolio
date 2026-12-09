@@ -4,5 +4,5 @@
  * turns it on.
  */
 export const flags: { readonly rangeHome: boolean } = {
-  rangeHome: false,
+  rangeHome: true,
 };

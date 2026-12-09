@@ -17,10 +17,7 @@ export default function PostTeaser({
   showReadingTime = false,
 }: PostTeaserProps) {
   return (
-    <Link
-      href={`/blog/${post.slug}`}
-      className="group flex h-full flex-col border border-line bg-surface p-6 transition-colors hover:border-line-strong"
-    >
+    <Link href={`/blog/${post.slug}`} className="group flex h-full flex-col">
       <p className="label mb-4">
         {formatDate(post.date)}
         {showReadingTime && post.readingTime
@@ -35,7 +32,7 @@ export default function PostTeaser({
         {post.description}
       </p>
       <span className="mt-auto pt-6 text-sm text-muted transition-colors group-hover:text-ink">
-        Read more →
+        Read more
       </span>
     </Link>
   );

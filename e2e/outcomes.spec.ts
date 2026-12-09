@@ -555,7 +555,7 @@ outcome("contact never breaks", async ({ double }, testInfo) => {
 });
 
 // ---------------------------------------------------------------------------
-// The fixture build: the new home at `/`, both CVs ready.
+// The fixture build: the new home at `/` (the flag is on), both CVs ready.
 
 function copyRepo(): string {
   const dest = mkdtempSync(path.join(tmpdir(), "prv23-"));
@@ -595,11 +595,6 @@ function edit(dir: string, file: string, from: string, to: string) {
 
 async function startFixture(port: number) {
   const dir = copyRepo();
-  edit(dir, "lib/flags.ts", "rangeHome: false", "rangeHome: true");
-  writeFileSync(
-    path.join(dir, "app/page.tsx"),
-    'import RangeHome from "@/components/home/RangeHome";\n\nexport default RangeHome;\n'
-  );
   // The fixture needs every CV link live. main may already ship them so, and
   // then there is nothing to flip; either way none may be left unready.
   const peoplePath = path.join(dir, "content/people.ts");
@@ -880,31 +875,17 @@ outcome(
       await context.close();
     }
 
-    // The new home is not active on the shared build, so its `/` is the legacy
-    // home, and /preview/home is the unlisted copy: neither sends a home counter.
-    for (const [url, route] of [
-      [baseURL!, "/"],
-      [baseURL!, "/preview/home"],
-      [fixture.url, "/preview/home"],
+    // The shared build serves the new home at `/` (the flag is on): one
+    // home-view and nothing else. /preview/home is gone and sends no counter.
+    for (const [url, route, want] of [
+      [baseURL!, "/", ["home-view"]],
+      [baseURL!, "/preview/home", []],
+      [fixture.url, "/preview/home", []],
     ] as const) {
       const run = await visit(browser, url, route);
       try {
-        if (route === "/preview/home") {
-          await run.page.waitForTimeout(500);
-          await run.page.locator("#range-categories button").nth(1).click();
-          await run.page.getByRole("button", { name: "Next plate" }).click();
-          await run.page.locator("#people-title").scrollIntoViewIfNeeded();
-          for (const link of await run.page
-            .getByRole("link", { name: /^(Download CV|Email )/ })
-            .all()) {
-            await link.evaluate((a) =>
-              a.addEventListener("click", (e) => e.preventDefault())
-            );
-            await link.click();
-          }
-        }
         await settle(run.page);
-        expect(run.sent, `${url}${route}`).toEqual([]);
+        expect(run.sent, `${url}${route}`).toEqual(want);
       } finally {
         await run.context.close();
       }
@@ -1007,8 +988,10 @@ outcome(
       );
     }
 
-    // No dependency or service is added.
-    const range = prRange();
+    // No dependency or service is added: PRV-23's own PR only (a later PR may
+    // change dependencies, as PRV-18 removes Framer Motion).
+    const ownRange = ownPr();
+    const range = "range" in ownRange ? ownRange.range : null;
     if (range) {
       const at = (sha: string) =>
         JSON.parse(git(["show", `${sha}:package.json`])) as Record<
@@ -1470,7 +1453,7 @@ outcome(
       const page = await context.newPage();
       await stubVercelInsights(page);
       await page.route(`**${BEACON}`, (r) => r.abort());
-      await page.goto("/preview/home", { waitUntil: "load" });
+      await page.goto("/", { waitUntil: "load" });
       const tab = (i: number) =>
         page.locator("#range-categories button").nth(i);
       await expect(tab(0)).toHaveAttribute("aria-pressed", "true");
@@ -1492,7 +1475,7 @@ outcome(
         await expect(
           page.locator("main").getByRole("link", { name: /^Email / })
         ).toHaveAttribute("href", `mailto:${person.email}`);
-        await page.goto("/preview/home", { waitUntil: "load" });
+        await page.goto("/", { waitUntil: "load" });
       }
     } finally {
       await context.close();

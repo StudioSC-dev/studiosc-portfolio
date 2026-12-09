@@ -75,8 +75,6 @@ constants are gone: `[data-theme="dark"]` carries the dark values itself.
 
 | Alias           | Resolves to |
 | --------------- | ----------- |
-| `--paper`       | `--gallery` |
-| `--surface`     | `--plate`   |
 | `--sunken`      | `--peek`    |
 | `--line`        | `--rule`    |
 | `--line-strong` | `--rule`    |

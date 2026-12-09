@@ -1571,7 +1571,11 @@ test.describe("Range design system", () => {
     }
   });
 
-  test("one superfamily, within size", async ({ page }, testInfo) => {
+  test("one superfamily, within size", async ({
+    page,
+    browser,
+    baseURL,
+  }, testInfo) => {
     chromiumOnly(testInfo);
     test.setTimeout(180_000);
 
@@ -1989,7 +1993,9 @@ test.describe("Range design system", () => {
       return {
         headings: site("main h1, main h2, main h3").map(pick),
         body: pick(document.body),
-        paragraphs: site("main p").slice(0, 5).map(pick),
+        // Body paragraphs: the plates' project names are `p` elements set in
+        // Display on purpose (the board's plate titles), so they are not body.
+        paragraphs: site("main p:not(.font-display)").slice(0, 5).map(pick),
         fontDisplay,
         fontWeights,
         fontStyles,
@@ -2097,14 +2103,20 @@ test.describe("Range design system", () => {
     // each face it loads keeps to the budget.
     const fragmentFaces: Record<string, string> = { ...FRAGMENT_FACES };
     for (const route of new Set([...BUDGET_ROUTES, ...SCOPE_ROUTES])) {
-      const watch = watchFonts(page);
-      await page.goto(route);
+      // Each route in a fresh context, so what the page before it loaded (the
+      // home now renders the Manrope fragments, and a navigation after it
+      // requests that face again) does not count as this route's.
+      const context = await browser.newContext();
+      const routePage = await context.newPage();
+      const watch = watchFonts(routePage);
+      await routePage.goto(new URL(route, baseURL).href);
       const loads = await watch();
-      const rendered = await page.evaluate(() =>
+      const rendered = await routePage.evaluate(() =>
         Array.from(
           document.querySelectorAll<HTMLElement>("[data-fragment]")
         ).map((el) => el.dataset.fragment ?? "")
       );
+      await context.close();
       expect(
         unexpectedFragmentFonts(
           loads,
@@ -2136,6 +2148,13 @@ test.describe("Range design system", () => {
 
     // Fixture fragments on `/`: each fragment computes to its face, and each
     // face stays within 40 KiB unless an owner-accepted deviation covers it.
+    // The home now renders Manrope fragments itself, and this page has loaded
+    // it already (earlier routes), so it is read with the cache off: the
+    // bytes are what the files weigh, not a cached zero.
+    const cold = await page.context().newCDPSession(page);
+    await cold.send("Network.enable");
+    await cold.send("Network.clearBrowserCache");
+    await cold.send("Network.setCacheDisabled", { cacheDisabled: true });
     const fragmentWatch = watchFonts(page);
     await page.goto("/");
     await inject(page, FRAGMENT_FIXTURES);
@@ -2167,6 +2186,7 @@ test.describe("Range design system", () => {
       }
     }
     const withFragments = await fragmentWatch();
+    await cold.detach();
     // The fragment faces are self-hosted from PRV-26 on, so their bytes are
     // the ones PRV-26 recorded, not the Google files PRV-2 recorded. PRV-32
     // rebuilt the IBM Plex Sans cut, so its bytes are the committed file's.
@@ -2253,21 +2273,32 @@ test.describe("Range design system", () => {
       page.evaluate(() =>
         Array.from(
           document.querySelectorAll<HTMLElement>(
-            ".label, .subhead, .font-serif"
+            // The classes of the earlier design, plus what the Range pages
+            // draw as labels (0.8125rem lines), subheads (h1 to h3) and
+            // display text (.font-display).
+            '.label, .subhead, .font-serif, h1, h2, h3, .font-display, [class*="text-[0.8125rem]"]'
           )
         ).flatMap((el) =>
-          ["label", "subhead", "font-serif"]
-            .filter((c) => el.classList.contains(c))
-            .map((className) => {
-              const s = getComputedStyle(el);
-              return {
-                where: location.pathname,
-                className,
-                textTransform: s.textTransform,
-                letterSpacing: s.letterSpacing,
-                fontSize: s.fontSize,
-              };
-            })
+          [
+            ...["label", "subhead", "font-serif"].filter((c) =>
+              el.classList.contains(c)
+            ),
+            ...(/^H[1-3]$/.test(el.tagName) ? ["heading"] : []),
+            ...(el.classList.contains("font-display") ? ["display"] : []),
+            ...(el.className.toString().includes("text-[0.8125rem]") &&
+            !el.classList.contains("label")
+              ? ["label"]
+              : []),
+          ].map((className) => {
+            const s = getComputedStyle(el);
+            return {
+              where: location.pathname,
+              className,
+              textTransform: s.textTransform,
+              letterSpacing: s.letterSpacing,
+              fontSize: s.fontSize,
+            };
+          })
         )
       );
 
@@ -2521,7 +2552,12 @@ test.describe("Range design system", () => {
           document.querySelectorAll<HTMLElement>(
             `${sel} :is(a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"]))`
           )
-        );
+          // A control that is not rendered (display: none, or hidden by a
+          // breakpoint or the hidden attribute, as the plates' phone and
+          // desktop variants are) cannot take focus, so it has no ring to
+          // check. Opacity and visibility are not tested here: a control at
+          // opacity 0 is still caught as not painted.
+        ).filter((el) => el.checkVisibility());
         const out = [];
         for (const el of focusable) {
           el.focus();
@@ -4021,19 +4057,27 @@ test.describe("Range design system", () => {
     const css = read(CSS);
     expect(docGaps(markdown, liveAliases(css))).toEqual([]);
 
-    // PRV-18 deletes an unused alias and its row: the rest still hold.
-    const lessPaper = css.replace(/^\s*--paper: var\(--gallery\);\n/m, "");
-    expect(Object.keys(liveAliases(lessPaper))).toHaveLength(5);
+    // PRV-18 deletes an unused alias and its row: the rest still hold. Any
+    // live alias stands in, so the test holds as aliases are deleted.
+    const live = liveAliases(css);
+    const [alias, target] = Object.entries(live)[0]!;
+    const lessAlias = css.replace(
+      new RegExp(`^\\s*${alias}: var\\(${target}\\);\\n`, "m"),
+      ""
+    );
+    expect(Object.keys(liveAliases(lessAlias))).toHaveLength(
+      Object.keys(live).length - 1
+    );
     expect(
-      docGaps(withoutRow(markdown, "--paper"), liveAliases(lessPaper))
+      docGaps(withoutRow(markdown, alias), liveAliases(lessAlias))
     ).toEqual([]);
 
     // An entry removed from the doc fails.
     expect(docGaps(withoutRow(markdown, "--frag-cc-news"))).toContain(
       "Product palettes: --frag-cc-news"
     );
-    expect(docGaps(withoutRow(markdown, "--paper"))).toContain(
-      "Legacy aliases: --paper -> --gallery"
+    expect(docGaps(withoutRow(markdown, alias))).toContain(
+      `Legacy aliases: ${alias} -> ${target}`
     );
     expect(docGaps(withoutSection(markdown, "Lab tag"))).toContain(
       "Components: Lab tag"
