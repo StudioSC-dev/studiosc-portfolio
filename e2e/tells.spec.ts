@@ -6,7 +6,6 @@ import { test } from "./support/test";
 import { detectCards } from "./support/cards";
 import { baseSha, git, gitOk, prRange, ROOT } from "./support/git";
 import { stubVercelInsights } from "./support/page";
-import { PEOPLE } from "../content/people";
 import { STATUSES, STATUS_KEYS } from "../lib/statuses";
 
 /**
@@ -256,7 +255,7 @@ test.describe("tells", () => {
                 [STATUSES[key].label, STATUSES[key].plateLabel],
               ])
             ),
-            openTo: [...new Set(PEOPLE.map((person) => person.openTo))],
+            openTo: ["Full-time · Contract · Remote or relocation"],
           }
         );
 
