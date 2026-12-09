@@ -4,6 +4,8 @@
  * the section, state, width, theme, property, expected and actual value.
  */
 import type {
+  FramedRecord,
+  RenderedRecord,
   Capture,
   Deviation,
   FrameMeasure,
@@ -66,13 +68,20 @@ export function applyToReference(
   ref: RowMeasure,
   section: string,
   where: Where,
-  deviations: Deviation[]
+  deviations: Deviation[],
+  drawn: string[] = []
 ): RowMeasure {
   let copy = ref.copy;
   let keys = ref.keys;
   for (const d of deviations) {
     if (!matchesWhere(d, section, where)) continue;
-    if (d.property === "copy" && d.board && copy.includes(d.board))
+    // A copy row the reference was drawn with (PRV-46) is in it already.
+    if (
+      d.property === "copy" &&
+      d.board &&
+      !drawn.includes(d.id) &&
+      copy.includes(d.board)
+    )
       copy = norm(copy.split(d.board).join(d.built));
     const m = /^key (\S+)$/.exec(d.property);
     if (m && d.built === "absent") {
@@ -115,12 +124,16 @@ function compareKey(
     actual: string | number
   ) => void,
   b: KeyMeasure,
-  s: KeyMeasure
+  s: KeyMeasure,
+  exact = false
 ) {
   const k = `key ${b.key}`;
   const axes = ["x", "y", "width", "height"] as const;
   axes.forEach((axis, i) => {
-    if (!within(b.box[i], s.box[i], TOLERANCE.key))
+    // A key a signed copy row drew (PRV-46): its left edge and width are
+    // the built text's own, so they are compared exactly.
+    const tol = exact && (axis === "x" || axis === "width") ? 0 : TOLERANCE.key;
+    if (!within(b.box[i], s.box[i], tol))
       push(`${k} ${axis}`, b.box[i], s.box[i]);
   });
   if (b.color !== s.color) push(`${k} color`, b.color, s.color);
@@ -153,12 +166,17 @@ function compareKey(
   }
 }
 
-/** Every visual check of one row in one state. */
+/**
+ * Every visual check of one row in one state. The keys in `exact` (those
+ * signed copy rows drew, PRV-46) have their left edge and width compared
+ * with no tolerance.
+ */
 export function compareRow(
   section: string,
   where: Where,
   ref: RowMeasure | null,
-  site: RowMeasure | null
+  site: RowMeasure | null,
+  exact: ReadonlySet<string> = new Set()
 ): Failure[] {
   const out: Failure[] = [];
   const push = (
@@ -191,7 +209,7 @@ export function compareRow(
     if (anchor(b)) continue;
     const s = siteKeys.get(b.key);
     if (!s) push(`key ${b.key}`, b.label || "present", "missing");
-    else compareKey(push, b, s);
+    else compareKey(push, b, s, exact.has(b.key));
   }
   const refKeys = new Set(ref.keys.map((k) => k.key));
   for (const s of site.keys)
@@ -467,13 +485,157 @@ export const keyRowsFor = (
 export interface Refusal {
   expected: string;
   actual: string;
+  /**
+   * Lifted where every frame row of the section here folds nothing
+   * (flatFrames, PRV-46): the refusal guards only what a fold could hide.
+   */
+  foldOnly?: boolean;
+}
+
+/**
+ * The control refusal (PRV-34 final round, rule 1): a section and state a
+ * control comparison starts from or ends in takes no frame row, unless no
+ * frame there folds anything (PRV-46).
+ */
+export const controlRefusal = (actual: string): Refusal => ({
+  expected: "a section and state no control is checked in",
+  actual,
+  foldOnly: true,
+});
+
+/**
+ * Why a list frame row (PRV-46) cannot hold here, as refusals: in a state
+ * held in flight its pairs would skip their comparison, and the board's
+ * motion in its section cannot be bound to the frames, whose elements the
+ * reference does not record for motion. Each refuses the row by name.
+ */
+export function listRefusals(
+  label: string,
+  inFlight: boolean,
+  boardMotion: Motion[]
+): Refusal[] {
+  const out: Refusal[] = [];
+  if (inFlight)
+    out.push({
+      expected: "a state not held in flight, where a list's frames are compared",
+      actual: `${label} is held in flight`,
+    });
+  if (boardMotion.length)
+    out.push({
+      expected:
+        "no board motion in a list frame row's section (its frames are not recorded for motion)",
+      actual: boardMotion.map((m) => `${m.name} on ${m.key}`).join(", "),
+    });
+  return out;
+}
+
+/**
+ * The keys signed copy rows drew in a section (PRV-46), by their names in
+ * the board measure compared (`board`, after frame renames), whose left
+ * edge and width compareRow compares exactly; and a failure naming each row
+ * whose drawn text is not one such key, so it is never compared within a
+ * tolerance.
+ */
+export function drawnKeys(
+  section: string,
+  where: Where,
+  rendered: RenderedRecord[],
+  board: RowMeasure | null,
+  renames?: Map<string, string | null>
+): { exact: Set<string>; failures: Failure[] } {
+  const exact = new Set<string>();
+  const failures: Failure[] = [];
+  for (const r of rendered) {
+    if (r.section !== section || !board) continue;
+    const fail = (expected: string, actual: string) =>
+      failures.push({
+        section,
+        ...where,
+        property: `copy render ${r.id}`,
+        expected,
+        actual,
+      });
+    if (!r.key) {
+      fail(
+        `a key element holding just "${r.to}"`,
+        "none: the element drawn is no key of its own (its edges cannot be compared exactly)"
+      );
+      continue;
+    }
+    const name = renames?.has(r.key) ? renames.get(r.key) : r.key;
+    if (!name) {
+      fail(`a key outside every frame holding "${r.to}"`, `${r.key} is inside a frame`);
+      continue;
+    }
+    const k = board.keys.find((x) => x.key === name);
+    const want = norm(r.to).slice(0, 40);
+    if (!k || k.label !== want) {
+      fail(
+        `key ${name} reading ${JSON.stringify(want)}`,
+        k ? `it reads ${JSON.stringify(k.label)}` : "no such key"
+      );
+      continue;
+    }
+    exact.add(name);
+  }
+  return { exact, failures };
+}
+
+/**
+ * Whether every frame row of a section here folds nothing (PRV-46): each
+ * matches one shown element on each side, the two boxes have exactly the
+ * same height (the fold, site less board, is 0) and the same left edge, top
+ * edge and width as compareFrames compares them, no control key is the
+ * frame or inside it on either side, and the board's frame holds no key at
+ * all and is no key but a frame key: nothing a control could change on the
+ * board (a picture, a caption, a slide) is left out with it, which is what
+ * the control refusal guards (PRV-34 rule 1). Every position is then compared as
+ * measured, so the control refusal and the beside-key rule, which guard
+ * what a fold could hide, do not apply; the rows still leave out what is
+ * inside the frames. A fold of any size, a frame that does not resolve, a
+ * control in a frame, or a board frame holding a key keeps both, exactly as
+ * before.
+ */
+export function flatFrames(
+  rows: Deviation[],
+  ref: RowMeasure | null,
+  still: RowMeasure | null,
+  site: RowMeasure | null
+): boolean {
+  if (!rows.length || !ref || !still || !site) return false;
+  const control = (k: string | null | undefined) =>
+    !!k && k.startsWith("control:");
+  return rows.every((d) => {
+    const b = still.frames?.[d.id];
+    const s = site.frames?.[d.id];
+    if (!b || !s || b.count !== 1 || s.count !== 1 || s.of !== undefined)
+      return false;
+    if (b.hidden || s.hidden || !s.box) return false;
+    // The board's box as resolveFrames takes it: its key's in the
+    // reference, or a list's recorded frame.
+    const board = b.key
+      ? ref.keys.find((k) => k.key === b.key)?.box
+      : b.listed !== undefined
+        ? b.box
+        : undefined;
+    if (!board || board[3] !== s.box[3]) return false;
+    if (![0, 1, 2].every((i) => within(board[i], s.box![i], TOLERANCE.key)))
+      return false;
+    // The board's frame is empty of keys: nothing in it can be what a
+    // control changes.
+    if ((b.inner ?? []).length || (b.key && !b.key.startsWith("frame:")))
+      return false;
+    return ![b.key, ...(b.inner ?? []), s.key, ...(s.inner ?? [])].some(
+      control
+    );
+  });
 }
 
 /** A frame row resolved on both sides: one element each. */
 export interface Frame {
   id: string;
   /** The board's element: its key in the reference, and that key's box. */
-  boardKey: string;
+  boardKey: string | null;
   board: Box;
   /** The reference's keys inside it. */
   boardInner: string[];
@@ -617,6 +779,66 @@ export function frameOverlaps(
 }
 
 /**
+ * A frame row the reference recorded the frames of (PRV-46) as one frame row
+ * for each: `<id>.<n>`, with the index and count its site query takes.
+ */
+export function listFrameRows(
+  d: Deviation,
+  rec: FramedRecord
+): { rows: Deviation[]; at: Map<string, { nth: number; of: number }> } {
+  const at = new Map<string, { nth: number; of: number }>();
+  const rows = rec.frames.map((_, i) => {
+    const id = `${d.id}.${i + 1}`;
+    at.set(id, { nth: i, of: rec.frames.length });
+    return { ...d, id };
+  });
+  return { rows, at };
+}
+
+/**
+ * Why a frame row cannot use the frames the reference recorded for it, or
+ * null: the reference recorded them for another board value, so it is stale
+ * until regenerated.
+ */
+export const listFrameProblem = (
+  d: Deviation,
+  rec: FramedRecord
+): string | null =>
+  rec.selector === d.board
+    ? null
+    : `${d.board} where the reference recorded ${rec.selector} (run boards:regen)`;
+
+/**
+ * The reference's row with the frames it recorded for a list frame row as
+ * the board's own measure of them, in place of the committed markup's.
+ */
+export function listedStill(
+  ref: RowMeasure,
+  id: string,
+  rec: FramedRecord
+): RowMeasure {
+  return {
+    ...ref,
+    frameCopy: rec.copy,
+    frames: Object.fromEntries(
+      rec.frames.map((f, i) => [
+        `${id}.${i + 1}`,
+        f.hidden
+          ? { count: 1, hidden: true }
+          : {
+              count: 1,
+              box: f.box,
+              key: f.key,
+              inner: f.inner,
+              outer: f.outer,
+              listed: rec.frames.length,
+            },
+      ])
+    ),
+  };
+}
+
+/**
  * The frame rows of a section here, resolved: each selector must match
  * exactly one element on its side, the board's must be a key element of the
  * reference, and the board's markup must be the one the reference measured
@@ -625,7 +847,9 @@ export function frameOverlaps(
  * frame in the markup inside it in the reference too, and no deviation here
  * naming a key by its number (`keyed`, keyRowsFor), and no other reason
  * to refuse it here (`refusals`). Every failure names the frame row. A section any frame row of which fails is
- * compared as if no frame row applied.
+ * compared as if no frame row applied. Where every frame row here folds
+ * nothing (flatFrames, PRV-46), the refusals marked `foldOnly` and the
+ * beside-key rule do not apply.
  */
 export function resolveFrames(
   section: string,
@@ -654,6 +878,9 @@ export function resolveFrames(
     : still
       ? stillDiffers(ref, still)
       : "the board does not draw the section";
+  // No frame here folds anything (PRV-46): positions are compared as
+  // measured, with nothing for these guards to guard.
+  const flat = flatFrames(rows, ref, still, site);
   for (const d of rows) {
     const b = ref ? still?.frames?.[d.id] : undefined;
     const s = site?.frames?.[d.id];
@@ -662,6 +889,7 @@ export function resolveFrames(
     let ok = true;
     // A scenario the frame row is not made for: refused, by name.
     for (const r of refusals) {
+      if (flat && r.foldOnly) continue;
       failures.push({
         section,
         ...where,
@@ -696,7 +924,15 @@ export function resolveFrames(
       push(d, "board", `one element matching ${d.board}`, elements(bCount));
       ok = false;
     }
-    if (sCount !== 1) {
+    if (s?.of !== undefined) {
+      push(
+        d,
+        "built",
+        `${s.of} elements matching ${d.built}, the frames the reference recorded`,
+        elements(sCount)
+      );
+      ok = false;
+    } else if (sCount !== 1) {
       push(d, "built", `one element matching ${d.built}`, elements(sCount));
       ok = false;
     }
@@ -750,7 +986,13 @@ export function resolveFrames(
       }
     }
     if (!ok) continue;
-    const boardKey = b!.key ? ref!.keys.find((k) => k.key === b!.key) : null;
+    // A frame of a list is the reference's own element (PRV-46), which need
+    // not be a key: its box is the one the reference recorded.
+    const boardKey = b!.key
+      ? ref!.keys.find((k) => k.key === b!.key)
+      : b!.listed !== undefined && b!.box
+        ? { key: null, box: b!.box }
+        : null;
     if (!boardKey) {
       push(
         d,
@@ -802,12 +1044,14 @@ export function resolveFrames(
       );
       return true;
     };
-    const besideBoard = besideOn("board", ref!.keys, boardKey.box, {
-      ...b!,
-      key: boardKey.key,
-    });
-    const besideSite = besideOn("built", site!.keys, s!.box!, s!);
-    if (besideBoard || besideSite) continue;
+    if (!flat) {
+      const besideBoard = besideOn("board", ref!.keys, boardKey.box, {
+        ...b!,
+        key: boardKey.key,
+      });
+      const besideSite = besideOn("built", site!.keys, s!.box!, s!);
+      if (besideBoard || besideSite) continue;
+    }
     frames.push({
       id: d.id,
       boardKey: boardKey.key,

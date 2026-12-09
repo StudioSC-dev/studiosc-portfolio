@@ -14,6 +14,7 @@ import {
   type Deviation,
   type Later,
   type Row,
+  type RenderedRecord,
   type RowsOmittedRecord,
   type Sections,
   type Theme,
@@ -64,8 +65,10 @@ const boardOf = (bt: BoardTheme) =>
  */
 export interface Hide {
   selector: string;
-  mode: "hide" | "remove" | "unwrap" | "omit" | "rows-omitted";
+  mode: "hide" | "remove" | "unwrap" | "omit" | "rows-omitted" | "render";
   text?: string;
+  /** render (PRV-46): the built text drawn where the board has `text`. */
+  to?: string;
   /**
    * rows-omitted: the deviation's id, the section (row id) it is signed for
    * and that section's board element, the other sections the board draws
@@ -228,6 +231,166 @@ export function omittedFor(
         selector: row.board,
         mode: "omit" as const,
         text: o.text,
+      }))
+  );
+}
+
+/**
+ * The elements the signed copy rows in force here draw with their built
+ * text (PRV-46): each row's `render` entry whose text an active `copy` row
+ * with a built value names exactly, for that row, state, width and theme.
+ * The element within the row `selector` names whose whole text is `text` is
+ * drawn with the row's built value.
+ */
+export function renderedFor(
+  active: Deviation[],
+  rows: Row[],
+  where: Where
+): Hide[] {
+  return rows.flatMap((row) =>
+    (row.render ?? []).flatMap((o) =>
+      active
+        .filter(
+          (d) =>
+            d.property === "copy" &&
+            d.built !== "" &&
+            d.board === o.text &&
+            d.section.includes(row.id) &&
+            d.state.includes(where.state) &&
+            d.width.includes(where.width) &&
+            d.theme.includes(where.theme)
+        )
+        .map((d) => ({
+          selector: row.board,
+          mode: "render" as const,
+          text: o.text,
+          to: d.built,
+          id: d.id,
+          section: row.id,
+        }))
+    )
+  );
+}
+
+/** The render entries among a capture's hides, as the capture records them. */
+export const renderedPlan = (hides: Hide[]): RenderedRecord[] =>
+  hides
+    .filter((h) => h.mode === "render")
+    .map((h) => ({
+      id: h.id ?? "",
+      section: h.section ?? "",
+      text: h.text ?? "",
+      to: h.to ?? "",
+    }));
+
+/**
+ * A frame row's board value as the rendered board answers it (PRV-46): the
+ * runtime expands each `sc-for` into its rows, so no `sc-for` element is in
+ * the rendered DOM, and its step is dropped.
+ */
+/**
+ * Why a frame row's board value cannot be read as a list (PRV-46), or null:
+ * a selector list (a top-level comma) with an `sc-for` step in it. Each
+ * branch would need its own rewrite, and a branch left with its `sc-for`
+ * step would match nothing on the rendered board, so a list could be
+ * recorded short. Refused, by row, rather than rewritten.
+ */
+export function loopSelectorProblem(board: string): string | null {
+  // The selector with every quoted value, attribute selector and
+  // pseudo-class argument blanked: only its top level is left.
+  let top = "";
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < board.length; i++) {
+    const c = board[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+      top += " ";
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      top += " ";
+    } else if (c === "\\") {
+      i++;
+      top += "  ";
+    } else if (c === "[" || c === "(") {
+      depth++;
+      top += " ";
+    } else if (c === "]" || c === ")") {
+      depth--;
+      top += " ";
+    } else top += depth === 0 ? c : " ";
+  }
+  if (!top.includes(",")) return null;
+  return /(^|[\s>+~,])sc-for(?![\w-])/.test(top)
+    ? `${board} is a selector list with an sc-for step: write one selector`
+    : null;
+}
+
+export function renderedSelector(board: string): string {
+  // The child combinators at the top level: never one inside a quoted
+  // value, an attribute selector or a pseudo-class's argument.
+  const steps: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let from = 0;
+  for (let i = 0; i < board.length; i++) {
+    const c = board[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === "\\") i++;
+    else if (c === "[" || c === "(") depth++;
+    else if (c === "]" || c === ")") depth--;
+    else if (c === ">" && depth === 0) {
+      steps.push(board.slice(from, i));
+      from = i + 1;
+    }
+  }
+  steps.push(board.slice(from));
+  // Only a step that is the sc-for element alone goes; any other step is
+  // kept exactly as written.
+  const kept = steps.filter((s) => s.trim() !== "sc-for");
+  if (kept.length === steps.length) return board;
+  return kept.map((s) => s.trim()).join(" > ");
+}
+
+/**
+ * The frame rows in force here, for a regen to try against the rendered
+ * board (PRV-46): where one matches two or more elements, the capture
+ * records the frames (FramedRecord).
+ */
+export function listFramesFor(
+  active: Deviation[],
+  rows: Row[],
+  where: Where
+): {
+  id: string;
+  section: string;
+  board: string;
+  selector: string;
+  loop: boolean;
+}[] {
+  return rows.flatMap((row) =>
+    active
+      .filter(
+        (d) =>
+          d.property === "frame" &&
+          // A board value the check refuses is never recorded.
+          !loopSelectorProblem(d.board) &&
+          d.section.includes(row.id) &&
+          d.state.includes(where.state) &&
+          d.width.includes(where.width) &&
+          d.theme.includes(where.theme)
+      )
+      .map((d) => ({
+        id: d.id,
+        section: row.id,
+        board: d.board,
+        selector: renderedSelector(d.board),
+        // Under a board loop (an sc-for step): a list at any length.
+        loop: renderedSelector(d.board) !== d.board,
       }))
   );
 }
@@ -809,6 +972,7 @@ export function plannedCaptures(
         const plan = capture(state, rm, pending, [
           ...hiddenFor(register.deviations, merged, bt.rows, where, pending),
           ...omittedFor(then, bt.rows, where),
+          ...renderedFor(then, bt.rows, where),
           ...rowsOmittedFor(then, bt.rows, where),
         ]);
         const had = requested.get(plan.key);
@@ -849,6 +1013,7 @@ export function plannedCaptures(
               pending
             ),
             ...omittedFor(active, bt.rows, where),
+            ...renderedFor(active, bt.rows, where),
             ...rowsOmittedFor(active, bt.rows, where),
           ])
         );

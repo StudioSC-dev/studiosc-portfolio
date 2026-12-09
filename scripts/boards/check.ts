@@ -39,11 +39,17 @@ import {
   compareMotion,
   compareReducedMotion,
   compareRow,
+  controlRefusal,
+  drawnKeys,
   foldCapture,
+  listRefusals,
   frameOverlaps,
   themeDiffers,
   type Refusal,
   frameRowsFor,
+  listFrameProblem,
+  listFrameRows,
+  listedStill,
   framedMotion,
   framedRows,
   keyRowsFor,
@@ -70,6 +76,8 @@ import {
   type Deviation,
   type Row,
   type RowMeasure,
+  type FramedRecord,
+  type RenderedRecord,
   type RowsOmittedRecord,
   type Sections,
   type Theme,
@@ -80,11 +88,13 @@ import {
   boardMarks,
   boardThemes,
   hiddenFor,
+  loopSelectorProblem,
   pendingFor,
   plannedCaptures,
   rowStates,
   rowsOmittedIn,
   rowsOmittedPlan,
+  renderedPlan,
   rowsOmittedProblem,
 } from "./plan";
 
@@ -146,6 +156,49 @@ function rowsOmittedPlans(
       plannedCaptures(sections, bt, boards).map((p) => [
         p.key,
         rowsOmittedPlan(p.hide),
+      ])
+    );
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+/** A list of copy rows a reference was drawn with, as one comparable value. */
+export const renderedKey = (r: RenderedRecord[]) =>
+  JSON.stringify(r.map((x) => [x.id, x.section, x.text, x.to]).sort());
+
+/** A list of copy rows as a failure reads it. */
+export const renderedSay = (r: RenderedRecord[]) =>
+  r.length
+    ? r.map((x) => `${x.id} in ${x.section} (${x.text} as ${x.to})`).join("; ")
+    : "no copy row";
+
+/**
+ * The copy rows (PRV-46) regen draws each capture of a board in one theme
+ * with under today's register, by capture key; or why regen cannot plan
+ * them. Null when neither a section's `render` entries nor the board's
+ * references hold one, so nothing needs planning.
+ */
+function renderedPlans(
+  sections: Sections,
+  boards: BoardsDir,
+  ref: BoardRef | undefined,
+  board: string,
+  width: Width,
+  theme: Theme
+): Map<string, RenderedRecord[]> | string | null {
+  if (
+    !sections.rows.some((r) => r.render?.length) &&
+    !Object.values(ref?.captures ?? {}).some((c) => c.rendered?.length)
+  )
+    return null;
+  const bt = boardThemes(sections, board, width).find((b) => b.theme === theme);
+  if (!bt) return new Map();
+  try {
+    return new Map(
+      plannedCaptures(sections, bt, boards).map((p) => [
+        p.key,
+        renderedPlan(p.hide),
       ])
     );
   } catch (e) {
@@ -797,6 +850,7 @@ async function siteCapture(
   tokenNames: string[],
   framing: Map<string, Deviation[]>,
   listing: Map<string, Deviation[]>,
+  listFrame: Map<string, { nth: number; of: number }>,
   keep: (
     page: Page,
     capture: Capture,
@@ -821,9 +875,11 @@ async function siteCapture(
         ...q,
         ...(framing.has(q.id)
           ? {
-              frames: framing
-                .get(q.id)!
-                .map((d) => ({ id: d.id, selector: d.built })),
+              frames: framing.get(q.id)!.map((d) => ({
+                id: d.id,
+                selector: d.built,
+                ...listFrame.get(`${q.id}|${d.id}`),
+              })),
             }
           : {}),
         ...(listing.has(q.id)
@@ -918,10 +974,19 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
       g.width,
       g.theme
     );
+    const drawPlans = renderedPlans(
+      sections,
+      boards,
+      ref0,
+      g.board,
+      g.width,
+      g.theme
+    );
     const rms = only.rm === undefined ? [false, true] : [only.rm];
     // The states a control is checked from and into here, by row: a frame
     // row is refused in them (PRV-34 final round, rule 1), so what is left
-    // out of a frame never feeds a control.
+    // out of a frame never feeds a control, unless no frame there folds
+    // anything (controlRefusal, PRV-46).
     const controlled = new Map<string, Map<string, string>>();
     if (rms.includes(false))
       for (const into of states) {
@@ -986,12 +1051,16 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
         // everything after it and shrinks every section around it, so the
         // whole capture is stale, and every row checked from it fails,
         // whichever rows this run checks.
-        const staleAll = (expected: string, actual: string) => {
+        const staleAll = (
+          expected: string,
+          actual: string,
+          property = "rows-omitted"
+        ) => {
           for (const r of rowsHere)
             failures.push({
               section: r.id,
               ...where,
-              property: "rows-omitted",
+              property,
               expected,
               actual,
             });
@@ -1031,14 +1100,121 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
               }
             }
         }
+        // The reference was drawn with exactly the copy rows regen plans
+        // for its capture today (PRV-46): one since unsigned, narrowed,
+        // expired, removed, edited or newly signed leaves it stale.
+        if (typeof drawPlans === "string") {
+          if (rowsHere.length)
+            staleAll("a reference regen can plan", drawPlans, "copy render");
+        } else if (drawPlans) {
+          const want = drawPlans.get(refKey) ?? [];
+          const had = ref.rendered ?? [];
+          if (renderedKey(want) !== renderedKey(had))
+            staleAll(
+              `a reference drawn with ${renderedSay(want)}`,
+              `drawn with ${renderedSay(had)} (run boards:regen)`,
+              "copy render"
+            );
+        }
         // The frame rows in force here (PRV-34), by row: each compares one
         // element on each side as a frame and leaves out what is inside it.
         // Every named state, in flight too: a row signed for one is
         // checked there (PRV-34 fix #8).
         const framing = new Map<string, Deviation[]>();
+        // A frame row the reference recorded the frames of (PRV-46) is a
+        // list's: each of its frames, by index, is a frame row of its own
+        // (`<id>.<n>`), paired with the site's element of the same index.
+        const listFrame = new Map<string, { nth: number; of: number }>();
+        const listRec = new Map<string, FramedRecord>();
         for (const r of g.rows) {
           const f = frameRowsFor(active, r.id, where);
-          if (f.length) framing.set(r.id, f);
+          if (!f.length) continue;
+          // A selector list with an sc-for step (PRV-46) is refused, by row,
+          // and the section is compared without frames.
+          const unread = f.filter((d) => loopSelectorProblem(d.board));
+          if (unread.length) {
+            for (const d of unread)
+              failures.push({
+                section: r.id,
+                ...where,
+                property: `frame ${d.id} board`,
+                expected:
+                  "one selector, with no top-level comma, under an sc-for step",
+                actual: loopSelectorProblem(d.board)!,
+              });
+            continue;
+          }
+          const recs = f.flatMap((d) => {
+            const rec = (ref.framed ?? []).find(
+              (x) => x.id === d.id && x.section === r.id
+            );
+            return rec ? [{ d, rec }] : [];
+          });
+          if (!recs.length) {
+            framing.set(r.id, f);
+            continue;
+          }
+          const problem = (d: Deviation, expected: string, actual: string) =>
+            failures.push({
+              section: r.id,
+              ...where,
+              property: `frame ${d.id} board`,
+              expected,
+              actual,
+            });
+          if (recs.length > 1 || f.length > 1) {
+            for (const d of f)
+              problem(
+                d,
+                "one frame row on a list, and no other frame row, in the section",
+                `${f.map((x) => x.id).join(", ")}`
+              );
+            continue;
+          }
+          const { d, rec } = recs[0];
+          const stale = listFrameProblem(d, rec);
+          if (stale) {
+            problem(d, "the selector the reference recorded", stale);
+            continue;
+          }
+          listRec.set(r.id, rec);
+          const expanded = listFrameRows(d, rec);
+          // By section and frame: a row signed for two sections pairs each
+          // list with its own count.
+          for (const [id, at] of expanded.at)
+            listFrame.set(`${r.id}|${id}`, at);
+          framing.set(r.id, expanded.rows);
+        }
+        // A single frame row in another section of a page with a list frame
+        // row (PRV-46) is refused, naming both: regen records the list's
+        // board ancestry but not the single frame's, so a frame of one could
+        // hold the other's with the boxes apart, and nothing would show it.
+        const singles = [...framing].filter(([id]) => !listRec.has(id));
+        if (listRec.size && singles.length) {
+          const lists = [...listRec].map(([id, rec]) => ({ id, row: rec.id }));
+          const named = [
+            ...lists.map((l) => `${l.row} in ${l.id}`),
+            ...singles.map(
+              ([id, rows]) => `${rows.map((d) => d.id).join(", ")} in ${id}`
+            ),
+          ].join("; ");
+          const refuse = (section: string, id: string) =>
+            failures.push({
+              section,
+              ...where,
+              property: `frame ${id} board`,
+              expected:
+                "no list frame row and single frame row in different sections of one page (the single frame's board ancestry is not recorded)",
+              actual: named,
+            });
+          for (const l of lists) refuse(l.id, l.row);
+          for (const [id, rows] of singles)
+            for (const d of rows) refuse(id, d.id);
+          for (const l of lists) {
+            framing.delete(l.id);
+            listRec.delete(l.id);
+          }
+          for (const [id] of singles) framing.delete(id);
         }
         // The rows rows in force here (PRV-35), by row: each lets the
         // site's list hold posts the board does not draw.
@@ -1057,6 +1233,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           Object.keys(ref.tokens),
           framing,
           listing,
+          listFrame,
           async (page, cap, fonts) => {
             // In every state, motion on and reduced: a font a step or the
             // reduced-motion styles swap in is still the site's font. Each
@@ -1151,31 +1328,42 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           const b = ref.rows[id] ?? null;
           const s = capture.rows[id] ?? null;
           const row = g.rows.find((r) => r.id === id)!;
+          const rec = listRec.get(id);
           const queries = rows.map((d) => ({ id: d.id, selector: d.board }));
           const at = `${g.board}|${g.width}|${id}|${JSON.stringify(queries)}`;
-          if (!stills.has(at))
+          if (!rec && !stills.has(at))
             stills.set(
               at,
               stillRow(opts.browser, boards, g.board, g.width, row, queries)
             );
-          const still = await stills.get(at)!;
+          // A list's frames are the reference's own (PRV-46), not the
+          // committed markup's.
+          const still: RowMeasure | null = rec
+            ? b && listedStill(b, rows[0].id.replace(/\.\d+$/, ""), rec)
+            : await stills.get(at)!;
           // The committed markup is the board only where nothing is done to
           // it for this state (PRV-34 fix #5).
           const steps = def?.toggleTheme
             ? sections.theme[g.theme]
             : stepsFor(def, "board");
           const hides = hiddenFor(active, boards.merged, [row], where, pending);
-          const unproven = steps.length
-            ? `the board runs ${describeSteps(steps)} for ${label}`
-            : hides.length
-              ? `the board hides ${hides.map((h) => h.selector).join(", ")}`
-              : null;
+          const unproven = rec
+            ? null
+            : steps.length
+              ? `the board runs ${describeSteps(steps)} for ${label}`
+              : hides.length
+                ? `the board hides ${hides.map((h) => h.selector).join(", ")}`
+                : null;
           const refusals: Refusal[] = [];
+          // Lifted where no frame here folds anything (PRV-46).
           if (!rm && controlled.get(id)?.has(state))
-            refusals.push({
-              expected: "a section and state no control is checked in",
-              actual: controlled.get(id)!.get(state)!,
-            });
+            refusals.push(controlRefusal(controlled.get(id)!.get(state)!));
+          // A list's frames (PRV-46) are refused where they cannot be
+          // compared whole: held in flight, or beside board motion.
+          if (rec)
+            refusals.push(
+              ...listRefusals(label, !!def?.inFlight, rowMotion(ref.motion, row))
+            );
           // A dark capture holds a frame row only where the toggle changed
           // colours alone (PRV-34 final round, rule 4).
           if (g.theme === "dark") {
@@ -1308,9 +1496,25 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
             const b = ref.rows[row.id];
             const f = framed.get(row.id);
             const l = listed.get(row.id);
+            const rendered = ref.rendered ?? [];
             const board = b
-              ? applyToReference(f?.board ?? b, row.id, where, active)
+              ? applyToReference(
+                  f?.board ?? b,
+                  row.id,
+                  where,
+                  active,
+                  rendered.filter((x) => x.section === row.id).map((x) => x.id)
+                )
               : null;
+            // The keys signed copy rows drew are compared exactly (PRV-46).
+            const exact = drawnKeys(
+              row.id,
+              where,
+              rendered,
+              board,
+              f?.boardNames
+            );
+            failures.push(...exact.failures);
             failures.push(
               ...compareRow(
                 row.id,
@@ -1320,7 +1524,8 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
                   board,
                   f?.site ?? l?.site ?? capture.rows[row.id] ?? null,
                   rowAliases(active, row.id, where, b, pinned)
-                )
+                ),
+                exact.exact
               )
             );
             if (f) failures.push(...compareFrames(row.id, where, f.frames));
