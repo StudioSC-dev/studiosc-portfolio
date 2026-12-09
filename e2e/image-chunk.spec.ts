@@ -39,8 +39,9 @@ const ROOT_LAYOUT = "[project]/app/layout";
 /** The post and case-study pages, which share the chunk. */
 const SLUG_PAGES = ["/blog/[slug]", "/work/[slug]"] as const;
 /**
- * The home and work-list pages. Their own chunk also holds next/image, as it
- * did before PRV-16; it is one copy shared by both and is not this ticket's.
+ * The home and work-list pages. Before PRV-11 their own chunk held next/image
+ * (one copy shared by both); since PRV-11 they draw their previews as plain
+ * images, so neither loads next/image's client component.
  */
 const LIST_PAGES = ["/", "/work"] as const;
 /** The routes whose first load prefetches both [slug] pages. */
@@ -154,7 +155,8 @@ function modulesOf(chunk: string): Set<string> {
 
 /** The id of next/image's client component, the same in every manifest. */
 function imageId(): string {
-  const pages = [...SLUG_PAGES, ...LIST_PAGES];
+  // The slug pages only: the home and work list no longer load next/image.
+  const pages = [...SLUG_PAGES];
   const ids = pages.map((page) => manifestOf(page).clientModules[IMAGE]?.id);
   for (const [i, id] of ids.entries())
     expect(id, `${pages[i]} loads next/image's client component`).toBeDefined();
@@ -169,17 +171,6 @@ const definers = (chunks: readonly string[], id: string) =>
 /** The files among `pages`' own chunks that define module `id`, sorted. */
 const holders = (pages: readonly string[], id: string) =>
   definers(pages.flatMap(pageChunks), id);
-
-/**
- * The home and work-list pages' own file defining next/image: one file, which
- * both pages name.
- */
-function listFile(image: string): string {
-  const [home, work] = LIST_PAGES.map((page) => holders([page], image));
-  expect(home, "/ names one file defining next/image").toHaveLength(1);
-  expect(work, "/work names the same file").toEqual(home);
-  return home[0];
-}
 
 test("the chunk parser reads every id a factory registers", async ({}, testInfo) => {
   chromiumOnly(testInfo);
@@ -241,7 +232,6 @@ test("a post or the writing list loads the shared chunk once", async ({
   chromiumOnly(testInfo);
   const image = imageId();
   const slugFiles = holders(SLUG_PAGES, image);
-  const list = listFile(image);
   const origin = new URL(baseURL!).origin;
   for (const route of BLOG_ROUTES) {
     await test.step(route, async () => {
@@ -269,13 +259,14 @@ test("a post or the writing list loads the shared chunk once", async ({
         }
         expect.soft(loaded.size, `${route}: chunks loaded`).toBeGreaterThan(0);
         const defining = definers([...loaded], image);
-        // Exactly the post and case-study pages' file and the list's file.
+        // Exactly the post and case-study pages' file; the list pages load
+        // none of their own.
         expect
           .soft(defining, `${route}: loaded files defining next/image`)
-          .toEqual([...new Set([...slugFiles, list])].sort());
+          .toEqual([...new Set(slugFiles)].sort());
         expect
           .soft(
-            defining.filter((f) => f !== list),
+            defining,
             `${route}: one copy for the post and case-study pages`
           )
           .toHaveLength(1);
@@ -418,13 +409,27 @@ test("the build comparison drops only script preloads", async ({}, testInfo) => 
 });
 
 /** The home and work list's file on main before PRV-45, content-hashed. */
-const LIST_FILE = "static/chunks/2os99o4qt-rby.js";
-
-test("the home and work list keep their chunk", async ({}, testInfo) => {
+test("the home and work list load no next/image chunk", async ({}, testInfo) => {
   chromiumOnly(testInfo);
-  const own = ownPr();
-  test.skip("skip" in own, `${"skip" in own ? own.skip : ""}`);
-  expect(listFile(imageId())).toBe(LIST_FILE);
+  const image = imageId();
+  for (const page of LIST_PAGES) {
+    expect(
+      manifestOf(page).clientModules[IMAGE],
+      `${page} does not load next/image's client component`
+    ).toBeUndefined();
+    // A page with no client component has no entry of its own (`/work`
+    // since PRV-11), so it has no own chunk to define next/image.
+    let own: string[] = [];
+    try {
+      own = pageChunks(page);
+    } catch (error) {
+      if (!/no page or root entry/.test(String(error))) throw error;
+    }
+    expect(
+      definers(own, image),
+      `${page}: own chunks defining next/image`
+    ).toEqual([]);
+  }
 });
 
 /** The PR's whole diff: each path with its status. */

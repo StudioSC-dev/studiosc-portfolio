@@ -24,7 +24,12 @@ import { detectCards } from "./support/cards";
 import { TSX } from "./support/config";
 import { changedByPr, git, prRange, ROOT, type PrRange } from "./support/git";
 import { stubVercelInsights } from "./support/page";
-import { BUDGET_ROUTES, baselineProblems, firstLoadJs } from "./support/perf";
+import {
+  BUDGET_ROUTES,
+  baselineProblems,
+  firstLoadJs,
+  recordCeiling,
+} from "./support/perf";
 
 /**
  * PRV-14: Writing in two views ("How we build" and "Off the clock"), the post
@@ -2012,7 +2017,7 @@ main();
     expect(baseline.original).toEqual(before.original);
     for (const route of BUDGET_ROUTES)
       expect(baseline.current[route], route).toBeLessThanOrEqual(
-        before.current[route]
+        recordCeiling(base, route, before.current[route])
       );
     // Each `current` is exactly the bytes measured on this build.
     expect(measured).toEqual(baseline.current);

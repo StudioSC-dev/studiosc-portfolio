@@ -51,7 +51,12 @@ import {
 } from "./fixtures/case-template/fixtures";
 import { changedByPr, git, prRange, ROOT, type PrRange } from "./support/git";
 import { stubVercelInsights } from "./support/page";
-import { BUDGET_ROUTES, baselineProblems, firstLoadJs } from "./support/perf";
+import {
+  BUDGET_ROUTES,
+  baselineProblems,
+  firstLoadJs,
+  recordCeiling,
+} from "./support/perf";
 
 /**
  * PRV-12: the case-study template. Boards: pages-case-desktop and
@@ -1350,7 +1355,7 @@ test("recorded JS matches measurements", async ({
   expect(baseline.original).toEqual(before.original);
   for (const route of BUDGET_ROUTES)
     expect(baseline.current[route], route).toBeLessThanOrEqual(
-      before.current[route]
+      recordCeiling(base, route, before.current[route])
     );
   // Each route's `current` is exactly the first-load JS this build measures.
   expect(measuredNow).toEqual(baseline.current);

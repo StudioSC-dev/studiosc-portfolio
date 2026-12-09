@@ -733,7 +733,7 @@
     {
       "id": "home/opener",
       "section": "opener",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-5",
       "built": true,
       "board": "[aria-labelledby=\"range-title\"]",
@@ -778,7 +778,7 @@
     {
       "id": "home/range",
       "section": "range",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-5",
       "built": true,
       "board": "#cabinet",
@@ -853,7 +853,7 @@
     {
       "id": "home/plate-dashboards",
       "section": "plate-dashboards",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-5",
       "built": true,
       "board": "#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Dashboards,\"]",
@@ -907,7 +907,7 @@
     {
       "id": "home/plate-finance",
       "section": "plate-finance",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-5",
       "built": true,
       "board": "#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Finance,\"]",
@@ -954,7 +954,7 @@
     {
       "id": "home/plate-finance-interior",
       "section": "plate-finance-interior",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-6",
       "built": true,
       "board": ":is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Finance,\"]) > :not(h2):not(:has(h2)), :is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Finance,\"]) > div:has(> h2) > :not(h2)",
@@ -1006,7 +1006,7 @@
     {
       "id": "home/plate-mobile",
       "section": "plate-mobile",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-5",
       "built": true,
       "board": "#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Mobile,\"]",
@@ -1052,7 +1052,7 @@
     {
       "id": "home/plate-mobile-interior",
       "section": "plate-mobile-interior",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-7",
       "built": true,
       "board": ":is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Mobile,\"]) > :not(h2):not(:has(h2)), :is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Mobile,\"]) > div:has(> h2) > :not(h2)",
@@ -1087,7 +1087,7 @@
     {
       "id": "home/plate-ai",
       "section": "plate-ai",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-5",
       "built": true,
       "board": "#cabinet [aria-roledescription=\"slide\"][aria-label*=\": AI features,\"]",
@@ -1133,7 +1133,7 @@
     {
       "id": "home/plate-ai-interior",
       "section": "plate-ai-interior",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-7",
       "built": true,
       "board": ":is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": AI features,\"]) > :not(h2):not(:has(h2)), :is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": AI features,\"]) > div:has(> h2) > :not(h2)",
@@ -1168,7 +1168,7 @@
     {
       "id": "home/plate-3d",
       "section": "plate-3d",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-5",
       "built": true,
       "board": "#cabinet [aria-roledescription=\"slide\"][aria-label*=\": 3D & motion,\"]",
@@ -1214,7 +1214,7 @@
     {
       "id": "home/plate-3d-interior",
       "section": "plate-3d-interior",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-7",
       "built": true,
       "board": ":is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": 3D & motion,\"]) > :not(h2):not(:has(h2)), :is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": 3D & motion,\"]) > div:has(> h2) > :not(h2)",
@@ -1249,7 +1249,7 @@
     {
       "id": "home/plate-sites",
       "section": "plate-sites",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-5",
       "built": true,
       "board": "#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Sites,\"]",
@@ -1295,7 +1295,7 @@
     {
       "id": "home/plate-sites-interior",
       "section": "plate-sites-interior",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-6",
       "built": true,
       "board": ":is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Sites,\"]) > :not(h2):not(:has(h2)), :is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Sites,\"]) > div:has(> h2) > :not(h2)",
@@ -1341,7 +1341,7 @@
     {
       "id": "home/plate-testing",
       "section": "plate-testing",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-5",
       "built": true,
       "board": "#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Testing,\"]",
@@ -1388,7 +1388,7 @@
     {
       "id": "home/plate-testing-interior",
       "section": "plate-testing-interior",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-6",
       "built": true,
       "board": ":is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Testing,\"]) > :not(h2):not(:has(h2)), :is(#cabinet [aria-roledescription=\"slide\"][aria-label*=\": Testing,\"]) > div:has(> h2) > :not(h2)",
@@ -1443,7 +1443,7 @@
     {
       "id": "home/people",
       "section": "people",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-8",
       "built": true,
       "board": "#people",
@@ -1488,7 +1488,7 @@
     {
       "id": "home/holly",
       "section": "holly",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-9",
       "built": true,
       "board": "[aria-labelledby=\"holly-title\"]",
@@ -1529,7 +1529,7 @@
     {
       "id": "home/three",
       "section": "three",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-9",
       "built": true,
       "board": "main > div:has(figure)",
@@ -1563,9 +1563,9 @@
     {
       "id": "home/writing",
       "section": "writing",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-11",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"writing-title\"]",
       "site": "[data-board-section=\"home/writing\"]",
       "sources": {
@@ -1607,9 +1607,9 @@
     {
       "id": "home/work",
       "section": "work",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-11",
-      "built": false,
+      "built": true,
       "board": "#work",
       "site": "[data-board-section=\"home/work\"]",
       "sources": {
@@ -1646,9 +1646,9 @@
     {
       "id": "home/contact",
       "section": "contact",
-      "route": "/preview/home",
+      "route": "/",
       "ticket": "PRV-11",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"contact-title\"]",
       "site": "[data-board-section=\"home/contact\"]",
       "sources": {
@@ -2488,7 +2488,7 @@
       "section": "list",
       "route": "/work",
       "ticket": "PRV-11",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"work-title\"]",
       "site": "[data-board-section=\"work/list\"]",
       "sources": {
@@ -2523,6 +2523,12 @@
         {
           "text": "Sample"
         }
+      ],
+      "render": [
+        { "text": "10 projects" },
+        { "text": "4 of 10 projects" },
+        { "text": "3 of 10 projects" },
+        { "text": "2 of 10 projects" }
       ]
     },
     {
@@ -2530,7 +2536,7 @@
       "section": "contact",
       "route": "/work",
       "ticket": "PRV-11",
-      "built": false,
+      "built": true,
       "board": "[aria-labelledby=\"contact-title\"]",
       "site": "[data-board-section=\"work/contact\"]",
       "sources": {

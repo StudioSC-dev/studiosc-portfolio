@@ -1,4 +1,5 @@
 import type { Browser, Request } from "@playwright/test";
+import { gitOk } from "./git";
 import { stubVercelInsights } from "./page";
 
 /** The routes with a first-load JS budget and a layout-shift budget. */
@@ -10,6 +11,34 @@ export const BUDGET_ROUTES = [
   "/blog/tallyandtrace-performance",
   "/about",
 ] as const;
+
+/**
+ * First-load JS ceilings PRV-11's own PR may record for two routes (owner
+ * ruling, 2026-12-08, "record now, trim later"): PRV-16 and PRV-23 raised them
+ * on main without remeasuring the baseline, so the true figures are above what
+ * `current` holds. No other route and no other PR is covered, and a later
+ * ticket removes the duplicate chunk behind the rise.
+ */
+const PRV11_RECORD_CEILING: Readonly<Record<string, number>> = {
+  "/blog": 241483,
+  "/blog/tallyandtrace-performance": 241483,
+};
+
+/**
+ * The most a PR may record for `route` above the base's `current`: the
+ * PRV-11 ceiling in PRV-11's own PR (a base that does not hold e2e/home.spec.ts
+ * yet), and the base's own value everywhere else.
+ */
+export function recordCeiling(
+  base: string,
+  route: string,
+  baseCurrent: number
+): number {
+  const raise = PRV11_RECORD_CEILING[route];
+  if (raise === undefined) return baseCurrent;
+  if (gitOk(["cat-file", "-e", `${base}:e2e/home.spec.ts`])) return baseCurrent;
+  return Math.max(baseCurrent, raise);
+}
 
 const STUBBED = /\/_vercel\/(?:insights|speed-insights)\//;
 

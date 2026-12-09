@@ -17,7 +17,6 @@ import {
   type RangeCategory,
   type RealPlate,
 } from "../content/range";
-import { flags } from "../lib/flags";
 import { getProjects } from "../lib/mdx";
 import {
   FEED,
@@ -1041,6 +1040,15 @@ test("small client, LCP holds", async ({
     const context = await browser.newContext({ baseURL });
     const p = await context.newPage();
     await stubVercelInsights(p);
+    // The router prefetches the pages the layout links to. Since PRV-11 the
+    // baseline page links to "/", which is the Range home, so its prefetch would
+    // load the Range chunks into the baseline and hide them from the count.
+    // Aborting prefetch requests keeps the baseline to what the page itself runs.
+    await p.route("**/*", (route) =>
+      route.request().headers()["next-router-prefetch"]
+        ? route.abort()
+        : route.fallback()
+    );
     const urls = new Set<string>();
     p.on("requestfinished", (r) => {
       if (r.resourceType() === "script" && r.url().includes("/_next/"))
@@ -1117,31 +1125,11 @@ test("small client, LCP holds", async ({
   expect(changed).toEqual([]);
 });
 
-test("home behind the flag", async ({ page, request }, testInfo) => {
+test("home links", async ({ page }, testInfo) => {
   chromiumOnly(testInfo);
-  expect(flags.rangeHome).toBe(false);
-  expect(HOME_ROUTE).toBe("/preview/home");
-  const urls = (JSON.parse(read(URLS)) as { urls: string[] }).urls;
-  expect(urls).toContain("/preview/home");
-
-  // / is still the old home: no Range, no link to the preview.
+  expect(HOME_ROUTE).toBe("/");
   await stubVercelInsights(page);
-  await page.goto("/");
-  await expect(page.locator('[data-board-section="home/range"]')).toHaveCount(
-    0
-  );
-  await expect(page.locator('a[href*="/preview"]')).toHaveCount(0);
-
-  // The preview: noindex, linked from nowhere, out of any sitemap.
   await page.goto(HOME_ROUTE);
-  await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
-    "content",
-    /noindex/
-  );
-  await expect(page.locator('a[href*="/preview"]')).toHaveCount(0);
-  const sitemap = await request.get("/sitemap.xml");
-  if (sitemap.ok()) expect(await sitemap.text()).not.toContain("/preview");
-  else expect(sitemap.status()).toBe(404);
 
   const OPENER_LINKS: Record<string, string> = {
     "Start a project": "/contact",
@@ -1179,7 +1167,7 @@ test("PRV-5 fidelity rows", async ({ browser }, testInfo) => {
   expect(mine.map((r) => r.id)).toEqual(PRV5_ROWS);
   for (const row of mine) {
     expect(row.built).toBe(true);
-    expect(row.route).toBe("/preview/home");
+    expect(row.route).toBe("/");
     for (const width of ["1440", "390"] as const)
       for (const theme of ["light", "dark"] as const)
         expect(row.sources[width]?.[theme]?.board).toBeTruthy();

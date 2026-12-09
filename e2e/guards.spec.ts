@@ -65,6 +65,7 @@ import {
   MAX_BUDGET_BYTES,
   firstLoadJs,
   layoutShift,
+  recordCeiling,
 } from "./support/perf";
 import perfBaseline from "./fixtures/perf-baseline.json";
 import faviconPixels from "./fixtures/favicon-pixels.json";
@@ -1853,7 +1854,9 @@ test.describe("guards", () => {
           expect(
             current[route],
             `current ${route} went up`
-          ).toBeLessThanOrEqual(before.current[route]);
+          ).toBeLessThanOrEqual(
+            recordCeiling(base, route, before.current[route])
+          );
         }
       }
     }

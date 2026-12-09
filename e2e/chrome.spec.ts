@@ -822,12 +822,14 @@ function projectStatuses({
   slugs,
   words,
   caseSlug,
+  within,
 }: {
   slugs: string[];
   words: string[];
   caseSlug: string | null;
+  within?: string;
 }) {
-  const main = document.querySelector("main")!;
+  const main = document.querySelector(within ?? "main")!;
   const text = (el: Element) => (el.textContent ?? "").trim();
   const visible = (el: Element) => {
     const r = el.getBoundingClientRect();
@@ -1210,8 +1212,8 @@ test.describe("chrome", () => {
         }
       }
     };
-    const shows = (slugs: string[], caseSlug: string | null) =>
-      page.evaluate(projectStatuses, { slugs, words, caseSlug });
+    const shows = (slugs: string[], caseSlug: string | null, within?: string) =>
+      page.evaluate(projectStatuses, { slugs, words, caseSlug, within });
     const all = projects.map((p) => p.slug);
 
     // The home rows as the Range board draws them (PRV-11): each name a link
@@ -1250,8 +1252,12 @@ test.describe("chrome", () => {
     );
 
     // The site itself.
-    const pages: [string, string[] | "shown", string | null][] = [
-      ["/", "shown", null],
+    // On `/`, only the work list (section #work) is a list of projects with
+    // a status each; the page's other sections (the plates, the opener, the
+    // case-study calls) link to a case without being a row or a card, so they
+    // hold no status by design (PRV-11 put them on `/`).
+    const pages: [string, string[] | "shown", string | null, string?][] = [
+      ["/", "shown", null, "#work"],
       ["/work", all, null],
       ...all.map((slug): [string, string[], string] => [
         `/work/${slug}`,
@@ -1259,11 +1265,11 @@ test.describe("chrome", () => {
         slug,
       ]),
     ];
-    for (const [route, expected, caseSlug] of pages) {
+    for (const [route, expected, caseSlug, within] of pages) {
       await open(page, route);
       verify(
         route,
-        await shows(expected === "shown" ? all : expected, caseSlug),
+        await shows(expected === "shown" ? all : expected, caseSlug, within),
         expected
       );
     }
@@ -1388,8 +1394,10 @@ test.describe("chrome", () => {
     await expect.poll(pressed).toEqual(["true", "false", "false"]);
     expect(await picks()).toEqual(["live", "in-qa", "all"]);
 
-    // The pages that use PageHeader show no eyebrow either.
-    for (const route of ["/work", "/blog", "/about", "/contact"]) {
+    // The pages that use PageHeader show no eyebrow either. /work no longer
+    // uses PageHeader (the board's work list draws its own heading, filter
+    // and count), so it is checked on its own below.
+    for (const route of ["/blog", "/about", "/contact"]) {
       await open(page, route);
       expect(
         await page
@@ -1399,6 +1407,14 @@ test.describe("chrome", () => {
         route
       ).toBe("H1");
     }
+    // /work: its heading is the first thing in its block, with no eyebrow.
+    await open(page, "/work");
+    expect(
+      await page
+        .locator("main h1#work-title")
+        .evaluate((el) => el.parentElement?.firstElementChild === el),
+      "/work: the heading leads its block"
+    ).toBe(true);
   });
 });
 

@@ -986,7 +986,7 @@ test("lab fidelity rows", async ({ browser }, testInfo) => {
   expect(mine.map((r) => r.id)).toEqual(PRV7_ROWS);
   for (const row of mine) {
     expect(row.built).toBe(true);
-    expect(row.route).toBe("/preview/home");
+    expect(row.route).toBe("/");
     for (const width of ["1440", "390"] as const)
       for (const theme of ["light", "dark"] as const)
         expect(row.sources[width]?.[theme]?.board).toBeTruthy();

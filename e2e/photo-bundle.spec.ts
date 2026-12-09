@@ -74,7 +74,7 @@ function ownPr(): { range: PrRange } | { skip: string } {
 }
 
 // ---------------------------------------------------------------------------
-// The routes: /preview/home (the Range home), /about, /seth when it exists and
+// The routes: / (the Range home), /about, /seth when it exists and
 // every page URL in urls.json, which holds a URL for each next/image caller on
 // main.
 
@@ -97,10 +97,6 @@ const CALLERS: Record<string, { routes: string[]; images: string }> = {
   "app/work/[slug]/page.tsx": {
     routes: ["/work/central-command"],
     images: "main img",
-  },
-  "components/home/ProjectCard.tsx": {
-    routes: ["/", "/work"],
-    images: 'img[data-nimg="fill"]',
   },
   "components/people/TwoOfUs.tsx": {
     routes: [HOME_ROUTE, "/about"],
@@ -500,7 +496,7 @@ test.describe("no photo manifest in client js", () => {
     chromiumOnly(testInfo);
     for (const [caller, { routes }] of Object.entries(CALLERS))
       for (const url of routes) expect(ROUTES, caller).toContain(url);
-    expect(ROUTES).toContain("/preview/home");
+    expect(ROUTES).toContain(HOME_ROUTE);
     expect(ROUTES).toContain("/about");
     // Each representative renders its caller's images.
     for (const [caller, { routes, images }] of Object.entries(CALLERS))
@@ -871,12 +867,20 @@ test("unsupported local photos fail the build", async ({}, testInfo) => {
   const fixtures = [
     // The people's photos, resolved on the server.
     ["content/people.ts", '"/img/seth"', '"/img/nobody"', "/img/nobody"],
-    // A project thumbnail through next/image: the site-wide loader serves no
-    // local path at all, committed variants or not.
+    // A project thumbnail, drawn on the server since PRV-11's cutover: a local
+    // path with no committed variants fails the build.
     [
       "content/projects/portfolio-site.mdx",
       /^thumbnail: .*$/m,
-      'thumbnail: "/img/seth"',
+      'thumbnail: "/img/nobody"',
+      "/img/nobody",
+    ],
+    // A photo in a case's own text, drawn through next/image: the site-wide
+    // loader serves no local path at all, committed variants or not.
+    [
+      "content/projects/portfolio-site.mdx",
+      /\s*$/,
+      "\n\n![Seth](/img/seth)\n",
       "/img/seth",
     ],
   ] as const;
@@ -917,6 +921,15 @@ async function initialRangeJs(
     const context = await browser.newContext({ baseURL: origin });
     const page = await context.newPage();
     await stubVercelInsights(page);
+    // The router prefetches the pages the layout links to. Since PRV-11 the
+    // baseline page links to "/", which is the Range home, so its prefetch would
+    // load the Range chunks into the baseline and hide them from the count.
+    // Aborting prefetch requests keeps the baseline to what the page itself runs.
+    await page.route("**/*", (route) =>
+      route.request().headers()["next-router-prefetch"]
+        ? route.abort()
+        : route.fallback()
+    );
     const urls = new Set<string>();
     page.on("requestfinished", (r) => {
       if (r.resourceType() === "script" && r.url().includes("/_next/"))
