@@ -12,7 +12,14 @@ the board's value, within the usual tolerance, is then required.
   `boards:regen` renders the reference, for the states, widths and themes the row names, without that element,
   its key or its space, nor the container it leaves holding nothing else (D3, D4 and D6–D8). Where the board
   text shares its element with other text, only the text is removed. Once the row expires, the reference
-  draws the element again.
+  draws the element again. Where the built value is not empty and the section's `render` list in
+  `sections.json` names the board text, `boards:regen` instead draws the reference, for the states, widths and
+  themes the row names, with that text replaced by the built text (PRV-46): the element within the section
+  whose whole rendered text is the board text must be exactly one, its text one text node, and only that text
+  node changes, so everything else in it stays. The reference records the rows it was drawn with and the key
+  holding the drawn text; that key's left edge and width are compared exactly, with no tolerance, and a drawn
+  text in no key of its own fails, naming the row. A reference drawn with other copy rows than regen plans
+  today fails every row checked from it until regenerated.
 - `later` rows hide a later ticket's elements (the board value is their selector) on the board until that
   ticket merges. Each hides only the entries of the sections it names, for the states, widths and themes it
   names; `boards:regen` renders the reference for the rows listed here and for the accepted ones. A `later`
@@ -39,7 +46,19 @@ the board's value, within the usual tolerance, is then required.
   compared (copy, key elements, motion) on either side. Where the site's element is Δ taller than the board's,
   measured in each state, width and theme, every edge that follows it in the page is compared with Δ removed, and
   nothing else: the keys after it in its section, the section's height, and the gap lines of the sections after it,
-  each gap through its two endpoints. A `frame` row suppresses no failure of its own.
+  each gap through its two endpoints. A `frame` row suppresses no failure of its own. Where the board value
+  matches two or more shown elements of the rendered board, or one or more where it has an `sc-for` step (PRV-46),
+  `boards:regen` records them (a list's frames, its `sc-for` steps dropped). Only elements that render count, on
+  either side: a card a filter hides is not a frame. The site's selector must match as many shown elements: the
+  i-th is the frame of the i-th recorded one, each pair compared as above and named `<id>.<i>`. Such a row is the
+  only frame row in its section, and no single frame row may be signed in another section of the same page. Its
+  frames must be apart, and it is refused in a state held in flight and beside board motion in its section. A
+  board value that is a selector list (a top-level comma) with an `sc-for` step is refused, by row. A frame row is refused, by name, in a section and state a control is checked from or into, and beside
+  a key across a frame's height that is not its ancestor, unless every frame row there folds nothing: each
+  frame's height is exactly the board's, its left edge, top edge and width within a key's tolerance, no
+  control is the frame or inside it, and the board's frame holds no key and is none but a frame (nothing in it a
+  control could change, such as a photo or caption, is left out). Then every position is compared as measured, and only what is inside the
+  frames is left out.
 - `rows` rows let a list hold posts the board doesn't draw. The board value is a row selector on the board and the built
   value a row selector on the site, each scoped to the row's section. On the committed board, the board selector must
   match the post-row template: each match an element the board repeats (an `sc-for`'s child) holding one title link,
