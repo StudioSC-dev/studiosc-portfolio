@@ -638,13 +638,22 @@
 
   const blockOf = (node) => {
     let el = node.parentElement;
-    while (el && getComputedStyle(el).display.startsWith("inline"))
+    // A boxless wrapper (display: contents) is no boundary: its text runs
+    // on with its neighbours' (PRV-46).
+    while (el) {
+      const d = getComputedStyle(el).display;
+      if (!d.startsWith("inline") && d !== "contents") break;
       el = el.parentElement;
+    }
     return el;
   };
 
-  /** A row's visible text, whitespace normalised, child rows left out. */
-  const copyOf = (els, excluded, held = [], marks = null, through = false) => {
+  /**
+   * A row's visible text, whitespace normalised, child rows left out. An
+   * element with `display: contents` has no box of its own, so it is read
+   * through: its children count as shown or not on their own (PRV-46).
+   */
+  const copyOf = (els, excluded, held = [], marks = null) => {
     let text = "";
     let lastBlock = null;
     for (const root of els) {
@@ -668,10 +677,26 @@
                 excluded.some((x) => x === node) ||
                 held.some((x) => x === node) ||
                 (!visible(node) &&
-                  !(through && getComputedStyle(node).display === "contents"))
+                  getComputedStyle(node).display !== "contents")
               )
                 return NodeFilter.FILTER_REJECT;
               return NodeFilter.FILTER_SKIP;
+            }
+            // Text straight inside a boxless wrapper is judged on its own:
+            // the wrapper's visibility, and whether it renders (PRV-46).
+            const parent = node.parentElement;
+            if (parent && getComputedStyle(parent).display === "contents") {
+              if (getComputedStyle(parent).visibility !== "visible")
+                return NodeFilter.FILTER_REJECT;
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              if (
+                node.data.trim() &&
+                ![...range.getClientRects()].some(
+                  (r) => r.width > 0 && r.height > 0
+                )
+              )
+                return NodeFilter.FILTER_REJECT;
             }
             return NodeFilter.FILTER_ACCEPT;
           },
@@ -733,40 +758,75 @@
    * row's copy without every frame that matched once, and `keyEls` each
    * key's element id, which motion is bound to.
    */
+  const frameData = (el, keys, origin) => {
+    const r = el.getBoundingClientRect();
+    const hit = keys.find((k) => k.el === el);
+    return {
+      el: idOf(el),
+      path: pathOf(el),
+      box: [
+        round(r.left + scrollX - origin.x),
+        round(r.top + scrollY - origin.y),
+        round(r.width),
+        round(r.height),
+      ],
+      key: hit ? hit.key : null,
+      inner: keys
+        .filter((k) => k.el !== el && el.contains(k.el))
+        .map((k) => k.key),
+      outer: keys
+        .filter((k) => k.el !== el && k.el.contains(el))
+        .map((k) => k.key),
+    };
+  };
+
+  /**
+   * A frame row on a list (PRV-46): `list` asks for every element a selector
+   * matches (two or more) to be measured, in order, as `list`; `nth` with
+   * `of` takes the nth of exactly `of` matches as the one frame, and a
+   * different count is reported as the count.
+   */
   const framesOf = (row, els, excluded, keys, origin) => {
     const frames = {};
     const held = [];
     for (const f of row.frames) {
-      const found = frameMatches(els, excluded, f.selector);
-      if (found.length !== 1) {
+      let found = frameMatches(els, excluded, f.selector);
+      if (f.list) {
+        // What a rows-omitted row left out is not drawn, nor is what does
+        // not render (a filtered card): neither is a frame. A list under a
+        // board loop is recorded at any length from one, since a filter can
+        // leave it one card (PRV-46).
+        found = found.filter(
+          (el) => !el.closest("[data-fidelity-omit]") && visible(el)
+        );
+        if (found.length < (f.loop ? 1 : 2)) {
+          frames[f.id] = { count: found.length };
+          continue;
+        }
+        frames[f.id] = {
+          count: found.length,
+          list: found.map((el) => frameData(el, keys, origin)),
+        };
+        held.push(...found);
+        continue;
+      }
+      // A list's site frames (PRV-46) are the matches that render, as the
+      // board's are: a card a filter hid is not one.
+      if (f.nth !== undefined) found = found.filter((el) => visible(el));
+      if (f.nth !== undefined && found.length !== f.of) {
+        frames[f.id] = { count: found.length, of: f.of };
+        continue;
+      }
+      if (f.nth === undefined && found.length !== 1) {
         frames[f.id] = { count: found.length };
         continue;
       }
-      const el = found[0];
+      const el = f.nth === undefined ? found[0] : found[f.nth];
       if (!visible(el)) {
         frames[f.id] = { count: 1, hidden: true };
         continue;
       }
-      const r = el.getBoundingClientRect();
-      const hit = keys.find((k) => k.el === el);
-      frames[f.id] = {
-        count: 1,
-        el: idOf(el),
-        path: pathOf(el),
-        box: [
-          round(r.left + scrollX - origin.x),
-          round(r.top + scrollY - origin.y),
-          round(r.width),
-          round(r.height),
-        ],
-        key: hit ? hit.key : null,
-        inner: keys
-          .filter((k) => k.el !== el && el.contains(k.el))
-          .map((k) => k.key),
-        outer: keys
-          .filter((k) => k.el !== el && k.el.contains(el))
-          .map((k) => k.key),
-      };
+      frames[f.id] = { count: 1, ...frameData(el, keys, origin) };
       held.push(el);
     }
     return {
@@ -851,7 +911,7 @@
         ].join(" | "),
       },
       texts: inside.map((k, j) => (leaf[j] ? copyOf([k.el], excluded) : null)),
-      own: copyOf([el], excluded, [], marks, true),
+      own: copyOf([el], excluded, [], marks),
     };
   };
 
@@ -1685,6 +1745,68 @@
       return counts;
     },
 
+    /**
+     * Draws the signed copy rows' built text (PRV-46). Each entry names, within
+     * the elements its selector matches, the innermost element whose
+     * rendered text is the entry's text (whitespace collapsed); it must be
+     * exactly one, its text one text node, and no row may have drawn it
+     * already. That text node alone becomes the entry's `to`, so every
+     * element inside it stays, and the element is marked with the row's id
+     * (`data-fidelity-render`), which measure() reports by its own key. Throws,
+     * naming the entry, otherwise.
+     */
+    render(spec) {
+      const norm = (s) => s.replace(/\s+/g, " ").trim();
+      /** The element's non-blank text nodes that render, in order. */
+      const shown = (el) => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        const out = [];
+        let n;
+        while ((n = walker.nextNode())) {
+          const range = document.createRange();
+          range.selectNodeContents(n);
+          if (
+            n.data.trim() &&
+            [...range.getClientRects()].some((r) => r.width > 0 && r.height > 0)
+          )
+            out.push(n);
+        }
+        return out;
+      };
+      const textOf = (el) => norm(shown(el).map((n) => n.data).join(""));
+      for (const entry of spec.entries) {
+        const want = norm(entry.text);
+        const roots = [...document.querySelectorAll(entry.selector)];
+        const found = roots
+          .flatMap((r) => [r, ...r.querySelectorAll("*")])
+          .filter((el) => textOf(el) === want);
+        const bearers = found.filter(
+          (el) => !found.some((o) => o !== el && el.contains(o))
+        );
+        if (bearers.length !== 1)
+          throw new Error(
+            `${entry.id}: ${bearers.length} elements within ${entry.selector} have the whole text "${entry.text}", not one`
+          );
+        const el = bearers[0];
+        // A row is drawn once: an element another row drew is not drawn again.
+        const by = el.closest("[data-fidelity-render]");
+        if (by)
+          throw new Error(
+            `${entry.id}: "${entry.text}" is in an element ${by.getAttribute("data-fidelity-render")} already drew`
+          );
+        // Only the text changes: the element keeps every element inside it
+        // (a picture, a control), so nothing unsigned is left out.
+        const nodes = shown(el);
+        if (nodes.length !== 1)
+          throw new Error(
+            `${entry.id}: "${entry.text}" is ${nodes.length} text nodes within ${entry.selector}, not one`
+          );
+        const n = nodes[0];
+        n.data = `${/^\s*/.exec(n.data)[0]}${entry.to}${/\s*$/.exec(n.data)[0]}`;
+        el.setAttribute("data-fidelity-render", entry.id);
+      }
+    },
+
     /** Measures rows; see scripts/boards/capture.ts for the shape. */
     measure(spec) {
       const categories = Object.entries(spec.keys);
@@ -1711,6 +1833,30 @@
           order: 0,
           shows: showsOf(els, excluded),
         };
+        // The elements signed copy rows drew (PRV-46), each by its key when
+        // the drawn element is a key itself, or null: an ancestor's key
+        // would not move with the drawn text. The board runtime's bare
+        // interpolation wrapper (an unstyled inline span.sc-interp holding
+        // its parent's whole text) is no box of its own: its parent is
+        // the drawn element.
+        const drawn = {};
+        const flat = (e) => e.textContent.replace(/\s+/g, " ").trim();
+        const interp = (e) =>
+          e.tagName === "SPAN" &&
+          e.classList.length === 1 &&
+          e.classList.contains("sc-interp") &&
+          !e.hasAttribute("style") &&
+          getComputedStyle(e).display === "inline" &&
+          !!e.parentElement &&
+          flat(e.parentElement) === flat(e);
+        for (const el of document.querySelectorAll("[data-fidelity-render]")) {
+          if (!els.some((r) => r === el || r.contains(el))) continue;
+          if (excluded.some((x) => x === el || x.contains(el))) continue;
+          const bound = interp(el) ? el.parentElement : el;
+          const own = keys.find((k) => k.el === bound);
+          drawn[el.getAttribute("data-fidelity-render")] = own ? own.key : null;
+        }
+        if (Object.keys(drawn).length) out.rows[row.id].drawn = drawn;
         if (row.frames && row.frames.length)
           Object.assign(
             out.rows[row.id],

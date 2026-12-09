@@ -16,6 +16,7 @@ import {
   type Manifest,
   type Motion,
   type Row,
+  type FramedRecord,
   type RowsOmittedRecord,
   type Sections,
   type StateDef,
@@ -39,7 +40,13 @@ export interface RowQuery {
    * The frame rows to resolve in this row (PRV-34): each deviation's id and
    * its selector on this side. The check alone asks for them.
    */
-  frames?: { id: string; selector: string }[];
+  frames?: {
+    id: string;
+    selector: string;
+    list?: boolean;
+    nth?: number;
+    of?: number;
+  }[];
   /**
    * The `rows` deviations to measure in this row (PRV-35): each deviation's
    * id and its row selector on this side. The check alone asks for them.
@@ -105,6 +112,27 @@ const TYPES: Record<string, string> = {
 };
 export const contentType = (file: string) =>
   TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream";
+
+/** Each recorded list frame's element and ancestors, named `<id>.<n>`. */
+function framedEls(
+  asked: { id: string; section: string }[],
+  measured: Capture
+): { name: string; section: string; el: number; path: number[] }[] {
+  return asked.flatMap((a) =>
+    (measured.rows[a.section]?.frames?.[a.id]?.list ?? []).flatMap((f, i) =>
+      f.el === undefined
+        ? []
+        : [
+            {
+              name: `${a.id}.${i + 1}`,
+              section: a.section,
+              el: f.el,
+              path: f.path ?? [],
+            },
+          ]
+    )
+  );
+}
 
 /**
  * A board context: the board, its photos and the runtime come from the
@@ -389,6 +417,7 @@ type Fid = {
     hold(at: number): Promise<[number, number, number, number] | null>;
     hide(e: { selector: string; mode?: string }[]): void;
     reduce(spec: unknown): unknown;
+    render(spec: unknown): void;
     omitRows(spec: unknown): RowsOmittedRecord[];
     measure(spec: unknown): Capture;
   };
@@ -593,6 +622,20 @@ export async function captureState(
      * ("unwrap") or leave out ("omit", "rows-omitted"); see Hide in plan.ts.
      */
     hide?: (Omit<Hide, "mode"> & { mode?: Hide["mode"] })[];
+    /**
+     * Frame rows to record on a list (PRV-46), board side: where one's
+     * selector (`selector`, the board value with its sc-for steps removed)
+     * matches two or more elements of the rendered row `section`, they are
+     * recorded as the capture's `framed`.
+     */
+    listFrames?: {
+      id: string;
+      section: string;
+      board: string;
+      selector: string;
+      /** Under a board loop: recorded at any length from one. */
+      loop?: boolean;
+    }[];
     /** The site reads the board's token names at its own scope. */
     tokenNames?: string[];
     /**
@@ -622,18 +665,33 @@ export async function captureState(
   // Unwrapped and omitted elements, and omitted rows, are changed once the
   // state is reached, so its motion and steps are the board's own.
   const late = (h: { mode?: Hide["mode"] }) =>
-    h.mode === "unwrap" || h.mode === "omit" || h.mode === "rows-omitted";
+    h.mode === "unwrap" ||
+    h.mode === "omit" ||
+    h.mode === "rows-omitted" ||
+    h.mode === "render";
   const hides = (opts.hide ?? []).filter((h) => !late(h));
   const rowsOut = (opts.hide ?? []).filter((h) => h.mode === "rows-omitted");
   const reduce = (opts.hide ?? []).filter(
-    (h) => late(h) && h.mode !== "rows-omitted"
+    (h) => late(h) && h.mode !== "rows-omitted" && h.mode !== "render"
   );
+  const drawn = (opts.hide ?? []).filter((h) => h.mode === "render");
+  // A state held in flight is measured mid transition: nothing is changed
+  // in it, so a row that would change it stops the capture, by name.
+  const def = sections.states[req.state];
+  if ((reduce.length || rowsOut.length || drawn.length) && def?.inFlight)
+    throw new Error(
+      `${req.state} is held in flight: nothing can be unwrapped or left out` +
+        ` (${[...rowsOut, ...drawn]
+          .map((h) => h.id)
+          .concat(reduce.length ? [`${reduce.length} unwrapped or omitted`] : [])
+          .join(", ")})`
+    );
+
   if (hides.length) {
     await fid(page).hide(hides);
     await frames(page);
   }
   let motion = loadMotion;
-  const def = sections.states[req.state];
   if (req.state !== "default") {
     await fid(page).motionStart();
     // An in-flight state's transition is held the moment it is ready, so it
@@ -654,10 +712,6 @@ export async function captureState(
     await page.waitForTimeout(40);
     await fid(page).settle();
   }
-  if ((reduce.length || rowsOut.length) && def?.inFlight)
-    throw new Error(
-      `${req.state} is held in flight: nothing can be unwrapped or left out`
-    );
   // Rows first (PRV-43): each is bound to the board's data whole, before
   // anything within it changes.
   const omitted = rowsOut.length
@@ -674,14 +728,91 @@ export async function captureState(
     );
     await fid(page).settle();
   }
+  // Signed copy rows (PRV-46) last: a count line the board computes is drawn
+  // with the built text once everything else has been left out.
+  if (drawn.length) {
+    await page.evaluate(
+      (spec) => (window as unknown as Fid).__fidelity.render(spec),
+      { entries: drawn }
+    );
+    await fid(page).settle();
+  }
   const tokens =
     side === "board"
       ? { scope: sections.tokens.board, names: sections.tokens.names }
       : { scope: sections.tokens.site, read: opts.tokenNames ?? [] };
+  const asked = opts.listFrames ?? [];
   const measured = (await page.evaluate(
     (spec) => (window as unknown as Fid).__fidelity.measure(spec),
-    { rows, keys: sections.keys, tokens }
+    {
+      rows: asked.length
+        ? rows.map((r) => ({
+            ...r,
+            frames: [
+              ...(r.frames ?? []),
+              ...asked
+                .filter((a) => a.section === r.id)
+                .map((a) => ({
+                  id: a.id,
+                  selector: a.selector,
+                  list: true,
+                  loop: a.loop,
+                })),
+            ],
+          }))
+        : rows,
+      keys: sections.keys,
+      tokens,
+    }
   )) as Capture;
+  // The key each signed copy row drew (PRV-46), by section and row.
+  const drawnKeys: Record<string, string | null> = {};
+  for (const [id, row] of Object.entries(measured.rows))
+    for (const [d, key] of Object.entries(row?.drawn ?? {}))
+      drawnKeys[`${id}|${d}`] = key;
+  const framed: FramedRecord[] = [];
+  for (const a of asked) {
+    const row = measured.rows[a.section];
+    const found = row?.frames?.[a.id];
+    if (!row || !found?.list) continue;
+    framed.push({
+      id: a.id,
+      section: a.section,
+      selector: a.board,
+      frames: found.list.map((f) =>
+        f.hidden || !f.box
+          ? { hidden: true, box: [0, 0, 0, 0], key: null, inner: [], outer: [] }
+          : {
+              box: f.box,
+              key: f.key ?? null,
+              inner: f.inner ?? [],
+              outer: f.outer ?? [],
+            }
+      ),
+      copy: row.frameCopy ?? row.copy,
+    });
+  }
+  // A list's frames are apart (PRV-46): one whose element holds another's,
+  // in this row or another, would have its height difference taken out
+  // twice, and the boxes alone cannot show it.
+  const listedEls = framedEls(asked, measured);
+  for (let i = 0; i < listedEls.length; i++)
+    for (let j = i + 1; j < listedEls.length; j++) {
+      const a = listedEls[i];
+      const b = listedEls[j];
+      if (a.el === b.el || a.path.includes(b.el) || b.path.includes(a.el))
+        throw new Error(
+          `${a.name} (${a.section}) and ${b.name} (${b.section}): one frame's element holds the other's; a list's frames must be apart`
+        );
+    }
+  if (asked.length)
+    for (const row of Object.values(measured.rows)) {
+      if (!row) continue;
+      delete row.frames;
+      delete row.frameCopy;
+      delete row.keyEls;
+    }
+  for (const row of Object.values(measured.rows)) if (row) delete row.drawn;
   if (opts.allMotion)
     everything.push(...(await takeMotion(page, rows, sections)));
   // The first full-page shot of a settled page fixes how every later shot
@@ -697,6 +828,18 @@ export async function captureState(
     rows: measured.rows,
     motion: opts.allMotion ? sortMotion(everything) : motion,
     ...(omitted.length ? { omitted } : {}),
+    ...(framed.length ? { framed } : {}),
+    ...(drawn.length
+      ? {
+          rendered: drawn.map((h) => ({
+            id: h.id ?? "",
+            section: h.section ?? "",
+            text: h.text ?? "",
+            to: h.to ?? "",
+            key: drawnKeys[`${h.section}|${h.id}`] ?? null,
+          })),
+        }
+      : {}),
   };
   if (viewport) {
     // A view transition draws the viewport only: a row outside it is not in
