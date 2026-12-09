@@ -1571,7 +1571,11 @@ test.describe("Range design system", () => {
     }
   });
 
-  test("one superfamily, within size", async ({ page }, testInfo) => {
+  test("one superfamily, within size", async ({
+    page,
+    browser,
+    baseURL,
+  }, testInfo) => {
     chromiumOnly(testInfo);
     test.setTimeout(180_000);
 
@@ -2099,14 +2103,20 @@ test.describe("Range design system", () => {
     // each face it loads keeps to the budget.
     const fragmentFaces: Record<string, string> = { ...FRAGMENT_FACES };
     for (const route of new Set([...BUDGET_ROUTES, ...SCOPE_ROUTES])) {
-      const watch = watchFonts(page);
-      await page.goto(route);
+      // Each route in a fresh context, so what the page before it loaded (the
+      // home now renders the Manrope fragments, and a navigation after it
+      // requests that face again) does not count as this route's.
+      const context = await browser.newContext();
+      const routePage = await context.newPage();
+      const watch = watchFonts(routePage);
+      await routePage.goto(new URL(route, baseURL).href);
       const loads = await watch();
-      const rendered = await page.evaluate(() =>
+      const rendered = await routePage.evaluate(() =>
         Array.from(
           document.querySelectorAll<HTMLElement>("[data-fragment]")
         ).map((el) => el.dataset.fragment ?? "")
       );
+      await context.close();
       expect(
         unexpectedFragmentFonts(
           loads,
