@@ -1380,7 +1380,13 @@ test.describe("tells", () => {
       await page.goto(route, { waitUntil: "networkidle" });
       await page.evaluate(() => document.fonts.ready);
       await page.waitForTimeout(300);
-      const fonts = await Promise.all(pending);
+      // Files, not requests: with interception on, the browser's cache is off
+      // and a preloaded face is asked for twice.
+      const fonts = [
+        ...new Map(
+          (await Promise.all(pending)).map((f) => [f.url, f] as const)
+        ).values(),
+      ];
       const redHat = fonts.filter((f) => /red_hat/i.test(f.url));
       const code = fonts.filter((f) => /jetbrains/i.test(f.url));
       const rendersCode = await page.evaluate(() => {
