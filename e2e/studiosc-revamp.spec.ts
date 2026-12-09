@@ -11,8 +11,13 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, type TestInfo } from "@playwright/test";
+import { expect, type Page, type TestInfo } from "@playwright/test";
 import matter from "gray-matter";
+import remarkGfm from "remark-gfm";
+import remarkMdx from "remark-mdx";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
+import { postFrontmatterSchema } from "../lib/posts-schema";
 import { runPhotos } from "../scripts/photos/cli";
 import {
   FEED,
@@ -22,7 +27,6 @@ import { BILLS } from "../components/range/fragments/tallyandtrace/fixture";
 import {
   PHONE_ROUTES,
   ROUTES,
-  STEP_MS,
 } from "../components/range/fragments/route-checks/fixture";
 import { DENYLIST } from "./support/denylist";
 import { git, prRange, ROOT } from "./support/git";
@@ -31,7 +35,8 @@ import { test } from "./support/test";
 
 /**
  * PRV-21: the public post on the revamp. Modelled on blog-columnar-pad.spec.ts.
- * The post may touch only itself, its photos and this spec.
+ * The post may touch only itself, its photos, this spec and (for the dated
+ * amendment) its ticket file.
  */
 
 const SLUG = "studiosc-revamp";
@@ -51,19 +56,6 @@ function chromiumOnly(testInfo: TestInfo) {
   );
 }
 
-/** The post's H2 sections, keyed by the normalised heading. */
-function sectionsOf(body: string): Map<string, string> {
-  return new Map(
-    body
-      .split(/^## /m)
-      .slice(1)
-      .map((s) => {
-        const [head, ...rest] = s.split("\n");
-        return [normalise(head), rest.join("\n")] as const;
-      })
-  );
-}
-
 /** Ignores capitalization and trailing list punctuation. */
 function normalise(heading: string): string {
   return heading
@@ -74,26 +66,107 @@ function normalise(heading: string): string {
 
 const words = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
-// ---------------------------------------------------------------------------
-// AC1
+/** The post as MDX syntax nodes, so every image form and link is seen. */
+interface Node {
+  type: string;
+  name?: string | null;
+  url?: string;
+  attributes?: { type: string; name?: string; value?: unknown }[];
+  children?: Node[];
+}
+function walk(node: Node, visit: (n: Node) => void): void {
+  visit(node);
+  for (const child of node.children ?? []) walk(child, visit);
+}
+function postNodes(): Node[] {
+  const tree = unified()
+    .use(remarkParse)
+    .use(remarkMdx)
+    .use(remarkGfm)
+    .parse(content) as Node;
+  const all: Node[] = [];
+  walk(tree, (n) => all.push(n));
+  return all;
+}
+const attr = (node: Node, name: string): string | undefined => {
+  const found = node.attributes?.find((a) => a.name === name);
+  return typeof found?.value === "string" ? found.value : undefined;
+};
+
+/** The rendered article's H2 sections: heading, visible text and links. */
+interface Rendered {
+  h2: string[];
+  sections: Map<string, { text: string; hrefs: string[] }>;
+  imgSrcs: string[];
+}
+async function renderPost(page: Page): Promise<Rendered> {
+  await page.goto(`/blog/${SLUG}`);
+  const article = page.locator('article[aria-labelledby="post-title"]');
+  await expect(article).toBeVisible();
+  const raw = await article.evaluate((el) => {
+    const h2 = [...el.querySelectorAll("h2")].map((h) =>
+      (h.textContent ?? "").trim()
+    );
+    const sections: { heading: string; text: string; hrefs: string[] }[] = [];
+    let current: (typeof sections)[number] | null = null;
+    for (const child of Array.from(el.children) as HTMLElement[]) {
+      if (child.tagName === "H2") {
+        current = {
+          heading: (child.textContent ?? "").trim(),
+          text: "",
+          hrefs: [],
+        };
+        sections.push(current);
+      } else if (current) {
+        current.text += `\n${child.innerText}`;
+        for (const a of Array.from(child.querySelectorAll("a[href]")))
+          current.hrefs.push(a.getAttribute("href") ?? "");
+      }
+    }
+    const imgSrcs = [...el.querySelectorAll("img")].map(
+      (i) => i.getAttribute("src") ?? ""
+    );
+    return { h2, sections, imgSrcs };
+  });
+  return {
+    h2: raw.h2,
+    imgSrcs: raw.imgSrcs,
+    sections: new Map(
+      raw.sections.map((s) => [
+        normalise(s.heading),
+        { text: s.text, hrefs: s.hrefs },
+      ])
+    ),
+  };
+}
+
+const readJson = (file: string) =>
+  JSON.parse(readFileSync(path.join(ROOT, file), "utf8")) as unknown;
+const fmt = (n: number) => n.toLocaleString("en-US");
 
 test.describe("StudioSC revamp post", () => {
+  // AC1
   test("frontmatter", () => {
-    const { title, description, date, author, category, projectSlug } = data;
-    expect(String(title).trim().length).toBeGreaterThan(0);
-    expect(String(description).trim().length).toBeGreaterThan(0);
-    expect(typeof date === "string" ? date : "").toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(author).toBe("Seth");
-    expect(category).toBe("work");
-    expect(projectSlug).toBe("portfolio-site");
+    // The shared schema the site's loader uses: a missing or empty title or
+    // description fails here, not only at build time.
+    expect(postFrontmatterSchema.safeParse(data).error?.issues ?? []).toEqual(
+      []
+    );
+    expect(
+      postFrontmatterSchema.safeParse({ ...data, title: undefined }).success
+    ).toBe(false);
+    expect(
+      postFrontmatterSchema.safeParse({ ...data, description: "  " }).success
+    ).toBe(false);
+    expect(data.author).toBe("Seth");
+    expect(data.category).toBe("work");
+    expect(data.projectSlug).toBe("portfolio-site");
     expect(
       existsSync(path.join(ROOT, "content", "projects", "portfolio-site.mdx"))
     ).toBe(true);
   });
 
-  // -------------------------------------------------------------------------
   // AC2
-
   test("builds and is listed", async ({ page, request }, testInfo) => {
     chromiumOnly(testInfo);
     const res = await request.get(`/blog/${SLUG}`);
@@ -104,30 +177,31 @@ test.describe("StudioSC revamp post", () => {
       page.getByRole("heading", { level: 1, name: String(data.title) })
     ).toBeVisible();
 
-    for (const listing of ["/blog/work", "/work/portfolio-site"]) {
-      await page.goto(listing);
-      await expect(
-        page.locator(`a[href="/blog/${SLUG}"]`).first(),
-        listing
-      ).toBeVisible();
-    }
-
-    // Under "This site" on /blog/work: the link sits in the group of posts
-    // for this project, which is headed by the project's summary.
+    // /blog/work, with "This site" selected: the filtered list holds the post.
     await page.goto("/blog/work");
-    const group = page.locator("section, div, ul").filter({
-      has: page.locator(`a[href="/blog/${SLUG}"]`),
-      hasText: "This site",
+    const group = page
+      .locator('[role="group"]')
+      .filter({
+        has: page.getByRole("button", { name: "This site", exact: true }),
+      })
+      .first();
+    const button = group.getByRole("button", {
+      name: "This site",
+      exact: true,
     });
-    expect(
-      await group.count(),
-      "no 'This site' group lists the post"
-    ).toBeGreaterThan(0);
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("[aria-live]").first()).toHaveText(
+      /^\d+ of \d+ posts$/
+    );
+    await expect(page.locator(`a[href="/blog/${SLUG}"]`).first()).toBeVisible();
+
+    // The Portfolio case lists it too.
+    await page.goto("/work/portfolio-site");
+    await expect(page.locator(`a[href="/blog/${SLUG}"]`).first()).toBeVisible();
   });
 
-  // -------------------------------------------------------------------------
   // AC3
-
   test("nothing private", () => {
     const denied: Record<string, RegExp> = {
       paths: /\/srv\/|\/home\/|\/Users\//,
@@ -184,16 +258,15 @@ test.describe("StudioSC revamp post", () => {
     expect(run.status).toBe(0);
   });
 
-  // -------------------------------------------------------------------------
   // AC4
-
-  test("covers the story", () => {
+  test("covers the story", async ({ page }, testInfo) => {
+    chromiumOnly(testInfo);
     // Placeholders never ship.
     expect(source, "a TODO placeholder is still in the post").not.toMatch(
       /TODO/
     );
 
-    const bySection = sectionsOf(content);
+    const rendered = await renderPost(page);
     const required = [
       "What looked generated",
       "The three directions and why the owner picked Range",
@@ -204,17 +277,23 @@ test.describe("StudioSC revamp post", () => {
       "How each change was proved",
       "Before and after numbers",
     ];
+    // The visible H2s, in order, are the eight entries and nothing else.
+    expect(rendered.h2.map(normalise)).toEqual(required.map(normalise));
     for (const heading of required) {
-      const body = bySection.get(normalise(heading));
+      const body = rendered.sections.get(normalise(heading));
       expect(body, `missing H2: ${heading}`).toBeDefined();
-      expect(words(body ?? ""), `${heading} too short`).toBeGreaterThanOrEqual(
-        40
-      );
+      expect(
+        words(body?.text ?? ""),
+        `${heading} too short`
+      ).toBeGreaterThanOrEqual(40);
     }
-    const section = (heading: string) =>
-      bySection.get(normalise(heading)) ?? "";
+    const text = (heading: string) =>
+      (rendered.sections.get(normalise(heading))?.text ?? "").replace(
+        /\s+/g,
+        " "
+      );
     const mentions = (heading: string, subjects: (string | RegExp)[]) => {
-      const body = section(heading);
+      const body = text(heading);
       for (const subject of subjects) {
         if (typeof subject === "string") {
           expect(body, `${heading}: ${subject}`).toContain(subject);
@@ -228,6 +307,8 @@ test.describe("StudioSC revamp post", () => {
       /capital letters/,
       /identical cards/,
       /generated/,
+      /listed pages and one missing-page example/,
+      /leaves the text of articles out/,
     ]);
 
     // The directions. Range is recorded on the boards
@@ -236,20 +317,20 @@ test.describe("StudioSC revamp post", () => {
     // owner design log 2026-11-19: a designer drew A "Marked proof"
     // (recommended), B "Specimen cabinet" and C "Ship log"; none was taken as
     // drawn; the owner's reaction to Hairline UI became Range.
-    const OTHER_DIRECTIONS = ["Marked proof", "Specimen cabinet", "Ship log"];
-    expect(OTHER_DIRECTIONS).toHaveLength(3);
+    const DRAWN_DIRECTIONS = ["Marked proof", "Specimen cabinet", "Ship log"];
+    expect(DRAWN_DIRECTIONS).toHaveLength(3);
     mentions("The three directions and why the owner picked Range", [
       "Range",
-      ...OTHER_DIRECTIONS,
+      ...DRAWN_DIRECTIONS,
       "did not take any of them as drawn",
       "actually not bad, especially their light-dark transition",
       // The recorded reason: the owner's words in stickies.json, range-intro.
       "We need to convince people we can do ANYTHING",
       "proof of that",
     ]);
-    const stickies = JSON.parse(
-      readFileSync(path.join(ROOT, "docs/boards/stickies.json"), "utf8")
-    ) as { notes: Record<string, { text: string }> };
+    const stickies = readJson("docs/boards/stickies.json") as {
+      notes: Record<string, { text: string }>;
+    };
     const intro = stickies.notes["range-intro"].text;
     expect(intro).toContain("We need to convince people we can do ANYTHING");
     expect(intro).toContain("The portfolio page will be our proof of that");
@@ -257,7 +338,8 @@ test.describe("StudioSC revamp post", () => {
       "hairline ui is actually not bad, especially their light-dark transition"
     );
 
-    mentions("The plates and the honest lab demos", [
+    const plates = "The plates and the honest lab demos";
+    mentions(plates, [
       "Dashboards",
       "Finance",
       "Mobile",
@@ -271,12 +353,14 @@ test.describe("StudioSC revamp post", () => {
       "CSS",
       "made-up",
       "Nobody's hired us for one of these yet",
+      "each of the three lab demos only loads the first time someone picks its plate",
+      "The plates for real work are part of the page itself",
+      "An estimate on the board puts one common 3D library at about 150 kilobytes",
     ]);
 
-    // Source for each demo figure in the plates section, from the committed
-    // synthetic fixtures (each marked synthetic: made-up data).
+    // Each demo figure in the plates section, from the committed synthetic
+    // fixtures (each marked synthetic: made-up data).
     const numberWord: Record<number, string> = { 4: "four", 6: "six" };
-    const plates = section("The plates and the honest lab demos");
     const facts: {
       claim: string;
       source: string;
@@ -322,15 +406,15 @@ test.describe("StudioSC revamp post", () => {
         f.phrase.includes(numberWord[f.value]),
         `${f.claim} must read ${numberWord[f.value]} (${f.source})`
       ).toBe(true);
-      expect(plates, `${f.claim} (${f.source})`).toContain(f.phrase);
+      expect(text(plates), `${f.claim} (${f.source})`).toContain(f.phrase);
     }
-    expect(STEP_MS).toBe(70); // not quoted in the post; kept for the record
 
     mentions("Motion with reduced-motion fallbacks", [
       /reduce motion/,
       /0\.9 seconds/,
       /0\.56 seconds/,
-      /nothing starts by itself/,
+      /nothing starts by itself, with two small exceptions/,
+      /Holly wiggles and twitches her ears once when it loads/,
       /instant/,
     ]);
 
@@ -350,133 +434,124 @@ test.describe("StudioSC revamp post", () => {
       /never merges/,
     ]);
 
-    // The proof section names each check and its result. The Lighthouse
-    // values are read from the committed measurement files.
-    const proof = section("How each change was proved");
-    mentions("How each change was proved", [
-      /design system/,
-      /Lighthouse/,
-      /register of accepted differences/,
-      /zero network requests/,
-      /metadata check/,
+    // The proof section names each check and its result. The earlier-stage
+    // Lighthouse values are read from the committed measurement files.
+    const proofHeading = "How each change was proved";
+    const proof = text(proofHeading);
+    mentions(proofHeading, [
+      /If either one drifts from the other, the test fails/,
+      /Both of these are earlier stages, not the final result/,
+      /A difference fails the check unless it is in a register of accepted differences/,
+      /the row stops counting and the normal comparison runs again/,
+      /drafting a reply makes zero network requests/,
+      /each must still answer, or redirect to a page that does/,
+      /fails any file that carries some/,
     ]);
-    const lighthouse = (file: string) =>
-      (
-        JSON.parse(readFileSync(path.join(ROOT, file), "utf8")) as {
-          median: { perf: number; a11y: number };
-        }
-      ).median;
-    const home = lighthouse("docs/perf/prv-2.json");
-    expect(proof).toContain(`performance score of ${home.perf}`);
-    expect(proof).toContain(`accessibility score of ${home.a11y}`);
-    const opener = lighthouse("docs/perf/prv-5.json");
+    const median = (file: string) =>
+      (readJson(file) as { median: { perf: number; a11y: number } }).median;
+    const early = median("docs/perf/prv-2.json");
+    expect(proof).toContain(
+      `the home page scored ${early.perf} for performance and ${early.a11y} for accessibility`
+    );
+    const opener = median("docs/perf/prv-5.json");
     expect(proof).toContain(`scored ${opener.perf} and ${opener.a11y}`);
 
-    // The numbers (amended AC4, 2026-12-08): before-and-after pairs for the
-    // same measure, each value copied from a committed field. Measurements are
-    // labelled real; demo-fixture values stay labelled made up. The gate holds
-    // until PRV-18 commits docs/perf/after.json.
-    interface At {
-      file: string;
-      field: string[];
-    }
-    interface Pair {
-      /** The phrase the numbers section uses for this measure. */
-      measure: string;
-      madeUp: boolean;
-      before: At;
-      after: At;
-    }
+    // The numbers. Each published value is bound to its labelled measurement.
+    // First-load JavaScript is the one pair (no Lighthouse before-measurement
+    // is committed); the Lighthouse medians are single real measurements.
     const BASELINE = "e2e/fixtures/perf-baseline.json";
     const AFTER = "docs/perf/after.json";
-    // First-load JavaScript is the one pair: no Lighthouse before-measurement
-    // is committed. The Lighthouse medians (three runs, middle kept) from
-    // docs/perf/after.json are single real measurements.
-    const PAIRS: Pair[] = [
-      {
-        measure: "first-load JavaScript",
-        madeUp: false,
-        before: { file: BASELINE, field: ["original", "/"] },
-        after: { file: BASELINE, field: ["current", "/"] },
-      },
-    ];
-    const SINGLES: { measure: string; at: At }[] = [
-      {
-        measure: "performance",
-        at: { file: AFTER, field: ["routes", "/", "median", "perf"] },
-      },
-      {
-        measure: "accessibility",
-        at: { file: AFTER, field: ["routes", "/", "median", "a11y"] },
-      },
-    ];
     expect(
       existsSync(path.join(ROOT, AFTER)),
       `${AFTER} does not exist yet: the numbers wait on the final measurements`
     ).toBe(true);
-    const numbers = section("Before and after numbers");
-    const read = (at: At) => {
-      let v: unknown = JSON.parse(
-        readFileSync(path.join(ROOT, at.file), "utf8")
-      );
-      for (const key of at.field) v = (v as Record<string, unknown>)[key];
-      expect(
-        Number.isFinite(Number(v)),
-        `${at.file} ${at.field.join(".")}`
-      ).toBe(true);
-      return Number(v).toLocaleString("en-US");
+    const numbersHeading = "Before and after numbers";
+    const numbers = text(numbersHeading);
+    const baseline = readJson(BASELINE) as {
+      original: Record<string, number>;
+      current: Record<string, number>;
     };
-    let checked = 0;
-    for (const pair of PAIRS) {
-      checked += 1;
-      expect(numbers, pair.measure).toContain(pair.measure);
-      expect(numbers, pair.measure).toMatch(/Before/);
-      expect(numbers, pair.measure).toMatch(/After/);
-      expect(numbers, `before ${pair.before.file}`).toContain(
-        read(pair.before)
-      );
-      expect(numbers, `after ${pair.after.file}`).toContain(read(pair.after));
-      expect(numbers, pair.measure).toMatch(
-        pair.madeUp ? /made[- ]up/i : /real measurement/i
-      );
-    }
-    // A single real measurement is checked against its field when listed.
-    for (const single of SINGLES) {
-      expect(numbers, single.measure).toContain(single.measure);
-      expect(numbers, single.measure).toContain(read(single.at));
-      expect(numbers, single.measure).toMatch(/real measurement/i);
-    }
-    expect(checked, "no before-and-after pair checked").toBeGreaterThanOrEqual(
-      1
+    const before = baseline.original["/"];
+    const after = baseline.current["/"];
+    expect(numbers).toMatch(new RegExp(`Before: ${fmt(before)} bytes\\.`));
+    expect(numbers).toMatch(new RegExp(`After: ${fmt(after)} bytes\\.`));
+    // The percentage is computed from the two fields, not typed twice.
+    const drop = (((before - after) / before) * 100).toFixed(1);
+    expect(numbers).toContain(`The drop is ${drop} per cent.`);
+    expect(numbers).toMatch(/real measurements/);
+    const lighthouse = (
+      readJson(AFTER) as {
+        routes: Record<
+          string,
+          {
+            runs: { perf: number; a11y: number }[];
+            median: { perf: number; a11y: number };
+          }
+        >;
+      }
+    ).routes["/"];
+    expect(numbers).toContain(
+      `the home page scored ${lighthouse.median.perf} for performance and ${lighthouse.median.a11y} for accessibility`
     );
+    // Its three runs: one low run and two equal runs, as the post says.
+    const perfRuns = lighthouse.runs.map((r) => r.perf).sort((a, b) => a - b);
+    expect(perfRuns).toHaveLength(3);
+    expect(perfRuns[1]).toBe(perfRuns[2]);
+    expect(numbers).toContain(
+      `One of the three runs scored ${perfRuns[0]} for performance, and the other two scored ${perfRuns[1]}.`
+    );
+    expect(lighthouse.runs.map((r) => r.a11y)).toEqual([
+      lighthouse.median.a11y,
+      lighthouse.median.a11y,
+      lighthouse.median.a11y,
+    ]);
+    // The source links the post invites readers to check.
+    const hrefs = rendered.sections.get(normalise(numbersHeading))?.hrefs ?? [];
+    const REPO = "https://github.com/StudioSC-dev/studiosc-portfolio/blob/main";
+    expect(hrefs).toContain(`${REPO}/${BASELINE}`);
+    expect(hrefs).toContain(`${REPO}/${AFTER}`);
   });
 
-  // -------------------------------------------------------------------------
   // AC5
-
-  test("images safe", async () => {
+  test("images safe", async ({ page }, testInfo) => {
+    chromiumOnly(testInfo);
     const files = existsSync(path.join(ROOT, PHOTO_DIR))
       ? readdirSync(path.join(ROOT, PHOTO_DIR), { recursive: true })
           .map(String)
           .sort()
       : [];
-    const mdImages = source.match(/!\[[^\]]*\]\([^)]*\)/g) ?? [];
-    const htmlImages = source.match(/<img\b[^>]*>/gi) ?? [];
-    expect(mdImages.length + htmlImages.length, "raw images").toBe(0);
-    const photos = source.match(/<Photo\b[^>]*>/g) ?? [];
+    // Every image form, from the MDX syntax tree: inline and reference-style
+    // Markdown images and raw img tags are all refused. Only <Photo> may
+    // carry an image, and it must be a generated PRV-18 after-shot variant.
+    const nodes = postNodes();
+    const rawImages = nodes.filter(
+      (n) =>
+        n.type === "image" ||
+        n.type === "imageReference" ||
+        ((n.type === "mdxJsxFlowElement" || n.type === "mdxJsxTextElement") &&
+          (n.name ?? "").toLowerCase() === "img")
+    );
+    expect(rawImages, "Markdown or raw images").toHaveLength(0);
+    const photos = nodes.filter(
+      (n) =>
+        (n.type === "mdxJsxFlowElement" || n.type === "mdxJsxTextElement") &&
+        n.name === "Photo"
+    );
+    const rendered = await renderPost(page);
 
     if (photos.length === 0) {
       expect(files, `${PHOTO_DIR} must hold no files`).toEqual([]);
+      expect(rendered.imgSrcs, "rendered images").toEqual([]);
       return;
     }
 
     // Every image has alt text and lives under the post's folder.
     const names = new Set<string>();
-    for (const tag of photos) {
-      const alt = /\balt="([^"]*)"/.exec(tag)?.[1] ?? "";
-      expect(alt.trim().length, `alt text: ${tag}`).toBeGreaterThan(0);
+    for (const node of photos) {
+      const alt = attr(node, "alt") ?? "";
+      expect(alt.trim().length, "alt text").toBeGreaterThan(0);
       expect(alt).not.toMatch(/TODO/);
-      const src = /\bsrc="([^"]*)"/.exec(tag)?.[1] ?? "";
+      const src = attr(node, "src") ?? "";
       expect(src.startsWith(`/${PHOTO_DIR.replace(/^public\//, "")}/`)).toBe(
         true
       );
@@ -611,10 +686,16 @@ async function serveCommit(
   return { url, stop };
 }
 
-const CHROME =
-  '[data-board-section="chrome/header"], [data-board-section="chrome/footer"]';
+const AREAS = {
+  header: '[data-board-section="chrome/header"]',
+  footer: '[data-board-section="chrome/footer"]',
+} as const;
 
-/** A route's statuses (first response, each redirect hop, last), its shared navigation links and whether it links the new post. */
+/**
+ * A route's statuses (first response, each redirect hop, last), the links of
+ * each navigation area on its own (label and destination, in order, every
+ * occurrence kept) and whether it links the new post.
+ */
 async function navOf(
   browser: import("@playwright/test").Browser,
   origin: string,
@@ -636,19 +717,31 @@ async function navOf(
     )
       statuses.unshift((await request.response())?.status() ?? 0);
     await page.waitForLoadState("networkidle");
-    const links = await page
-      .locator(`:is(${CHROME}) a[href]`)
-      .evaluateAll((els) =>
-        els.map((el) => {
-          const u = new URL((el as HTMLAnchorElement).href);
-          return u.origin === location.origin
-            ? `${u.pathname}${u.search}${u.hash}`
-            : u.href;
-        })
-      );
+    const links: Record<keyof typeof AREAS, string[]> = {
+      header: [],
+      footer: [],
+    };
+    for (const [area, selector] of Object.entries(AREAS) as [
+      keyof typeof AREAS,
+      string,
+    ][]) {
+      links[area] = await page
+        .locator(`${selector} a[href]`)
+        .evaluateAll((els) =>
+          els.map((el) => {
+            const a = el as HTMLAnchorElement;
+            const u = new URL(a.href);
+            const to =
+              u.origin === location.origin
+                ? `${u.pathname}${u.search}${u.hash}`
+                : u.href;
+            return `${(a.textContent ?? "").trim()} -> ${to}`;
+          })
+        );
+    }
     const listsPost =
       (await page.locator(`a[href="/blog/${SLUG}"]`).count()) > 0;
-    return { statuses, links: [...new Set(links)].sort(), listsPost };
+    return { statuses, links, listsPost };
   } finally {
     await context.close();
   }
@@ -688,7 +781,15 @@ test("changes stay within PRV-21 scope", async ({ browser }, testInfo) => {
   });
   test.skip(has.status === 0, `${base} already holds ${SPEC_FILE}`);
 
-  const files = git(["diff", "--name-only", "--no-renames", base, head])
+  // Three dots: the diff from the merge base of the two, so what arrived on
+  // the base after this branch left it (another ticket's files) is never
+  // blamed on this PR, whether the head is the branch or a merge of the base.
+  const files = git([
+    "diff",
+    "--name-only",
+    "--no-renames",
+    `${base}...${head}`,
+  ])
     .split("\n")
     .filter(Boolean);
   expect(outsideScope(files), "paths outside the PRV-21 scope").toEqual([]);
@@ -709,7 +810,16 @@ test("changes stay within PRV-21 scope", async ({ browser }, testInfo) => {
       const before = await navOf(browser, served.url, route);
       const after = await navOf(browser, headURL, route);
       expect(after.statuses, route).toEqual(before.statuses);
-      expect(after.links, route).toEqual(before.links);
+      // Each area is compared on its own, so a link removed from one area
+      // cannot hide behind the same destination in the other.
+      expect(before.links.header.length, `${route} header`).toBeGreaterThan(0);
+      expect(before.links.footer.length, `${route} footer`).toBeGreaterThan(0);
+      expect(after.links.header, `${route} header`).toEqual(
+        before.links.header
+      );
+      expect(after.links.footer, `${route} footer`).toEqual(
+        before.links.footer
+      );
       // /blog/work and the Portfolio case list the new post. Other pages
       // (the home page's latest posts, say) may list it too; the ticket
       // pins only their status and shared navigation.
