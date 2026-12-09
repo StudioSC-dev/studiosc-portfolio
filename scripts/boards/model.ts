@@ -102,6 +102,12 @@ export interface Row {
   states: string[];
   later?: Later[];
   omit?: OmitEntry[];
+  /**
+   * Board texts a signed `copy` row may render into the reference (PRV-46):
+   * the element whose whole text is the entry's text is drawn with the
+   * row's built text, for the states, widths and themes the row names.
+   */
+  render?: OmitEntry[];
   links?: ViewLink[];
   /** Named key elements with their own selectors (the range's peeks). */
   keys?: Record<string, { board: string; site: string }>;
@@ -205,6 +211,15 @@ export interface FrameMeasure {
   inner?: string[];
   /** The keys whose elements hold the frame's element: its ancestors. */
   outer?: string[];
+  /** A list frame row asked for (PRV-46): each element it matches, in order. */
+  list?: (Partial<FrameMeasure> & { hidden?: boolean })[];
+  /**
+   * Site: the frames the reference recorded for a list frame row, when the
+   * selector matched `count` of them. Board (from the record): the frames
+   * recorded, so the frame is a list's.
+   */
+  of?: number;
+  listed?: number;
 }
 
 /** One row a `rows` deviation's selector matches (PRV-35). */
@@ -283,6 +298,11 @@ export interface RowMeasure {
   /** Each key's glyphs' box (its text nodes', never a child element's). */
   keyGlyph?: Record<string, [number, number, number, number]>;
   listCopy?: string;
+  /**
+   * Board, never in spec.json: the elements signed copy rows drew (PRV-46),
+   * by row id, as the key that element is, or null when it is no key.
+   */
+  drawn?: Record<string, string | null>;
 }
 
 export interface Motion {
@@ -320,6 +340,55 @@ export interface Capture {
    * with, and the rows each left out. Absent when none was.
    */
   omitted?: RowsOmittedRecord[];
+  /**
+   * Board only: the signed copy rows (PRV-46) this capture was rendered
+   * with. Absent when none was.
+   */
+  rendered?: RenderedRecord[];
+  /**
+   * Board only: the frames of each frame row that matched two or more
+   * elements of the rendered board (PRV-46). Absent when none did.
+   */
+  framed?: FramedRecord[];
+}
+
+/** A copy row as a reference records it: drawn with `to` where the board has `text`. */
+export interface RenderedRecord {
+  id: string;
+  section: string;
+  text: string;
+  to: string;
+  /**
+   * The key the drawn element is, or null when it is no key (an ancestor's
+   * key is never used); its left edge and width are compared exactly.
+   * Recorded by the capture, never planned.
+   */
+  key?: string | null;
+}
+
+/** One frame of a list as the rendered reference records it. */
+export interface ListedFrame {
+  /** Hidden: it fails the harness's visibility check. */
+  hidden?: boolean;
+  /** Its box, relative to its row as keys are. */
+  box: [number, number, number, number];
+  /** The key it is (null when it is none), the keys inside it and holding it. */
+  key: string | null;
+  inner: string[];
+  outer: string[];
+}
+
+/**
+ * A frame row that matched two or more elements of the rendered board
+ * (PRV-46): the board value it matched, the frames in rendered order, and
+ * the row's copy without them.
+ */
+export interface FramedRecord {
+  id: string;
+  section: string;
+  selector: string;
+  frames: ListedFrame[];
+  copy: string;
 }
 
 /**
@@ -421,6 +490,8 @@ interface PackedCapture {
   rows: Record<string, string | null>;
   frame?: Capture["frame"];
   omitted?: RowsOmittedRecord[];
+  rendered?: RenderedRecord[];
+  framed?: FramedRecord[];
 }
 interface PackedBoard extends Omit<BoardRef, "captures"> {
   table: Record<string, unknown>;
@@ -449,6 +520,8 @@ export function packSpec(spec: SpecFile): string {
         ),
         ...(c.frame ? { frame: c.frame } : {}),
         ...(c.omitted?.length ? { omitted: c.omitted } : {}),
+        ...(c.rendered?.length ? { rendered: c.rendered } : {}),
+        ...(c.framed?.length ? { framed: c.framed } : {}),
       };
     }
     boards[name] = { ...ref, table, captures };
@@ -479,6 +552,8 @@ export function unpackSpec(text: string): SpecFile {
             motion: c.motion,
             ...(c.frame ? { frame: c.frame } : {}),
             ...(c.omitted ? { omitted: c.omitted } : {}),
+            ...(c.rendered ? { rendered: c.rendered } : {}),
+            ...(c.framed ? { framed: c.framed } : {}),
             rows: Object.fromEntries(
               Object.entries(c.rows).map(([id, h]) => {
                 if (!h) return [id, null];

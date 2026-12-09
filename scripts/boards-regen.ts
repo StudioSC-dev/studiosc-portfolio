@@ -51,7 +51,13 @@ import {
   type Sections,
   type SpecFile,
 } from "./boards/model";
-import { boardThemes, markRows, plannedCaptures } from "./boards/plan";
+import {
+  boardThemes,
+  listFramesFor,
+  markRows,
+  plannedCaptures,
+} from "./boards/plan";
+import { activeDeviations, stateName } from "./boards/model";
 
 export class RegenError extends Error {}
 
@@ -226,7 +232,19 @@ export async function regen(opts: Options): Promise<void> {
               queries,
               { state: plan.state, theme: bt.theme, toggle: bt.toggle },
               "board",
-              { hide: markRows(plan.hide, html), allMotion: plan.rm }
+              {
+                hide: markRows(plan.hide, html),
+                allMotion: plan.rm,
+                listFrames: listFramesFor(
+                  activeDeviations(register.deviations, register.merged),
+                  bt.rows,
+                  {
+                    state: stateName(plan.state, { rm: plan.rm }),
+                    width: pin.width,
+                    theme: bt.theme,
+                  }
+                ),
+              }
             );
             for (const f of await boardPhotos(page))
               if (f in manifest.images) photos.add(f);
