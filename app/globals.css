@@ -47,8 +47,6 @@
     Old names, aliased to the nearest Range token so pages not yet rebuilt render
     in the Range palette. PRV-18 deletes every alias left unused.
   */
-  --paper: var(--gallery);
-  --surface: var(--plate);
   --sunken: var(--peek);
   --line: var(--rule);
   --line-strong: var(--rule);
@@ -188,11 +186,7 @@
   --color-danger: var(--danger);
 
   /* Old names, until PRV-18 retires them */
-  --color-paper: var(--paper);
-  --color-surface: var(--surface);
-  --color-sunken: var(--sunken);
   --color-line: var(--line);
-  --color-line-strong: var(--line-strong);
   --color-body: var(--body);
 
   --font-sans: var(--font-red-hat-text), ui-sans-serif, system-ui, sans-serif;
@@ -265,7 +259,13 @@
 
 html {
   background-color: var(--gallery);
-  scroll-behavior: smooth;
+}
+
+/* Smooth scrolling is motion, so it is on only when the visitor allows it. */
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
 }
 
 body {

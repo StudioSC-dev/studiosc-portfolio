@@ -79,3 +79,42 @@ PRV-18
      Every URL in `e2e/fixtures/urls.json` at the PR base keeps its status (a 308 still leads to a 200) and its
      shared navigation links; routes that later tickets build may still answer 404. T: `tells.spec.ts › changes
      stay within PRV-18 scope`.
+
+## Amendment, 2026-12-08 (orchestrator)
+
+Found while building the clean-up: today's tree could not pass AC2, AC3 and AC8 as written. This extends **Files**
+with exactly these edits and nothing else:
+
+- `e2e/design-tokens.spec.ts`: only the `--paper` `withoutRow` usage in "design system documentation covers the
+  scoped inventory", made to use any live alias, so it holds as aliases are deleted.
+- `docs/design-system.md`: only the Legacy aliases rows of deleted aliases (deletions).
+- `content/projects/central-command.mdx`: only the "→" on the live-app line (the words stay).
+- `components/blog/PostTeaser.tsx`: only its "→" text arrow, if it survives PRV-11.
+- `CLAUDE.md`: only the `Framer Motion` row of the stack table.
+- `app/globals.css`: besides deletions, one edit that is not a deletion: `scroll-behavior: smooth` moves from `html`
+  into `@media (prefers-reduced-motion: no-preference)`.
+
+AC2 detail: the card detector's grids made only of absolutely positioned images (Holly's pile, prints stacked on one
+another) are not card grids and are skipped.
+
+- **AC9:** with reduced motion emulated, `html` computes `scroll-behavior: auto`; with no preference it computes
+  `smooth`. T: `tells.spec.ts › smooth scrolling is off under reduced motion`.
+- AC8's scope test allows exactly the edits above.
+
+## Known gaps, 2026-12-09 (orchestrator decision after the Sol audit)
+
+- AC3 does not drive the contact form's error and sent states: they need the API mocked, and the fidelity suite (PRV-22) already reaches them through the form's own controls.
+- AC2 reads a status's label at every `data-status` element and at the case header's Status fact. A status written as plain text anywhere else is not found by the scan.
+
+## Amendment, 2026-12-09 (orchestrator, after the Sol recheck)
+
+- **AC4 amended.** Home first-load JS: 276,828 B (`original`) to 227,463 B (`current`), 82.2% of the original. The 75% target is dropped. owner, 2026-12-09: accept 82.2% (the framer-motion removal saved nothing in the first load). In PRV-18's own PR the check asserts these recorded numbers; every other part of AC4 stands.
+- Files also include `e2e/outcomes.spec.ts`: only its "counts only, small" dependency check, now gated to PRV-23's own PR with the standard `ownPr` pattern, so a later PR may change dependencies.
+- AC4's recorded-number and exact-byte checks, AC6's content comparison and AC7 run only in PRV-18's own PR (the PR whose base lacks `e2e/tells.spec.ts`). AC5's thresholds run on every build; its `measured_sha` binding runs only in a PR that changes `docs/perf/after.json`.
+
+Named Known gaps (final pass, no further audit rounds):
+
+- AC2 exempts a dated list-row line (`Month D, YYYY · label`) by its shape, not by the exact board element.
+- AC3's draft-reply action has no destination assertion; the destination of every other scenario is read as soon as the action returns, not inside the first animation frame.
+- AC8 checks a deleted rule by its class or keyframe name, not by parsing the complete rule.
+- AC7 re-runs the fidelity comparator at this head; it does not read PRV-22's recorded verifier report or its candidate SHA.

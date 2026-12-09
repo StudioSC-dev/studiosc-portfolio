@@ -16,7 +16,6 @@ StudioSC is a duo software studio (Seth builds, Christine breaks). This portfoli
 | Language  | TypeScript 5                                |
 | Styling   | Tailwind CSS v4 + `@tailwindcss/typography` |
 | Content   | MDX via `next-mdx-remote` + `gray-matter`   |
-| Animation | Framer Motion                               |
 | Forms     | React Hook Form + Zod                       |
 | Email     | Resend + React Email                        |
 | Analytics | Plausible (optional, dormant)               |

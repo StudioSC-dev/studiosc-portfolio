@@ -988,8 +988,10 @@ outcome(
       );
     }
 
-    // No dependency or service is added.
-    const range = prRange();
+    // No dependency or service is added: PRV-23's own PR only (a later PR may
+    // change dependencies, as PRV-18 removes Framer Motion).
+    const ownRange = ownPr();
+    const range = "range" in ownRange ? ownRange.range : null;
     if (range) {
       const at = (sha: string) =>
         JSON.parse(git(["show", `${sha}:package.json`])) as Record<
