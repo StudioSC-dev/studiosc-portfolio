@@ -112,113 +112,123 @@ test.describe("tells", () => {
       for (const route of routes) {
         const where = `${route} @${viewport.name}`;
         await page.goto(route, { waitUntil: "load" });
-        const found = await page.evaluate((statusWords) => {
-          const out = {
-            tracked: [] as string[],
-            arrows: [] as string[],
-            dots: [] as string[],
-            markers: [] as string[],
-            statuses: [] as string[],
-          };
-          const inProse = (el: Element) => !!el.closest(".prose");
-          const seen = (el: Element) => {
-            const box = el.getBoundingClientRect();
-            return (
-              el.checkVisibility({ checkVisibilityCSS: true }) &&
-              box.width >= 2 &&
-              box.height >= 2 &&
-              !el.closest("[hidden], script, style, noscript")
-            );
-          };
-          const words = new Set(statusWords.map((w) => w.toLowerCase()));
-
-          const walker = document.createTreeWalker(
-            document.body,
-            NodeFilter.SHOW_TEXT
-          );
-          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-            const text = (node.textContent ?? "").trim();
-            const el = node.parentElement;
-            if (!text || !el || inProse(el) || !seen(el)) continue;
-            const style = getComputedStyle(el);
-            const shown =
-              style.textTransform === "uppercase" ? text.toUpperCase() : text;
-            const letters = shown.replace(/[^\p{L}]/gu, "");
-            const spacing = Number.parseFloat(style.letterSpacing) || 0;
-            const size = Number.parseFloat(style.fontSize);
-            if (
-              letters.length >= 2 &&
-              letters === letters.toUpperCase() &&
-              letters !== letters.toLowerCase() &&
-              spacing > 0.01 * size &&
-              !words.has(text.toLowerCase())
-            ) {
-              out.tracked.push(
-                `"${shown.slice(0, 40)}" ${(spacing / size).toFixed(3)}em`
+        const found = await page.evaluate(
+          ({ statusWords, statusKeys }) => {
+            const out = {
+              tracked: [] as string[],
+              arrows: [] as string[],
+              dots: [] as string[],
+              markers: [] as string[],
+              statuses: [] as string[],
+            };
+            const inProse = (el: Element) => !!el.closest(".prose");
+            const seen = (el: Element) => {
+              const box = el.getBoundingClientRect();
+              return (
+                el.checkVisibility({ checkVisibilityCSS: true }) &&
+                box.width >= 2 &&
+                box.height >= 2 &&
+                !el.closest("[hidden], script, style, noscript")
               );
-            }
-            if (text.endsWith("→")) out.arrows.push(text.slice(0, 60));
-            if (/\bSample\b|\[PLACEHOLDER\]|Illustrative wording/.test(text)) {
-              out.markers.push(text.slice(0, 60));
-            }
-          }
+            };
+            const words = new Set(statusWords.map((w) => w.toLowerCase()));
+            const keys = new Set<string>(statusKeys);
 
-          // An arrow drawn by a pseudo-element is still an arrow.
-          for (const el of document.querySelectorAll("a, button")) {
-            if (inProse(el) || !seen(el)) continue;
-            for (const pseudo of ["::before", "::after"]) {
-              const content = getComputedStyle(el, pseudo).content;
-              if (content.includes("→")) {
-                out.arrows.push(`${pseudo} of ${el.tagName.toLowerCase()}`);
+            const walker = document.createTreeWalker(
+              document.body,
+              NodeFilter.SHOW_TEXT
+            );
+            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+              const text = (node.textContent ?? "").trim();
+              const el = node.parentElement;
+              if (!text || !el || inProse(el) || !seen(el)) continue;
+              const style = getComputedStyle(el);
+              const shown =
+                style.textTransform === "uppercase" ? text.toUpperCase() : text;
+              const letters = shown.replace(/[^\p{L}]/gu, "");
+              const spacing = Number.parseFloat(style.letterSpacing) || 0;
+              const size = Number.parseFloat(style.fontSize);
+              if (
+                letters.length >= 2 &&
+                letters === letters.toUpperCase() &&
+                letters !== letters.toLowerCase() &&
+                spacing > 0.01 * size &&
+                !words.has(text.toLowerCase())
+              ) {
+                out.tracked.push(
+                  `"${shown.slice(0, 40)}" ${(spacing / size).toFixed(3)}em`
+                );
+              }
+              if (text.endsWith("→")) out.arrows.push(text.slice(0, 60));
+              if (
+                /\bSample\b|\[PLACEHOLDER\]|Illustrative wording/.test(text)
+              ) {
+                out.markers.push(text.slice(0, 60));
               }
             }
-          }
 
-          // Rows: list items, table rows and ARIA rows. The credit lines, the
-          // Open-to lines and the post header's date and project line are board
-          // copy, so those spans are taken out before the row is read.
-          const BOARD_COPY = [
-            /Built by\s+\S+\s+·\s+Tested by\s+\S+/g,
-            /Open to[^\n]*/g,
-            /[A-Z][a-z]+ \d{1,2}, \d{4}\s+·\s+[^\n]*/g,
-          ];
-          for (const row of document.querySelectorAll(
-            'li, tr, [role="row"], [role="listitem"]'
-          )) {
-            if (inProse(row) || !seen(row)) continue;
-            let rowText = (row as HTMLElement).innerText;
-            for (const copy of BOARD_COPY) rowText = rowText.replace(copy, "");
-            if (/\s·\s/.test(rowText)) {
-              out.dots.push(rowText.replace(/\s+/g, " ").trim().slice(0, 70));
+            // An arrow drawn by a pseudo-element is still an arrow.
+            for (const el of document.querySelectorAll("a, button")) {
+              if (inProse(el) || !seen(el)) continue;
+              for (const pseudo of ["::before", "::after"]) {
+                const content = getComputedStyle(el, pseudo).content;
+                if (content.includes("→")) {
+                  out.arrows.push(`${pseudo} of ${el.tagName.toLowerCase()}`);
+                }
+              }
             }
-          }
 
-          // Every rendered status is one of the fixed words. A status is an
-          // element that says so (data-status) or the case header's "Status"
-          // fact.
-          const statusNodes: Array<[string, string]> = [];
-          for (const el of document.querySelectorAll("[data-status]")) {
-            if (!inProse(el) && seen(el)) {
-              statusNodes.push([
-                (el.textContent ?? "").trim(),
-                el.getAttribute("data-status") ?? "",
-              ]);
+            // Rows: list items, table rows and ARIA rows. The credit lines, the
+            // Open-to lines and the post header's date and project line are board
+            // copy, so those spans are taken out before the row is read.
+            const BOARD_COPY = [
+              /(?:Being built|Built) by\s+\S+\s+·\s+(?:Tested by\s+)?\S+/g,
+              /Open to[^\n]*/g,
+              /[A-Z][a-z]+ \d{1,2}, \d{4}\s+·\s+[^\n]*/g,
+            ];
+            for (const row of document.querySelectorAll(
+              'li, tr, [role="row"], [role="listitem"]'
+            )) {
+              if (inProse(row) || !seen(row)) continue;
+              let rowText = (row as HTMLElement).innerText;
+              for (const copy of BOARD_COPY)
+                rowText = rowText.replace(copy, "");
+              if (/\s·\s/.test(rowText)) {
+                out.dots.push(rowText.replace(/\s+/g, " ").trim().slice(0, 70));
+              }
             }
-          }
-          for (const dt of document.querySelectorAll("dt")) {
-            if ((dt.textContent ?? "").trim() !== "Status") continue;
-            const dd = dt.nextElementSibling;
-            if (dd && !inProse(dd) && seen(dd)) {
-              statusNodes.push([(dd.textContent ?? "").trim(), ""]);
+
+            // Every rendered status is one of the fixed words. A status is an
+            // element that says so (data-status) or the case header's "Status"
+            // fact.
+            // A row or plate may carry data-status for the whole project: its key
+            // must be in the set, and the word is read only from an element that
+            // holds nothing but the word.
+            const statusNodes: Array<[string, string]> = [];
+            for (const el of document.querySelectorAll("[data-status]")) {
+              if (inProse(el) || !seen(el)) continue;
+              const key = el.getAttribute("data-status") ?? "";
+              if (!keys.has(key)) out.statuses.push(`unknown key ${key}`);
+              if (el.children.length === 0) {
+                statusNodes.push([(el.textContent ?? "").trim(), key]);
+              }
             }
-          }
-          for (const [label, key] of statusNodes) {
-            if (!words.has(label.toLowerCase())) {
-              out.statuses.push(`"${label}" ${key}`.trim());
+            for (const dt of document.querySelectorAll("dt")) {
+              if ((dt.textContent ?? "").trim() !== "Status") continue;
+              const dd = dt.nextElementSibling;
+              if (dd && !inProse(dd) && seen(dd)) {
+                statusNodes.push([(dd.textContent ?? "").trim(), ""]);
+              }
             }
-          }
-          return out;
-        }, allowed);
+            for (const [label, key] of statusNodes) {
+              if (!words.has(label.toLowerCase())) {
+                out.statuses.push(`"${label}" ${key}`.trim());
+              }
+            }
+            return out;
+          },
+          { statusWords: allowed, statusKeys: [...STATUS_KEYS] }
+        );
 
         // Cards inside an article's prose are not scanned: take it out of layout.
         await page.addStyleTag({
@@ -677,20 +687,16 @@ test.describe("tells", () => {
         else deletedSvgs.push(file);
       } else if (/^content\/projects\/[^/]+\.mdx$/.test(file)) {
         const { added, removed } = lines(file);
-        const arrowOnly =
-          added.length > 0 &&
-          added.length === removed.length &&
+        // Dropped: its thumbnail line, and the arrow on a link's words.
+        const thumbs = removed.filter((l) => /^thumbnail:/.test(l));
+        const rest = removed.filter((l) => !/^thumbnail:/.test(l));
+        const arrowsOnly =
+          added.length === rest.length &&
           added.every(
-            (l, i) => l === removed[i].replace(/\s*\u2192(?=\*\*|\s*$)/, "")
+            (l, i) => l === rest[i].replace(/\s*\u2192(?=\*\*|\s*$)/, "")
           );
-        if (arrowOnly) {
-          // Only the "\u2192" on a link's words goes.
-        } else if (
-          added.length ||
-          removed.some((l) => !/^thumbnail:/.test(l))
-        ) {
-          bad("may only drop its thumbnail line or an arrow");
-        } else removedProjectThumbs.push(file);
+        if (!arrowsOnly) bad("may only drop its thumbnail line or an arrow");
+        else if (thumbs.length) removedProjectThumbs.push(file);
       } else if (
         file === "perf-baseline.json" ||
         file === "e2e/fixtures/perf-baseline.json"
