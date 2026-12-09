@@ -1989,7 +1989,9 @@ test.describe("Range design system", () => {
       return {
         headings: site("main h1, main h2, main h3").map(pick),
         body: pick(document.body),
-        paragraphs: site("main p").slice(0, 5).map(pick),
+        // Body paragraphs: the plates' project names are `p` elements set in
+        // Display on purpose (the board's plate titles), so they are not body.
+        paragraphs: site("main p:not(.font-display)").slice(0, 5).map(pick),
         fontDisplay,
         fontWeights,
         fontStyles,
@@ -2253,21 +2255,32 @@ test.describe("Range design system", () => {
       page.evaluate(() =>
         Array.from(
           document.querySelectorAll<HTMLElement>(
-            ".label, .subhead, .font-serif"
+            // The classes of the earlier design, plus what the Range pages
+            // draw as labels (0.8125rem lines), subheads (h1 to h3) and
+            // display text (.font-display).
+            '.label, .subhead, .font-serif, h1, h2, h3, .font-display, [class*="text-[0.8125rem]"]'
           )
         ).flatMap((el) =>
-          ["label", "subhead", "font-serif"]
-            .filter((c) => el.classList.contains(c))
-            .map((className) => {
-              const s = getComputedStyle(el);
-              return {
-                where: location.pathname,
-                className,
-                textTransform: s.textTransform,
-                letterSpacing: s.letterSpacing,
-                fontSize: s.fontSize,
-              };
-            })
+          [
+            ...["label", "subhead", "font-serif"].filter((c) =>
+              el.classList.contains(c)
+            ),
+            ...(/^H[1-3]$/.test(el.tagName) ? ["heading"] : []),
+            ...(el.classList.contains("font-display") ? ["display"] : []),
+            ...(el.className.toString().includes("text-[0.8125rem]") &&
+            !el.classList.contains("label")
+              ? ["label"]
+              : []),
+          ].map((className) => {
+            const s = getComputedStyle(el);
+            return {
+              where: location.pathname,
+              className,
+              textTransform: s.textTransform,
+              letterSpacing: s.letterSpacing,
+              fontSize: s.fontSize,
+            };
+          })
         )
       );
 
@@ -2521,7 +2534,12 @@ test.describe("Range design system", () => {
           document.querySelectorAll<HTMLElement>(
             `${sel} :is(a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"]))`
           )
-        );
+          // A control that is not rendered (display: none, or hidden by a
+          // breakpoint or the hidden attribute, as the plates' phone and
+          // desktop variants are) cannot take focus, so it has no ring to
+          // check. Opacity and visibility are not tested here: a control at
+          // opacity 0 is still caught as not painted.
+        ).filter((el) => el.checkVisibility());
         const out = [];
         for (const el of focusable) {
           el.focus();
