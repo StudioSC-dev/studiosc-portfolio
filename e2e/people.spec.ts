@@ -34,7 +34,12 @@ import { detectCards } from "./support/cards";
 import { changedByPr, git, prRange, ROOT, type PrRange } from "./support/git";
 import { HOME_ROUTE } from "./support/home";
 import { stubVercelInsights } from "./support/page";
-import { BUDGET_ROUTES, baselineProblems, firstLoadJs } from "./support/perf";
+import {
+  BUDGET_ROUTES,
+  baselineProblems,
+  firstLoadJs,
+  recordCeiling,
+} from "./support/perf";
 
 /**
  * PRV-8: the photo pipeline, "The two of us" on the new home and /about, the
@@ -405,7 +410,7 @@ test("CV hidden until ready", async ({ page, request }, testInfo) => {
   try {
     const result = build(present);
     expect(result.status, result.output.slice(-3000)).toBe(0);
-    for (const route of ["about", "preview/home"]) {
+    for (const route of ["about", "index"]) {
       const html = builtHtml(present, route);
       const seth = panelHtml(html, "seth");
       const christine = panelHtml(html, "christine");
@@ -1687,7 +1692,7 @@ test("JS baseline records measured bytes", async ({
   expect(baseline.original).toEqual(before.original);
   for (const route of BUDGET_ROUTES)
     expect(baseline.current[route], route).toBeLessThanOrEqual(
-      before.current[route]
+      recordCeiling(base, route, before.current[route])
     );
   // Each route's `current` is exactly the first-load JS this build measures.
   expect(measuredNow).toEqual(baseline.current);

@@ -33,8 +33,8 @@ import { HOME_ROUTE } from "./support/home";
 import { stubVercelInsights } from "./support/page";
 
 /**
- * PRV-6: the Tally & Trace, Sites and Testing plates, at /preview/home while
- * `rangeHome` is off. Boards: range-light-desktop (1440), range-phone (390).
+ * PRV-6: the Tally & Trace, Sites and Testing plates, at / (the home
+ * since PRV-11). Boards: range-light-desktop (1440), range-phone (390).
  */
 
 const SIZES = {
@@ -822,6 +822,15 @@ test("static, phone-fit, small", async ({
     const context = await browser.newContext({ baseURL });
     const p = await context.newPage();
     await stubVercelInsights(p);
+    // The router prefetches the pages the layout links to. Since PRV-11 the
+    // baseline page links to "/", which is the Range home, so its prefetch would
+    // load the Range chunks into the baseline and hide them from the count.
+    // Aborting prefetch requests keeps the baseline to what the page itself runs.
+    await p.route("**/*", (route) =>
+      route.request().headers()["next-router-prefetch"]
+        ? route.abort()
+        : route.fallback()
+    );
     const urls = new Set<string>();
     p.on("requestfinished", (r) => {
       if (r.resourceType() === "script" && r.url().includes("/_next/"))
@@ -979,7 +988,7 @@ test("PRV-6 fidelity rows", async ({ browser }, testInfo) => {
   expect(mine.map((r) => r.id)).toEqual(INTERIOR_ROWS);
   for (const row of mine) {
     expect(row.built).toBe(true);
-    expect(row.route).toBe("/preview/home");
+    expect(row.route).toBe("/");
   }
   expect(JSON.parse(read(MERGED))).toContain("PRV-6");
 
