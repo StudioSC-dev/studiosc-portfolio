@@ -99,16 +99,6 @@ function read(file: string): string {
 // ---------------------------------------------------------------------------
 // AC1
 
-// Pin how text is rasterised. Glyph edges depend on the host's font
-// hinting, which differs between machines and moves 3% to 8% of the pixels
-// of a text-dense page; the committed after shots (docs/perf/after) are
-// drawn with full hinting and no LCD text, so the comparison asks for that.
-test.use({
-  launchOptions: {
-    args: ["--font-render-hinting=full", "--disable-lcd-text"],
-  },
-});
-
 test.describe("tells", () => {
   test("no framer", () => {
     const pkg = JSON.parse(read("package.json")) as {
@@ -1602,7 +1592,7 @@ test.describe("tells", () => {
   // AC6
 
   test("after shots are complete", async ({
-    browser,
+    playwright,
     browserName,
   }, testInfo) => {
     chromiumOnly(browserName);
@@ -1656,91 +1646,105 @@ test.describe("tells", () => {
         description: "this run does not change the after shots",
       });
     }
-    for (const view of VIEWS) {
-      const context = await browser.newContext({
-        viewport: { width: view.width, height: view.height },
-        colorScheme: "light",
-        reducedMotion: "reduce",
-        deviceScaleFactor: 1,
-      });
-      const page = await context.newPage();
-      await stubVercelInsights(page);
-      for (const [name, route] of SHOTS) {
-        await page.goto(route, { waitUntil: "networkidle" });
-        await page.evaluate(() => document.fonts.ready);
-        await page.waitForTimeout(500);
-        for (const full of [false, true]) {
-          const file = `docs/perf/after/${name}-${view.name}${full ? "-full" : ""}.png`;
-          const got = dims(file);
-          if (!got) {
-            problems.push(`${file}: missing, or not a whole PNG`);
-            continue;
-          }
-          const bytes = readFileSync(path.join(ROOT, file));
-          // Decodes in a browser, at the size its header says.
-          const decoded = await page.evaluate(async (b64) => {
-            const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-            const bitmap = await createImageBitmap(
-              new Blob([raw], { type: "image/png" })
-            );
-            return [bitmap.width, bitmap.height];
-          }, bytes.toString("base64"));
-          if (decoded[0] !== got[0] || decoded[1] !== got[1]) {
-            problems.push(`${file}: does not decode at ${got}`);
-          }
-          if (got[0] !== view.width || (!full && got[1] !== view.height)) {
-            problems.push(
-              `${file}: is ${got}, not ${view.width}x${view.height}`
-            );
-          }
-          if (!bound) continue;
-          // The route's own capture, now, at the same code: the same size,
-          // and the same picture within a small drift.
-          const fresh = await page.screenshot({
-            fullPage: full,
-            scale: "css",
-            mask: [page.locator("img, picture, video")],
-          });
-          const differing = await page.evaluate(
-            async ([a, b]) => {
-              const load = async (b64: string) => {
-                const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-                return createImageBitmap(
-                  new Blob([raw], { type: "image/png" })
-                );
-              };
-              const [x, y] = [await load(a), await load(b)];
-              if (x.width !== y.width || x.height !== y.height) return 1;
-              const pixels = (bm: ImageBitmap) => {
-                const canvas = new OffscreenCanvas(bm.width, bm.height);
-                const ctx = canvas.getContext("2d")!;
-                ctx.drawImage(bm, 0, 0);
-                return ctx.getImageData(0, 0, bm.width, bm.height).data;
-              };
-              const [p, q] = [pixels(x), pixels(y)];
-              let n = 0;
-              for (let i = 0; i < p.length; i += 4) {
-                if (
-                  Math.abs(p[i] - q[i]) +
-                    Math.abs(p[i + 1] - q[i + 1]) +
-                    Math.abs(p[i + 2] - q[i + 2]) >
-                  48
-                ) {
-                  n++;
+    // Pin how text is rasterised. Glyph edges depend on the host's font
+    // hinting, which differs between machines and moves 3% to 8% of the
+    // pixels of a text-dense page; the committed shots were drawn with full
+    // hinting and no LCD text, so this browser asks for that. It is launched
+    // here, in Chromium only, because the other engines refuse these flags.
+    const browser = await playwright.chromium.launch({
+      args: ["--font-render-hinting=full", "--disable-lcd-text"],
+    });
+    try {
+      for (const view of VIEWS) {
+        const context = await browser.newContext({
+          viewport: { width: view.width, height: view.height },
+          colorScheme: "light",
+          reducedMotion: "reduce",
+          deviceScaleFactor: 1,
+        });
+        const page = await context.newPage();
+        await stubVercelInsights(page);
+        for (const [name, route] of SHOTS) {
+          await page.goto(route, { waitUntil: "networkidle" });
+          await page.evaluate(() => document.fonts.ready);
+          await page.waitForTimeout(500);
+          for (const full of [false, true]) {
+            const file = `docs/perf/after/${name}-${view.name}${full ? "-full" : ""}.png`;
+            const got = dims(file);
+            if (!got) {
+              problems.push(`${file}: missing, or not a whole PNG`);
+              continue;
+            }
+            const bytes = readFileSync(path.join(ROOT, file));
+            // Decodes in a browser, at the size its header says.
+            const decoded = await page.evaluate(async (b64) => {
+              const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+              const bitmap = await createImageBitmap(
+                new Blob([raw], { type: "image/png" })
+              );
+              return [bitmap.width, bitmap.height];
+            }, bytes.toString("base64"));
+            if (decoded[0] !== got[0] || decoded[1] !== got[1]) {
+              problems.push(`${file}: does not decode at ${got}`);
+            }
+            if (got[0] !== view.width || (!full && got[1] !== view.height)) {
+              problems.push(
+                `${file}: is ${got}, not ${view.width}x${view.height}`
+              );
+            }
+            if (!bound) continue;
+            // The route's own capture, now, at the same code: the same size,
+            // and the same picture within a small drift.
+            const fresh = await page.screenshot({
+              fullPage: full,
+              scale: "css",
+              mask: [page.locator("img, picture, video")],
+            });
+            const differing = await page.evaluate(
+              async ([a, b]) => {
+                const load = async (b64: string) => {
+                  const raw = Uint8Array.from(atob(b64), (c) =>
+                    c.charCodeAt(0)
+                  );
+                  return createImageBitmap(
+                    new Blob([raw], { type: "image/png" })
+                  );
+                };
+                const [x, y] = [await load(a), await load(b)];
+                if (x.width !== y.width || x.height !== y.height) return 1;
+                const pixels = (bm: ImageBitmap) => {
+                  const canvas = new OffscreenCanvas(bm.width, bm.height);
+                  const ctx = canvas.getContext("2d")!;
+                  ctx.drawImage(bm, 0, 0);
+                  return ctx.getImageData(0, 0, bm.width, bm.height).data;
+                };
+                const [p, q] = [pixels(x), pixels(y)];
+                let n = 0;
+                for (let i = 0; i < p.length; i += 4) {
+                  if (
+                    Math.abs(p[i] - q[i]) +
+                      Math.abs(p[i + 1] - q[i + 1]) +
+                      Math.abs(p[i + 2] - q[i + 2]) >
+                    48
+                  ) {
+                    n++;
+                  }
                 }
-              }
-              return n / (p.length / 4);
-            },
-            [bytes.toString("base64"), fresh.toString("base64")]
-          );
-          if (differing > 0.03) {
-            problems.push(
-              `${file}: ${(100 * differing).toFixed(1)}% of its pixels differ from the capture of ${route}`
+                return n / (p.length / 4);
+              },
+              [bytes.toString("base64"), fresh.toString("base64")]
             );
+            if (differing > 0.03) {
+              problems.push(
+                `${file}: ${(100 * differing).toFixed(1)}% of its pixels differ from the capture of ${route}`
+              );
+            }
           }
         }
+        await context.close();
       }
-      await context.close();
+    } finally {
+      await browser.close();
     }
     expect(problems).toEqual([]);
   });
