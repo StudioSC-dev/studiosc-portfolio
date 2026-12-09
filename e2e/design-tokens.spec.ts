@@ -2148,6 +2148,13 @@ test.describe("Range design system", () => {
 
     // Fixture fragments on `/`: each fragment computes to its face, and each
     // face stays within 40 KiB unless an owner-accepted deviation covers it.
+    // The home now renders Manrope fragments itself, and this page has loaded
+    // it already (earlier routes), so it is read with the cache off: the
+    // bytes are what the files weigh, not a cached zero.
+    const cold = await page.context().newCDPSession(page);
+    await cold.send("Network.enable");
+    await cold.send("Network.clearBrowserCache");
+    await cold.send("Network.setCacheDisabled", { cacheDisabled: true });
     const fragmentWatch = watchFonts(page);
     await page.goto("/");
     await inject(page, FRAGMENT_FIXTURES);
@@ -2179,6 +2186,7 @@ test.describe("Range design system", () => {
       }
     }
     const withFragments = await fragmentWatch();
+    await cold.detach();
     // The fragment faces are self-hosted from PRV-26 on, so their bytes are
     // the ones PRV-26 recorded, not the Google files PRV-2 recorded. PRV-32
     // rebuilt the IBM Plex Sans cut, so its bytes are the committed file's.
