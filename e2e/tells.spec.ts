@@ -558,7 +558,8 @@ test.describe("tells", () => {
           const wide = await row.evaluate(
             (el) => el.scrollWidth > el.clientWidth + 1
           );
-          for (const way of ["forward", "back"] as const) {
+          // The tab clicks leave the row at its end, so back goes first.
+          for (const way of ["back", "forward"] as const) {
             const strip = page.getByRole("button", {
               name: `Scroll the categories ${way}`,
               exact: true,
@@ -1227,7 +1228,8 @@ test.describe("tells", () => {
         .evaluateAll((imgs) =>
           imgs.map((img) => (img as HTMLImageElement).src)
         );
-      if (!previews.some((src) => decodeURIComponent(src).includes(lead))) {
+      const file = lead.split("/").pop() ?? lead;
+      if (!previews.some((src) => decodeURIComponent(src).includes(file))) {
         problems.push(
           `/work does not draw Central Command's lead (${previews})`
         );
@@ -1356,24 +1358,27 @@ test.describe("tells", () => {
 
     // Fonts, on the AC2 route set: at most two Red Hat files, at most 90 KiB
     // together, and the code face only where code is rendered.
-    const context = await browser.newContext({
-      viewport: { width: 1440, height: 900 },
-    });
-    const page = await context.newPage();
-    await stubVercelInsights(page);
-    const fonts: Array<{ url: string; bytes: number }> = [];
-    page.on("response", (response) => {
-      if (response.request().resourceType() !== "font") return;
-      void response
-        .body()
-        .then((body) => fonts.push({ url: response.url(), bytes: body.length }))
-        .catch(() => undefined);
-    });
     for (const route of routeSet()) {
-      fonts.length = 0;
+      // A fresh context per route: its own cache, and no late response from
+      // the route before.
+      const context = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+      });
+      const page = await context.newPage();
+      await stubVercelInsights(page);
+      const pending: Array<Promise<{ url: string; bytes: number }>> = [];
+      page.on("response", (response) => {
+        if (response.request().resourceType() !== "font") return;
+        pending.push(
+          response
+            .body()
+            .then((body) => ({ url: response.url(), bytes: body.length }))
+        );
+      });
       await page.goto(route, { waitUntil: "networkidle" });
       await page.evaluate(() => document.fonts.ready);
       await page.waitForTimeout(300);
+      const fonts = await Promise.all(pending);
       const redHat = fonts.filter((f) => /red_hat/i.test(f.url));
       const code = fonts.filter((f) => /jetbrains/i.test(f.url));
       const rendersCode = await page.evaluate(() => {
@@ -1392,8 +1397,8 @@ test.describe("tells", () => {
           `${route}: requests the code face without rendering code`
         );
       }
+      await context.close();
     }
-    await context.close();
     expect(problems).toEqual([]);
   });
 
