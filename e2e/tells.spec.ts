@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { Locator } from "@playwright/test";
 import { expect } from "@playwright/test";
@@ -6,6 +6,10 @@ import { test } from "./support/test";
 import { detectCards } from "./support/cards";
 import { baseSha, git, gitOk, prRange, ROOT } from "./support/git";
 import { stubVercelInsights } from "./support/page";
+import { BUDGET_ROUTES, firstLoadJs } from "./support/perf";
+import { checkSite } from "../scripts/boards/check";
+import { describe as describeFailure } from "../scripts/boards/compare";
+import { readJson, type Sections } from "../scripts/boards/model";
 import { STATUSES, STATUS_KEYS } from "../lib/statuses";
 
 /**
@@ -1290,6 +1294,360 @@ test.describe("tells", () => {
           }
         }
       }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  // -------------------------------------------------------------------------
+  // AC4
+
+  test("JS and fonts", async ({ browser, baseURL, browserName }) => {
+    chromiumOnly(browserName);
+    test.setTimeout(600_000);
+    const baseline = JSON.parse(read("e2e/fixtures/perf-baseline.json")) as {
+      original: Record<string, number>;
+      current: Record<string, number>;
+    };
+    const problems: string[] = [];
+
+    // Home transfers at most 75% of its original bytes.
+    if (baseline.current["/"] > 0.75 * baseline.original["/"]) {
+      problems.push(
+        `home's current ${baseline.current["/"]} bytes is ${(
+          (100 * baseline.current["/"]) /
+          baseline.original["/"]
+        ).toFixed(1)}% of its original ${baseline.original["/"]}, above 75%`
+      );
+    }
+    // Each current is the final measurement, and at most the fixed original.
+    for (const route of BUDGET_ROUTES) {
+      const measured = await firstLoadJs(browser, baseURL!, route);
+      if (measured.status !== 200)
+        problems.push(`${route}: ${measured.status}`);
+      if (baseline.current[route] !== measured.bytes) {
+        problems.push(
+          `${route}: current ${baseline.current[route]} is not the measured ${measured.bytes}`
+        );
+      }
+      if (baseline.current[route] > baseline.original[route]) {
+        problems.push(`${route}: current is above original`);
+      }
+    }
+    // In PRV-18's own PR: original is the base's, and current never rose.
+    const range = prRange();
+    if (
+      range &&
+      !gitOk(["cat-file", "-e", `${range.base}:e2e/tells.spec.ts`])
+    ) {
+      const atRange = JSON.parse(
+        git(["show", `${range.base}:e2e/fixtures/perf-baseline.json`])
+      ) as typeof baseline;
+      if (
+        JSON.stringify(atRange.original) !== JSON.stringify(baseline.original)
+      ) {
+        problems.push("original differs from the PR base");
+      }
+      for (const route of BUDGET_ROUTES) {
+        if (baseline.current[route] > atRange.current[route]) {
+          problems.push(`${route}: current is above the PR base's`);
+        }
+      }
+    }
+
+    // Fonts, on the AC2 route set: at most two Red Hat files, at most 90 KiB
+    // together, and the code face only where code is rendered.
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+    });
+    const page = await context.newPage();
+    await stubVercelInsights(page);
+    const fonts: Array<{ url: string; bytes: number }> = [];
+    page.on("response", (response) => {
+      if (response.request().resourceType() !== "font") return;
+      void response
+        .body()
+        .then((body) => fonts.push({ url: response.url(), bytes: body.length }))
+        .catch(() => undefined);
+    });
+    for (const route of routeSet()) {
+      fonts.length = 0;
+      await page.goto(route, { waitUntil: "networkidle" });
+      await page.evaluate(() => document.fonts.ready);
+      await page.waitForTimeout(300);
+      const redHat = fonts.filter((f) => /red_hat/i.test(f.url));
+      const code = fonts.filter((f) => /jetbrains/i.test(f.url));
+      const rendersCode = await page.evaluate(() => {
+        const el = document.querySelector("pre, code, kbd, samp");
+        return !!el && el.checkVisibility({ checkVisibilityCSS: true });
+      });
+      const total = redHat.reduce((sum, f) => sum + f.bytes, 0);
+      if (redHat.length > 2) {
+        problems.push(`${route}: ${redHat.length} Red Hat files`);
+      }
+      if (total > 90 * 1024) {
+        problems.push(`${route}: Red Hat files total ${total} bytes`);
+      }
+      if (code.length && !rendersCode) {
+        problems.push(
+          `${route}: requests the code face without rendering code`
+        );
+      }
+    }
+    await context.close();
+    expect(problems).toEqual([]);
+  });
+
+  // -------------------------------------------------------------------------
+  // AC5
+
+  test("Lighthouse budget at the measured sha", async ({
+    browserName,
+  }, testInfo) => {
+    chromiumOnly(browserName);
+    interface Metrics {
+      perf: number;
+      a11y: number;
+      lcp_ms: number;
+      cls: number;
+    }
+    const record = JSON.parse(read("docs/perf/after.json")) as {
+      measured_sha: string;
+      lighthouse_version: string;
+      routes: Record<string, { runs: Metrics[]; median: Metrics }>;
+    };
+    const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[1];
+    const problems: string[] = [];
+    if (!/^[0-9a-f]{40}$/.test(record.measured_sha)) {
+      problems.push("measured_sha is not a full commit id");
+    }
+    if (!record.lighthouse_version) problems.push("no Lighthouse version");
+    const required = [...BUDGET_ROUTES, "/seth", "/christine"];
+    for (const route of required) {
+      const entry = record.routes[route];
+      if (!entry) {
+        problems.push(`${route}: no entry`);
+        continue;
+      }
+      const keys = ["perf", "a11y", "lcp_ms", "cls"] as const;
+      if (entry.runs.length !== 3) {
+        problems.push(`${route}: ${entry.runs.length} runs, not 3`);
+        continue;
+      }
+      if (
+        entry.runs.some((run) =>
+          keys.some(
+            (k) => typeof run[k] !== "number" || !Number.isFinite(run[k])
+          )
+        )
+      ) {
+        problems.push(`${route}: a run lacks a finite value`);
+        continue;
+      }
+      const med = Object.fromEntries(
+        keys.map((k) => [k, median(entry.runs.map((r) => r[k]))])
+      ) as unknown as Metrics;
+      for (const k of keys) {
+        if (entry.median[k] !== med[k]) {
+          problems.push(
+            `${route}: stored ${k} median ${entry.median[k]}, runs give ${med[k]}`
+          );
+        }
+      }
+      if (med.perf < 90) problems.push(`${route}: perf ${med.perf} < 90`);
+      if (med.a11y !== 100)
+        problems.push(`${route}: a11y ${med.a11y} is not 100`);
+      if (med.lcp_ms > 3800)
+        problems.push(`${route}: LCP ${med.lcp_ms} ms > 3.8 s`);
+      if (med.cls > 0.01) problems.push(`${route}: CLS ${med.cls} > 0.01`);
+    }
+    // Bound to the PR head: measured_sha is its ancestor, no app code changed
+    // since, and the dependencies are the same. Any other run checks the
+    // thresholds only.
+    const range = prRange();
+    if (range && /^[0-9a-f]{40}$/.test(record.measured_sha)) {
+      if (
+        !gitOk(["merge-base", "--is-ancestor", record.measured_sha, range.head])
+      ) {
+        problems.push("measured_sha is not an ancestor of the PR head");
+      } else {
+        const changed = git([
+          "diff",
+          "--name-only",
+          record.measured_sha,
+          range.head,
+        ])
+          .split("\n")
+          .filter(Boolean)
+          .filter(
+            (f) =>
+              /^(?:app|components|content|lib|public)\//.test(f) ||
+              f === "package.json" ||
+              f === "package-lock.json"
+          );
+        if (changed.length) {
+          problems.push(`changed since measured_sha: ${changed.join(", ")}`);
+        }
+      }
+    } else {
+      testInfo.annotations.push({
+        type: "not bound",
+        description: "no PR head: the thresholds only",
+      });
+    }
+    expect(problems).toEqual([]);
+  });
+
+  // -------------------------------------------------------------------------
+  // AC6
+
+  test("after shots are complete", async ({
+    browser,
+    baseURL,
+    browserName,
+  }) => {
+    chromiumOnly(browserName);
+    test.setTimeout(600_000);
+    const SHOTS: Array<[string, string]> = [
+      ["home", "/"],
+      ["about", "/about"],
+      ["work", "/work"],
+      ["case-tt", "/work/tallyandtrace"],
+      ["case-cc", "/work/central-command"],
+      ["blog", "/blog"],
+      ["post-perf", "/blog/tallyandtrace-performance"],
+      ["contact", "/contact"],
+      ["404", UNKNOWN_URL],
+    ];
+    const VIEWS = [
+      { name: "desktop", width: 1440, height: 900 },
+      { name: "phone", width: 390, height: 844 },
+    ] as const;
+    const problems: string[] = [];
+    const dims = (file: string): [number, number] | null => {
+      if (!existsSync(path.join(ROOT, file))) return null;
+      const png = readFileSync(path.join(ROOT, file));
+      if (
+        png.length < 33 ||
+        png.readUInt32BE(0) !== 0x89504e47 ||
+        png.toString("ascii", 12, 16) !== "IHDR" ||
+        png.toString("ascii", png.length - 8, png.length - 4) !== "IEND"
+      ) {
+        return null;
+      }
+      return [png.readUInt32BE(16), png.readUInt32BE(20)];
+    };
+    for (const view of VIEWS) {
+      const context = await browser.newContext({
+        viewport: { width: view.width, height: view.height },
+        colorScheme: "light",
+        reducedMotion: "reduce",
+        deviceScaleFactor: 1,
+      });
+      const page = await context.newPage();
+      await stubVercelInsights(page);
+      for (const [name, route] of SHOTS) {
+        await page.goto(route, { waitUntil: "networkidle" });
+        await page.evaluate(() => document.fonts.ready);
+        await page.waitForTimeout(500);
+        for (const full of [false, true]) {
+          const file = `docs/perf/after/${name}-${view.name}${full ? "-full" : ""}.png`;
+          const got = dims(file);
+          if (!got) {
+            problems.push(`${file}: missing, or not a whole PNG`);
+            continue;
+          }
+          // Decodes in a browser, at the size its header says.
+          const decoded = await page.evaluate(
+            async (b64) => {
+              const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+              const bitmap = await createImageBitmap(
+                new Blob([bytes], { type: "image/png" })
+              );
+              return [bitmap.width, bitmap.height];
+            },
+            readFileSync(path.join(ROOT, file)).toString("base64")
+          );
+          if (decoded[0] !== got[0] || decoded[1] !== got[1]) {
+            problems.push(`${file}: does not decode at ${got}`);
+          }
+          // The size the capture gives now, at the same code.
+          const fresh = await page.screenshot({
+            fullPage: full,
+            scale: "css",
+            mask: [page.locator("img, picture, video")],
+          });
+          const want: [number, number] = [
+            fresh.readUInt32BE(16),
+            fresh.readUInt32BE(20),
+          ];
+          if (!full && (want[0] !== view.width || want[1] !== view.height)) {
+            problems.push(
+              `${file}: capture is ${want}, not ${view.width}x${view.height}`
+            );
+          }
+          if (got[0] !== want[0] || got[1] !== want[1]) {
+            problems.push(`${file}: is ${got}, the capture is ${want}`);
+          }
+        }
+      }
+      await context.close();
+    }
+    void baseURL;
+    expect(problems).toEqual([]);
+  });
+
+  // -------------------------------------------------------------------------
+  // AC7
+
+  test("final pass at the candidate head", async ({
+    browser,
+    baseURL,
+    browserName,
+  }) => {
+    chromiumOnly(browserName);
+    test.setTimeout(60 * 60_000);
+    const dir = path.resolve("docs/boards");
+    const sections = readJson<Sections>(path.join(dir, "sections.json"));
+    const problems: string[] = [];
+    const built = sections.rows.filter((r) => r.built).map((r) => r.id);
+    // Every page with a page board, and the chrome and home, has built rows.
+    const required = [
+      "home",
+      "seth",
+      "christine",
+      "404",
+      "about",
+      "work",
+      "blog-work",
+      "blog-life",
+      "post-work",
+      "post-life",
+      "case",
+      "contact",
+    ];
+    for (const group of required) {
+      if (!built.some((id) => id.startsWith(`${group}/`))) {
+        problems.push(`no built row for ${group}`);
+      }
+    }
+    // The fidelity check itself, at this head: every comparison, both widths
+    // and both themes, with only accepted, unexpired deviations let through.
+    const result = await checkSite({ dir, baseURL: baseURL!, browser });
+    for (const group of required) {
+      for (const width of ["1440", "390"]) {
+        for (const theme of ["light", "dark"]) {
+          const hit = result.checked.some((c) => {
+            const [row, , w, t] = c.split(" ");
+            return row.startsWith(`${group}/`) && w === width && t === theme;
+          });
+          if (!hit && built.some((id) => id.startsWith(`${group}/`))) {
+            problems.push(`${group}: no comparison at ${width} ${theme}`);
+          }
+        }
+      }
+    }
+    for (const failure of result.failures) {
+      problems.push(describeFailure(failure));
     }
     expect(problems).toEqual([]);
   });
