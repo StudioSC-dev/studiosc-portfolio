@@ -4,7 +4,7 @@ import type { Locator } from "@playwright/test";
 import { expect } from "@playwright/test";
 import { test } from "./support/test";
 import { detectCards } from "./support/cards";
-import { baseSha, git, gitOk, prRange, ROOT } from "./support/git";
+import { baseSha, changedByPr, git, gitOk, prRange, ROOT } from "./support/git";
 import { stubVercelInsights } from "./support/page";
 import { BUDGET_ROUTES, firstLoadJs } from "./support/perf";
 import { checkSite } from "../scripts/boards/check";
@@ -44,6 +44,44 @@ function routeSet(): string[] {
 
 function chromiumOnly(name: string): void {
   test.skip(name !== "chromium", "PRV-18's scans run in Chromium only");
+}
+
+/**
+ * PRV-18's own PR: a pull request whose base does not hold this file yet. A
+ * later PR's base holds it, and a push build has no PR, so the checks that
+ * judge PRV-18's own results do not run there.
+ */
+function ownRange(): { base: string; head: string } | null {
+  const range = prRange();
+  if (!range) return null;
+  return gitOk(["cat-file", "-e", `${range.base}:e2e/tells.spec.ts`])
+    ? null
+    : range;
+}
+
+/**
+ * Why a record bound to `sha` does not describe `head`: it must be an
+ * ancestor, with no change under app, components, content, lib or public, and
+ * none to package.json or package-lock.json, since. Empty when bound.
+ */
+function unboundReason(sha: string, head: string): string {
+  if (!/^[0-9a-f]{40}$/.test(sha))
+    return "measured_sha is not a full commit id";
+  if (!gitOk(["merge-base", "--is-ancestor", sha, head])) {
+    return "measured_sha is not an ancestor of the PR head";
+  }
+  const changed = git(["diff", "--name-only", sha, head])
+    .split("\n")
+    .filter(Boolean)
+    .filter(
+      (f) =>
+        /^(?:app|components|content|lib|public)\//.test(f) ||
+        f === "package.json" ||
+        f === "package-lock.json"
+    );
+  return changed.length
+    ? `changed since measured_sha: ${changed.join(", ")}`
+    : "";
 }
 
 function read(file: string): string {
@@ -283,13 +321,20 @@ test.describe("tells", () => {
               const text = (el.textContent ?? "").trim().slice(0, 30);
               return `${el.tagName.toLowerCase()}${id}${cls}${text ? ` "${text}"` : ""}`;
             };
-            const out: string[] = [];
+            // A description is stacked only when every image it names, under
+            // every such parent, is absolutely positioned.
+            const stacked = new Set<string>();
+            const inflow = new Set<string>();
             for (const img of document.querySelectorAll("img")) {
-              if (getComputedStyle(img).position !== "absolute") continue;
               const parent = img.parentElement;
-              if (parent) out.push(`${describe(parent)} > ${describe(img)}`);
+              if (!parent) continue;
+              const key = `${describe(parent)} > ${describe(img)}`;
+              (getComputedStyle(img).position === "absolute"
+                ? stacked
+                : inflow
+              ).add(key);
             }
-            return out;
+            return [...stacked].filter((key) => !inflow.has(key));
           })
         );
         for (const [rule, list] of Object.entries(found)) {
@@ -427,8 +472,10 @@ test.describe("tells", () => {
       ): Promise<void> => {
         await drain();
         await action();
-        const early = await frames();
+        // The destination is read as soon as the action returns, before any
+        // frame is waited for.
         const wrong = destination ? await destination() : undefined;
+        const early = await frames();
         if (wrong) problems.push(`${where}: ${wrong}`);
         await page.waitForTimeout(settle);
         const late = await later();
@@ -680,8 +727,10 @@ test.describe("tells", () => {
               }
             );
           };
-          await step("Next photo", 1);
+          // The board's sequences from photo 1: Previous wraps to the last
+          // photo, then Next runs round every photo in turn.
           await step("Previous photo", -1);
+          for (let i = 0; i < photos; i++) await step("Next photo", 1);
           for (let i = 0; i < photos; i++) {
             await observe(
               `${where} (gallery ${g + 1}: photo ${i + 1})`,
@@ -721,8 +770,8 @@ test.describe("tells", () => {
             ];
           };
           for (const name of [
-            "Next photo of Holly",
             "Previous photo of Holly",
+            "Next photo of Holly",
             "Give Holly a treat",
           ]) {
             const control = page.getByRole("button", { name, exact: true });
@@ -933,6 +982,20 @@ test.describe("tells", () => {
           return JSON.stringify({ ...rest, dependencies: kept });
         };
         if (root(before) !== root(after)) bad("changes the root entry");
+      } else if (file === "e2e/outcomes.spec.ts") {
+        // Only the dependency check's gate: it runs in PRV-23's own PR.
+        const { added, removed } = lines(file);
+        if (
+          removed.some(
+            (l) =>
+              !/^\s*(?:\/\/ No dependency or service is added\.|const range = prRange\(\);)\s*$/.test(
+                l
+              )
+          ) ||
+          !added.some((l) => /ownPr\(\)/.test(l))
+        ) {
+          bad("may only gate the dependency check to PRV-23's own PR");
+        }
       } else if (file === "components/ui/LinkedInIcon.tsx") {
         if (status !== "D") bad("may only be deleted");
       } else if (file === "app/globals.css") {
@@ -1189,6 +1252,9 @@ test.describe("tells", () => {
     const stylesheet = headText("app/globals.css");
     for (const token of tokens) {
       if (new RegExp(`--${token}\\s*:`).test(stylesheet)) continue;
+      if (new RegExp(`var\\(--${token}\\)`).test(stylesheet)) {
+        problems.push(`var(--${token}) is still used in app/globals.css`);
+      }
       const refs = referencesAtHead(`var\\(--${token}\\)`);
       if (refs.length)
         problems.push(`var(--${token}) is still used in ${refs}`);
@@ -1264,12 +1330,32 @@ test.describe("tells", () => {
         (m) => resolve(m[1])
       );
     };
-    const regions: Array<[string, string[]]> = [
-      ["header", hrefsOf("PRIMARY_NAV")],
-      ["footer", hrefsOf("FOOTER_NAV")],
+    // The base's whole link inventory: the two nav arrays, plus the links the
+    // header and footer carry outside them (the wordmark's home link, the
+    // privacy link).
+    const literals = (file: string) =>
+      [...atBase(file).matchAll(/\bhref="(\/[^"]*)"/g)].map((m) => m[1]);
+    const primary = hrefsOf("PRIMARY_NAV");
+    const footerNav = hrefsOf("FOOTER_NAV");
+    const headerExtra = literals("components/layout/Header.tsx");
+    const footerExtra = literals("components/layout/Footer.tsx");
+    expect(primary.length).toBeGreaterThan(0);
+    expect(footerNav.length).toBeGreaterThan(0);
+    // Desktop header (drawn at this width), the phone menu (in the page even
+    // when closed) and the footer, each on its own.
+    const regions: Array<[string, string, string[], boolean]> = [
+      [
+        "desktop header",
+        'header nav[aria-label="Main"]:not(#phone-menu nav)',
+        primary,
+        true,
+      ],
+      ["phone menu", "#phone-menu", primary, false],
+      ["header", "header", headerExtra, false],
+      ["footer", "footer", [...footerNav, ...footerExtra], false],
     ];
-    for (const [, hrefs] of regions) expect(hrefs.length).toBeGreaterThan(0);
     await stubVercelInsights(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
     for (const url of fixture.urls) {
       const first = await request.get(url, { maxRedirects: 0 });
       const named = fixture.responses[url];
@@ -1289,12 +1375,13 @@ test.describe("tells", () => {
         problems.push(`${url}: ends at ${response?.status()}, not 200`);
         continue;
       }
-      for (const [region, hrefs] of regions) {
+      for (const [region, scope, hrefs, drawn] of regions) {
         for (const href of hrefs) {
-          if (
-            (await page.locator(`${region} a[href="${href}"]`).count()) === 0
-          ) {
+          const link = page.locator(`${scope} a[href="${href}"]`);
+          if ((await link.count()) === 0) {
             problems.push(`${url}: the ${region} lost its link to ${href}`);
+          } else if (drawn && !(await link.first().isVisible())) {
+            problems.push(`${url}: the ${region} does not show ${href}`);
           }
         }
       }
@@ -1307,44 +1394,45 @@ test.describe("tells", () => {
 
   test("JS and fonts", async ({ browser, baseURL, browserName }) => {
     chromiumOnly(browserName);
-    test.setTimeout(600_000);
+    test.setTimeout(900_000);
     const baseline = JSON.parse(read("e2e/fixtures/perf-baseline.json")) as {
       original: Record<string, number>;
       current: Record<string, number>;
     };
     const problems: string[] = [];
 
-    // Home transfers at most 75% of its original bytes.
-    if (baseline.current["/"] > 0.75 * baseline.original["/"]) {
-      problems.push(
-        `home's current ${baseline.current["/"]} bytes is ${(
-          (100 * baseline.current["/"]) /
-          baseline.original["/"]
-        ).toFixed(1)}% of its original ${baseline.original["/"]}, above 75%`
-      );
-    }
-    // Each current is the final measurement, and at most the fixed original.
+    // Every run: no budget route's current is above its fixed original.
     for (const route of BUDGET_ROUTES) {
-      const measured = await firstLoadJs(browser, baseURL!, route);
-      if (measured.status !== 200)
-        problems.push(`${route}: ${measured.status}`);
-      if (baseline.current[route] !== measured.bytes) {
-        problems.push(
-          `${route}: current ${baseline.current[route]} is not the measured ${measured.bytes}`
-        );
-      }
       if (baseline.current[route] > baseline.original[route]) {
         problems.push(`${route}: current is above original`);
       }
     }
-    // In PRV-18's own PR: original is the base's, and current never rose.
-    const range = prRange();
-    if (
-      range &&
-      !gitOk(["cat-file", "-e", `${range.base}:e2e/tells.spec.ts`])
-    ) {
+    // PRV-18's own PR: the recorded result (owner, 2026-12-09: 82.2% of the
+    // original is accepted), each current equal to the bytes measured now, and
+    // neither original nor current moved up from the PR base.
+    const own = ownRange();
+    if (own) {
+      if (
+        baseline.original["/"] !== 276828 ||
+        baseline.current["/"] !== 227463
+      ) {
+        problems.push(
+          `home is ${baseline.original["/"]} to ${baseline.current["/"]} bytes, not the recorded 276828 to 227463`
+        );
+      }
+      for (const route of BUDGET_ROUTES) {
+        const measured = await firstLoadJs(browser, baseURL!, route);
+        if (measured.status !== 200) {
+          problems.push(`${route}: ${measured.status}`);
+        }
+        if (baseline.current[route] !== measured.bytes) {
+          problems.push(
+            `${route}: current ${baseline.current[route]} is not the measured ${measured.bytes}`
+          );
+        }
+      }
       const atRange = JSON.parse(
-        git(["show", `${range.base}:e2e/fixtures/perf-baseline.json`])
+        git(["show", `${own.base}:e2e/fixtures/perf-baseline.json`])
       ) as typeof baseline;
       if (
         JSON.stringify(atRange.original) !== JSON.stringify(baseline.original)
@@ -1358,54 +1446,58 @@ test.describe("tells", () => {
       }
     }
 
-    // Fonts, on the AC2 route set: at most two Red Hat files, at most 90 KiB
-    // together, and the code face only where code is rendered.
-    for (const route of routeSet()) {
-      // A fresh context per route: its own cache, and no late response from
-      // the route before.
-      const context = await browser.newContext({
-        viewport: { width: 1440, height: 900 },
-      });
-      const page = await context.newPage();
-      await stubVercelInsights(page);
-      const pending: Array<Promise<{ url: string; bytes: number }>> = [];
-      page.on("response", (response) => {
-        if (response.request().resourceType() !== "font") return;
-        pending.push(
-          response
-            .body()
-            .then((body) => ({ url: response.url(), bytes: body.length }))
+    // Fonts, on the AC2 route set at both widths: at most two Red Hat files,
+    // at most 90 KiB together, and the code face only where code is shown.
+    for (const width of [1440, 390]) {
+      for (const route of routeSet()) {
+        // A fresh context per route: its own cache, and no late response from
+        // the route before.
+        const context = await browser.newContext({
+          viewport: { width, height: width === 1440 ? 900 : 844 },
+        });
+        const page = await context.newPage();
+        await stubVercelInsights(page);
+        const pending: Array<Promise<{ url: string; bytes: number }>> = [];
+        page.on("response", (response) => {
+          if (response.request().resourceType() !== "font") return;
+          pending.push(
+            response
+              .body()
+              .then((body) => ({ url: response.url(), bytes: body.length }))
+          );
+        });
+        await page.goto(route, { waitUntil: "networkidle" });
+        await page.evaluate(() => document.fonts.ready);
+        await page.waitForTimeout(300);
+        // Files, not requests: with interception on, the browser's cache is
+        // off and a preloaded face is asked for twice.
+        const fonts = [
+          ...new Map(
+            (await Promise.all(pending)).map((f) => [f.url, f] as const)
+          ).values(),
+        ];
+        const redHat = fonts.filter((f) => /red_hat/i.test(f.url));
+        const code = fonts.filter((f) => /jetbrains/i.test(f.url));
+        const rendersCode = await page.evaluate(() =>
+          [...document.querySelectorAll("pre, code, kbd, samp")].some((el) =>
+            el.checkVisibility({ checkVisibilityCSS: true })
+          )
         );
-      });
-      await page.goto(route, { waitUntil: "networkidle" });
-      await page.evaluate(() => document.fonts.ready);
-      await page.waitForTimeout(300);
-      // Files, not requests: with interception on, the browser's cache is off
-      // and a preloaded face is asked for twice.
-      const fonts = [
-        ...new Map(
-          (await Promise.all(pending)).map((f) => [f.url, f] as const)
-        ).values(),
-      ];
-      const redHat = fonts.filter((f) => /red_hat/i.test(f.url));
-      const code = fonts.filter((f) => /jetbrains/i.test(f.url));
-      const rendersCode = await page.evaluate(() => {
-        const el = document.querySelector("pre, code, kbd, samp");
-        return !!el && el.checkVisibility({ checkVisibilityCSS: true });
-      });
-      const total = redHat.reduce((sum, f) => sum + f.bytes, 0);
-      if (redHat.length > 2) {
-        problems.push(`${route}: ${redHat.length} Red Hat files`);
+        const total = redHat.reduce((sum, f) => sum + f.bytes, 0);
+        const where = `${route} @${width}`;
+        if (redHat.length > 2) {
+          problems.push(`${where}: ${redHat.length} Red Hat files`);
+        }
+        if (total > 90 * 1024) {
+          problems.push(`${where}: Red Hat files total ${total} bytes`);
+        }
+        if (code.length && !rendersCode) {
+          problems.push(
+            `${where}: requests the code face without rendering code`
+          );
+        }
+        await context.close();
       }
-      if (total > 90 * 1024) {
-        problems.push(`${route}: Red Hat files total ${total} bytes`);
-      }
-      if (code.length && !rendersCode) {
-        problems.push(
-          `${route}: requests the code face without rendering code`
-        );
-      }
-      await context.close();
     }
     expect(problems).toEqual([]);
   });
@@ -1473,38 +1565,16 @@ test.describe("tells", () => {
         problems.push(`${route}: LCP ${med.lcp_ms} ms > 3.8 s`);
       if (med.cls > 0.01) problems.push(`${route}: CLS ${med.cls} > 0.01`);
     }
-    // Bound to the PR head: measured_sha is its ancestor, no app code changed
-    // since, and the dependencies are the same. Any other run checks the
-    // thresholds only.
+    // The thresholds hold on every run. The SHA binding applies only to a PR
+    // that changes the record (the epic's perf JSON rule).
     const range = prRange();
-    if (range && /^[0-9a-f]{40}$/.test(record.measured_sha)) {
-      if (
-        !gitOk(["merge-base", "--is-ancestor", record.measured_sha, range.head])
-      ) {
-        problems.push("measured_sha is not an ancestor of the PR head");
-      } else {
-        const changed = git([
-          "diff",
-          "--name-only",
-          record.measured_sha,
-          range.head,
-        ])
-          .split("\n")
-          .filter(Boolean)
-          .filter(
-            (f) =>
-              /^(?:app|components|content|lib|public)\//.test(f) ||
-              f === "package.json" ||
-              f === "package-lock.json"
-          );
-        if (changed.length) {
-          problems.push(`changed since measured_sha: ${changed.join(", ")}`);
-        }
-      }
+    if (range && changedByPr(range, "docs/perf/after.json")) {
+      const why = unboundReason(record.measured_sha, range.head);
+      if (why) problems.push(why);
     } else {
       testInfo.annotations.push({
         type: "not bound",
-        description: "no PR head: the thresholds only",
+        description: "this run does not change docs/perf/after.json",
       });
     }
     expect(problems).toEqual([]);
@@ -1515,11 +1585,10 @@ test.describe("tells", () => {
 
   test("after shots are complete", async ({
     browser,
-    baseURL,
     browserName,
-  }) => {
+  }, testInfo) => {
     chromiumOnly(browserName);
-    test.setTimeout(600_000);
+    test.setTimeout(900_000);
     const SHOTS: Array<[string, string]> = [
       ["home", "/"],
       ["about", "/about"],
@@ -1549,6 +1618,26 @@ test.describe("tells", () => {
       }
       return [png.readUInt32BE(16), png.readUInt32BE(20)];
     };
+    // Content is compared with a fresh capture only when this run changes the
+    // shots or the record, from a build bound to the recorded measured_sha: a
+    // later PR changes the pages, and these are the shots of one commit.
+    const range = prRange();
+    const record = JSON.parse(read("docs/perf/after.json")) as {
+      measured_sha: string;
+    };
+    const bound =
+      !!range &&
+      (changedByPr(range, "docs/perf/after.json") ||
+        changedByPr(range, "docs/perf/after"));
+    if (bound) {
+      const why = unboundReason(record.measured_sha, range!.head);
+      if (why) problems.push(why);
+    } else {
+      testInfo.annotations.push({
+        type: "not bound",
+        description: "this run does not change the after shots",
+      });
+    }
     for (const view of VIEWS) {
       const context = await browser.newContext({
         viewport: { width: view.width, height: view.height },
@@ -1569,43 +1658,72 @@ test.describe("tells", () => {
             problems.push(`${file}: missing, or not a whole PNG`);
             continue;
           }
+          const bytes = readFileSync(path.join(ROOT, file));
           // Decodes in a browser, at the size its header says.
-          const decoded = await page.evaluate(
-            async (b64) => {
-              const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-              const bitmap = await createImageBitmap(
-                new Blob([bytes], { type: "image/png" })
-              );
-              return [bitmap.width, bitmap.height];
-            },
-            readFileSync(path.join(ROOT, file)).toString("base64")
-          );
+          const decoded = await page.evaluate(async (b64) => {
+            const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+            const bitmap = await createImageBitmap(
+              new Blob([raw], { type: "image/png" })
+            );
+            return [bitmap.width, bitmap.height];
+          }, bytes.toString("base64"));
           if (decoded[0] !== got[0] || decoded[1] !== got[1]) {
             problems.push(`${file}: does not decode at ${got}`);
           }
-          // The size the capture gives now, at the same code.
+          if (got[0] !== view.width || (!full && got[1] !== view.height)) {
+            problems.push(
+              `${file}: is ${got}, not ${view.width}x${view.height}`
+            );
+          }
+          if (!bound) continue;
+          // The route's own capture, now, at the same code: the same size,
+          // and the same picture within a small drift.
           const fresh = await page.screenshot({
             fullPage: full,
             scale: "css",
             mask: [page.locator("img, picture, video")],
           });
-          const want: [number, number] = [
-            fresh.readUInt32BE(16),
-            fresh.readUInt32BE(20),
-          ];
-          if (!full && (want[0] !== view.width || want[1] !== view.height)) {
+          const differing = await page.evaluate(
+            async ([a, b]) => {
+              const load = async (b64: string) => {
+                const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+                return createImageBitmap(
+                  new Blob([raw], { type: "image/png" })
+                );
+              };
+              const [x, y] = [await load(a), await load(b)];
+              if (x.width !== y.width || x.height !== y.height) return 1;
+              const pixels = (bm: ImageBitmap) => {
+                const canvas = new OffscreenCanvas(bm.width, bm.height);
+                const ctx = canvas.getContext("2d")!;
+                ctx.drawImage(bm, 0, 0);
+                return ctx.getImageData(0, 0, bm.width, bm.height).data;
+              };
+              const [p, q] = [pixels(x), pixels(y)];
+              let n = 0;
+              for (let i = 0; i < p.length; i += 4) {
+                if (
+                  Math.abs(p[i] - q[i]) +
+                    Math.abs(p[i + 1] - q[i + 1]) +
+                    Math.abs(p[i + 2] - q[i + 2]) >
+                  48
+                ) {
+                  n++;
+                }
+              }
+              return n / (p.length / 4);
+            },
+            [bytes.toString("base64"), fresh.toString("base64")]
+          );
+          if (differing > 0.03) {
             problems.push(
-              `${file}: capture is ${want}, not ${view.width}x${view.height}`
+              `${file}: ${(100 * differing).toFixed(1)}% of its pixels differ from the capture of ${route}`
             );
-          }
-          if (got[0] !== want[0] || got[1] !== want[1]) {
-            problems.push(`${file}: is ${got}, the capture is ${want}`);
           }
         }
       }
       await context.close();
     }
-    void baseURL;
     expect(problems).toEqual([]);
   });
 
@@ -1618,6 +1736,9 @@ test.describe("tells", () => {
     browserName,
   }) => {
     chromiumOnly(browserName);
+    // PRV-18's merge candidate only: later PRs are held to the fidelity suite
+    // itself (e2e/fidelity.spec.ts).
+    test.skip(!ownRange(), "not PRV-18's PR");
     test.setTimeout(60 * 60_000);
     const dir = path.resolve("docs/boards");
     const sections = readJson<Sections>(path.join(dir, "sections.json"));
@@ -1625,6 +1746,7 @@ test.describe("tells", () => {
     const built = sections.rows.filter((r) => r.built).map((r) => r.id);
     // Every page with a page board, and the chrome and home, has built rows.
     const required = [
+      "chrome",
       "home",
       "seth",
       "christine",
