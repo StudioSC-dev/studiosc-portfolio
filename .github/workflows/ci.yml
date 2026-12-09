@@ -24,8 +24,30 @@ jobs:
       - name: Check formatting
         run: npm run format -- --check
 
+  # The Playwright suite, split across five runners. Plain --shard=k/N slices
+  # by test count in project order, and nearly all of the run time is in the
+  # chromium project (much of it in fidelity-harness.spec.ts), so one shard
+  # would keep almost all of it. Each lane below is a filter: lanes 1-4 split
+  # chromium (fidelity-harness.spec.ts and the rest, each halved by --shard),
+  # lane 5 runs the other four projects. The job named `test` below
+  # (test-result) checks that the lanes together list every test exactly once.
   test:
+    name: test shard ${{ matrix.shard }}/5
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            lane: '--project=chromium --grep "fidelity-harness\.spec\.ts" --shard=1/2'
+          - shard: 2
+            lane: '--project=chromium --grep "fidelity-harness\.spec\.ts" --shard=2/2'
+          - shard: 3
+            lane: '--project=chromium --grep-invert "fidelity-harness\.spec\.ts" --shard=1/2'
+          - shard: 4
+            lane: '--project=chromium --grep-invert "fidelity-harness\.spec\.ts" --shard=2/2'
+          - shard: 5
+            lane: '--project=firefox --project=webkit --project="Mobile Chrome" --project="Mobile Safari"'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,17 +60,127 @@ jobs:
         run: npm ci
       - name: Install Playwright browsers
         run: npx playwright install --with-deps
+      - name: List this shard's tests
+        shell: bash
+        run: npx playwright test --list --reporter=json ${{ matrix.lane }}
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/shard-list.json
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       - name: Run Playwright tests
-        run: npm run test:e2e
+        run: npm run test:e2e -- ${{ matrix.lane }}
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: playwright-report
+          name: playwright-report-shard-${{ matrix.shard }}
           path: playwright-report/
           retention-days: 30
+      # Only a shard whose tests passed uploads its list.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shard-list-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard-list.json
+          retention-days: 30
+
+  # The check named `test`: passes only when every shard passed and the
+  # shards' lists together are the whole suite, each test once.
+  test-result:
+    name: test
+    needs: test
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every shard passed
+        run: |
+          if [ "$SHARDS" != "success" ]; then
+            echo "the test shards finished with result: $SHARDS"
+            exit 1
+          fi
+        env:
+          SHARDS: ${{ needs.test.result }}
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: "npm"
+      - name: Install dependencies
+        run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shard-list-*
+          path: ${{ runner.temp }}/shard-lists
+      - name: The shards ran every test once
+        shell: bash
+        run: |
+          lists=()
+          for k in 1 2 3 4 5; do
+            list="$RUNNER_TEMP/shard-lists/shard-list-$k/shard-list.json"
+            if [ ! -s "$list" ]; then
+              echo "shard $k/5 uploaded no test list"
+              exit 1
+            fi
+            lists+=("$list")
+          done
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/suite.json" npx playwright test --list --reporter=json > /dev/null
+          node - "$RUNNER_TEMP/suite.json" "${lists[@]}" <<'EOF'
+          // Every discovered test as one id: project id and name (empty for
+          // an unnamed project), file, location and title path.
+          const fs = require("fs");
+          const [suiteFile, ...shardFiles] = process.argv.slice(2);
+          const ids = (file) => {
+            const report = JSON.parse(fs.readFileSync(file, "utf8"));
+            if (report.errors?.length) {
+              throw new Error(`${file}: ${JSON.stringify(report.errors)}`);
+            }
+            const out = [];
+            const walk = (suite, titles) => {
+              for (const spec of suite.specs ?? []) {
+                for (const t of spec.tests) {
+                  out.push(JSON.stringify([t.projectId, t.projectName, spec.file,
+                    spec.line, spec.column, ...titles, spec.title, spec.id]));
+                }
+              }
+              for (const child of suite.suites ?? []) {
+                walk(child, [...titles, child.title]);
+              }
+            };
+            for (const fileSuite of report.suites) walk(fileSuite, []);
+            return out;
+          };
+          const suite = ids(suiteFile);
+          const inSuite = new Set(suite);
+          const seen = new Map();
+          const twice = [];
+          for (const file of shardFiles) {
+            for (const id of ids(file)) {
+              if (seen.has(id)) twice.push(id);
+              seen.set(id, file);
+            }
+          }
+          const missing = suite.filter((id) => !seen.has(id));
+          const extra = [...seen.keys()].filter((id) => !inSuite.has(id));
+          console.log(`suite: ${suite.length} tests; shards: ${seen.size + twice.length}`);
+          const show = (label, list) => {
+            if (!list.length) return;
+            console.log(`${label}: ${list.length}`);
+            for (const id of list.slice(0, 50)) console.log(`  ${id}`);
+          };
+          show("tests in more than one shard", twice);
+          show("tests in no shard", missing);
+          show("tests not in the suite", extra);
+          const bad =
+            !suite.length || inSuite.size !== suite.length ||
+            twice.length || missing.length || extra.length;
+          process.exit(bad ? 1 : 0);
+          EOF
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
 
   build:
     runs-on: ubuntu-latest
@@ -66,7 +198,7 @@ jobs:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY || 'dummy-key-for-build' }}
 
   deploy:
-    needs: [lint-and-type-check, test, build]
+    needs: [lint-and-type-check, test, test-result, build]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
