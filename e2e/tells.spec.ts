@@ -4,8 +4,9 @@ import type { Locator } from "@playwright/test";
 import { expect } from "@playwright/test";
 import { test } from "./support/test";
 import { detectCards } from "./support/cards";
-import { baseSha, git, headSha, ROOT } from "./support/git";
+import { baseSha, git, gitOk, prRange, ROOT } from "./support/git";
 import { stubVercelInsights } from "./support/page";
+import { PEOPLE } from "../content/people";
 import { STATUSES, STATUS_KEYS } from "../lib/statuses";
 
 /**
@@ -111,9 +112,18 @@ test.describe("tells", () => {
       await stubVercelInsights(page);
       for (const route of routes) {
         const where = `${route} @${viewport.name}`;
-        await page.goto(route, { waitUntil: "load" });
+        const response = await page.goto(route, { waitUntil: "load" });
+        if (route === UNKNOWN_URL) {
+          // The scan of an unknown URL is only worth anything on the shared 404.
+          if (response?.status() !== 404) {
+            problems.push(`${where}: answers ${response?.status()}, not 404`);
+          }
+          if ((await page.locator("#nf-title").count()) !== 1) {
+            problems.push(`${where}: does not render the shared 404`);
+          }
+        }
         const found = await page.evaluate(
-          ({ statusWords, statusKeys }) => {
+          ({ statusWords, statusPairs, openTo }) => {
             const out = {
               tracked: [] as string[],
               arrows: [] as string[],
@@ -132,7 +142,8 @@ test.describe("tells", () => {
               );
             };
             const words = new Set(statusWords.map((w) => w.toLowerCase()));
-            const keys = new Set<string>(statusKeys);
+            const pairs = statusPairs as Record<string, string[]>;
+            const keys = new Set<string>(Object.keys(pairs));
 
             const walker = document.createTreeWalker(
               document.body,
@@ -178,13 +189,18 @@ test.describe("tells", () => {
               }
             }
 
-            // Rows: list items, table rows and ARIA rows. The credit lines, the
-            // Open-to lines and the post header's date and project line are board
-            // copy, so those spans are taken out before the row is read.
+            // Rows: list items, table rows and ARIA rows. Only the board's own
+            // middle-dot lines are taken out before a row is read, each by its
+            // exact text: the credit lines, the Open-to lines, and a post's date
+            // with one project (or its reading time and kind).
+            const escape = (t: string) =>
+              t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             const BOARD_COPY = [
-              /(?:Being built|Built) by\s+\S+\s+·\s+(?:Tested by\s+)?\S+/g,
-              /Open to[^\n]*/g,
-              /[A-Z][a-z]+ \d{1,2}, \d{4}\s+·\s+[^\n]*/g,
+              /\bBuilt by Seth · Tested by Christine\b/g,
+              /\bBeing built by Seth · Christine tests it next\b/g,
+              ...openTo.map((t) => new RegExp(`Open to ${escape(t)}`, "g")),
+              /\b[A-Z][a-z]{2,8}\.? \d{1,2}, \d{4}(?: · \d+ min)? · (?:Non-Technical|Technical)\b/g,
+              /\b[A-Z][a-z]{2,8}\.? \d{1,2}, \d{4} · [^\n·]+/g,
             ];
             for (const row of document.querySelectorAll(
               'li, tr, [role="row"], [role="listitem"]'
@@ -198,36 +214,50 @@ test.describe("tells", () => {
               }
             }
 
-            // Every rendered status is one of the fixed words. A status is an
-            // element that says so (data-status) or the case header's "Status"
-            // fact.
-            // A row or plate may carry data-status for the whole project: its key
-            // must be in the set, and the word is read only from an element that
-            // holds nothing but the word.
-            const statusNodes: Array<[string, string]> = [];
+            // Every rendered status is one of the fixed words, and the word for
+            // its own key. A status is an element that says so (data-status) or
+            // the case header's "Status" fact. The label is what the element
+            // shows, nested markup included. A row that wraps other status
+            // elements (/work's rows) is checked by its key; the words are read
+            // where they are drawn.
+            const shownLabel = (el: Element) =>
+              ((el as HTMLElement).innerText ?? el.textContent ?? "")
+                .replace(/\s+/g, " ")
+                .trim();
             for (const el of document.querySelectorAll("[data-status]")) {
               if (inProse(el) || !seen(el)) continue;
               const key = el.getAttribute("data-status") ?? "";
-              if (!keys.has(key)) out.statuses.push(`unknown key ${key}`);
-              if (el.children.length === 0) {
-                statusNodes.push([(el.textContent ?? "").trim(), key]);
+              if (!keys.has(key)) {
+                out.statuses.push(`unknown key ${key}`);
+                continue;
+              }
+              if (el.querySelector("[data-status]")) continue;
+              const label = shownLabel(el);
+              if (!pairs[key].includes(label)) {
+                out.statuses.push(`"${label}" for ${key}`);
               }
             }
             for (const dt of document.querySelectorAll("dt")) {
               if ((dt.textContent ?? "").trim() !== "Status") continue;
               const dd = dt.nextElementSibling;
-              if (dd && !inProse(dd) && seen(dd)) {
-                statusNodes.push([(dd.textContent ?? "").trim(), ""]);
-              }
-            }
-            for (const [label, key] of statusNodes) {
+              if (!dd || inProse(dd) || !seen(dd)) continue;
+              const label = shownLabel(dd);
               if (!words.has(label.toLowerCase())) {
-                out.statuses.push(`"${label}" ${key}`.trim());
+                out.statuses.push(`"${label}" in the Status fact`);
               }
             }
             return out;
           },
-          { statusWords: allowed, statusKeys: [...STATUS_KEYS] }
+          {
+            statusWords: allowed,
+            statusPairs: Object.fromEntries(
+              STATUS_KEYS.map((key) => [
+                key,
+                [STATUSES[key].label, STATUSES[key].plateLabel],
+              ])
+            ),
+            openTo: [...new Set(PEOPLE.map((person) => person.openTo))],
+          }
         );
 
         // Cards inside an article's prose are not scanned: take it out of layout.
@@ -235,13 +265,42 @@ test.describe("tells", () => {
           content: ".prose { display: none !important }",
         });
         const cards = await detectCards(page);
+        // The detector describes each card by tag, two classes and text. This
+        // reads computed positioning for the same descriptions: a group made
+        // only of absolutely positioned images (Holly's pile) is prints
+        // stacked on one another, not tiles in a grid.
+        const stacked = new Set(
+          await page.evaluate(() => {
+            const describe = (el: Element) => {
+              const id = el.id ? `#${el.id}` : "";
+              const cls =
+                typeof el.className === "string" && el.className.trim()
+                  ? "." + el.className.trim().split(/\s+/).slice(0, 2).join(".")
+                  : "";
+              const text = (el.textContent ?? "").trim().slice(0, 30);
+              return `${el.tagName.toLowerCase()}${id}${cls}${text ? ` "${text}"` : ""}`;
+            };
+            const out: string[] = [];
+            for (const img of document.querySelectorAll("img")) {
+              if (getComputedStyle(img).position !== "absolute") continue;
+              const parent = img.parentElement;
+              if (parent) out.push(`${describe(parent)} > ${describe(img)}`);
+            }
+            return out;
+          })
+        );
         for (const [rule, list] of Object.entries(found)) {
           for (const item of list) problems.push(`${where}: ${rule}: ${item}`);
         }
         for (const grid of cards.grids) {
-          // Holly's pile is prints stacked on one another, not tiles in a grid.
-          if (grid.cards.every((card) => /^img\.absolute\b/.test(card)))
+          if (
+            grid.cards.every(
+              (card) =>
+                /^img\b/.test(card) && stacked.has(`${grid.parent} > ${card}`)
+            )
+          ) {
             continue;
+          }
           problems.push(
             `${where}: card grid: ${grid.count} cards in ${grid.parent}: ${grid.cards.join("; ")}`
           );
@@ -304,6 +363,15 @@ test.describe("tells", () => {
           log.push(`animate() on ${this.tagName.toLowerCase()}`);
           return animate.apply(this, args);
         };
+        // `new Animation(effect).play()` never goes through animate().
+        const play = Animation.prototype.play;
+        Animation.prototype.play = function (this: Animation) {
+          const target = (this.effect as KeyframeEffect | null)?.target;
+          log.push(
+            `Animation.play() on ${target?.tagName?.toLowerCase() ?? "?"}`
+          );
+          return play.apply(this);
+        };
         // The visible end state of everything that carries a motion marker.
         w.__snap = () =>
           [...document.querySelectorAll("[data-motion], [data-fade]")].map(
@@ -342,15 +410,23 @@ test.describe("tells", () => {
           return log.splice(0, log.length);
         });
 
-      /** One moment: what started, and whether the end state was there at once. */
+      /**
+       * One moment: what started, whether the marked end states were there at
+       * once, and, when `destination` is given, whether the state the action
+       * leads to is already on screen at the first rendered frame. It returns
+       * what is wrong, or nothing.
+       */
       const observe = async (
         where: string,
         settle: number,
-        action: () => Promise<void>
+        action: () => Promise<void>,
+        destination?: () => Promise<string | void>
       ): Promise<void> => {
         await drain();
         await action();
         const early = await frames();
+        const wrong = destination ? await destination() : undefined;
+        if (wrong) problems.push(`${where}: ${wrong}`);
         await page.waitForTimeout(settle);
         const late = await later();
         for (const started of await drain()) {
@@ -381,7 +457,7 @@ test.describe("tells", () => {
           problems.push(`${where} (load): started ${started}`);
         }
         if (
-          earlyLoad.length === lateLoad.length &&
+          earlyLoad.length !== lateLoad.length ||
           earlyLoad.some((s, i) => s !== lateLoad[i])
         ) {
           problems.push(
@@ -389,28 +465,69 @@ test.describe("tells", () => {
           );
         }
 
-        // Theme switch, both directions.
+        // Theme switch, both directions. The theme must already be the other
+        // one at the first rendered frame.
         const toggle = page.getByRole("button", {
           name: /^Switch to the (light|dark) theme$/,
         });
+        const theme = () =>
+          page.evaluate(() =>
+            document.documentElement.getAttribute("data-theme")
+          );
         for (const direction of ["first", "back"]) {
           if ((await visible(toggle).count()) === 0) break;
-          await observe(`${where} (theme ${direction})`, 800, () =>
-            click(toggle)
+          const was = await theme();
+          const now = was === "dark" ? "light" : "dark";
+          await observe(
+            `${where} (theme ${direction})`,
+            800,
+            () => click(toggle),
+            async () => {
+              const got = await theme();
+              return got === now
+                ? undefined
+                : `theme is ${got} at the first frame, not ${now}`;
+            }
           );
         }
 
-        // The Range: its tabs, then Previous and Next plate, and whatever
-        // demo each plate carries.
+        // The Range: its tabs, then the phone's category-strip buttons, then
+        // Previous and Next plate, and whatever demo each plate carries. Each
+        // scenario's destination is asserted at the first rendered frame.
         const tabs = page.getByRole("group", { name: "Choose a category" });
         if ((await visible(tabs).count()) > 0) {
+          const counter = page.locator('#cabinet p[aria-live="polite"]');
+          const position = async (): Promise<[number, number]> => {
+            const m = /(\d+) of (\d+)/.exec(
+              (await counter.first().textContent()) ?? ""
+            );
+            return m ? [Number(m[1]), Number(m[2])] : [0, 0];
+          };
           const chips = visible(tabs).first().getByRole("button");
           const count = await chips.count();
           for (let i = 0; i < count; i++) {
             const chip = visible(tabs).first().getByRole("button").nth(i);
             const name = (await chip.textContent())?.trim() ?? `tab ${i}`;
-            await observe(`${where} (tab ${name})`, 1000, () =>
-              chip.click({ timeout: 5000 })
+            await observe(
+              `${where} (tab ${name})`,
+              1000,
+              () => chip.click({ timeout: 5000 }),
+              async () => {
+                const [at, of] = await position();
+                const slide = page.locator(
+                  `#cabinet [aria-roledescription="slide"][aria-label^="${i + 1} of "]`
+                );
+                const shown = await slide.evaluate(
+                  (el) => !(el as HTMLElement).hidden
+                );
+                const pressed = await chip.getAttribute("aria-pressed");
+                return pressed === "true" &&
+                  at === i + 1 &&
+                  of === count &&
+                  shown
+                  ? undefined
+                  : `tab ${name}: pressed ${pressed}, counter ${at} of ${of}, plate shown ${shown}`;
+              }
             );
             const demos: Array<[string, RegExp]> = [
               ["draft", /^Draft (a reply|again)$/],
@@ -426,40 +543,204 @@ test.describe("tells", () => {
               }
             }
           }
+          // The phone's strip buttons move the chip row, never the selection.
+          const row = visible(tabs).first();
+          const scrolled = () => row.evaluate((el) => el.scrollLeft);
+          const pressedChip = () =>
+            row.evaluate((el) =>
+              [...el.querySelectorAll("button")].findIndex(
+                (b) => b.getAttribute("aria-pressed") === "true"
+              )
+            );
+          const wide = await row.evaluate(
+            (el) => el.scrollWidth > el.clientWidth + 1
+          );
+          for (const way of ["forward", "back"] as const) {
+            const strip = page.getByRole("button", {
+              name: `Scroll the categories ${way}`,
+              exact: true,
+            });
+            if ((await visible(strip).count()) === 0 || !wide) continue;
+            const before = await scrolled();
+            const selected = await pressedChip();
+            await observe(
+              `${where} (scroll the categories ${way})`,
+              800,
+              () => click(strip),
+              async () => {
+                const after = await scrolled();
+                const moved =
+                  way === "forward" ? after > before : after < before;
+                const same = (await pressedChip()) === selected;
+                return moved && same
+                  ? undefined
+                  : `strip ${way}: scrollLeft ${before} to ${after}, selection kept ${same}`;
+              }
+            );
+          }
           for (const label of ["Next plate", "Previous plate"]) {
             const step = page.getByRole("button", { name: label, exact: true });
             if ((await visible(step).count()) > 0) {
-              await observe(`${where} (${label})`, 1000, () => click(step));
+              const [was, of] = await position();
+              const want =
+                label === "Next plate"
+                  ? (was % of) + 1
+                  : ((was + of - 2) % of) + 1;
+              await observe(
+                `${where} (${label})`,
+                1000,
+                () => click(step),
+                async () => {
+                  const [at] = await position();
+                  return at === want
+                    ? undefined
+                    : `${label}: counter is ${at}, not ${want}`;
+                }
+              );
             }
           }
         }
 
-        // Gallery controls: previous, next and a thumbnail.
-        for (const label of ["Next photo", "Previous photo"]) {
-          const control = page.getByRole("button", {
-            name: label,
-            exact: true,
-          });
-          if ((await visible(control).count()) > 0) {
-            await observe(`${where} (${label})`, 800, () => click(control));
+        // Work's status filter: each button narrows the list at once.
+        const filter = page.getByRole("group", { name: "Filter by status" });
+        if ((await visible(filter).count()) > 0) {
+          const buttons = visible(filter).first().getByRole("button");
+          const keys = ["all", "live", "in-qa", "in-development"];
+          const total = await buttons.count();
+          for (let i = 0; i < total; i++) {
+            const button = visible(filter).first().getByRole("button").nth(i);
+            const label = (await button.textContent())?.trim() ?? `filter ${i}`;
+            await observe(
+              `${where} (filter ${label})`,
+              800,
+              () => button.click({ timeout: 5000 }),
+              async () => {
+                const pressed = await button.getAttribute("aria-pressed");
+                const rows = await page
+                  .locator("[data-work] ol > li")
+                  .evaluateAll((lis) =>
+                    lis
+                      .filter((li) => !(li as HTMLElement).hidden)
+                      .map((li) => (li as HTMLElement).dataset.status ?? "")
+                  );
+                const key = keys[i];
+                const narrowed =
+                  key === "all" || rows.every((status) => status === key);
+                return pressed === "true" && narrowed && rows.length > 0
+                  ? undefined
+                  : `filter ${label}: pressed ${pressed}, rows ${rows.join(",")}`;
+              }
+            );
           }
         }
-        const thumb = page.getByRole("button", { name: /^Photo 2 of \d+$/ });
-        if ((await visible(thumb).count()) > 0) {
-          await observe(`${where} (Gallery thumbnail)`, 800, () =>
-            click(thumb)
-          );
+
+        // Every Gallery: previous and next wrap, and each thumbnail picks its
+        // photo. The counter, the pressed thumbnail and the photo are the
+        // destination.
+        const galleries = page.locator("figure").filter({
+          has: page.locator("[data-gallery-counter]"),
+        });
+        const galleryCount = await galleries.count();
+        for (let g = 0; g < galleryCount; g++) {
+          const gallery = galleries.nth(g);
+          if (!(await gallery.isVisible())) continue;
+          const read = async (): Promise<[number, number]> => {
+            const m = /(\d+)\s*\/\s*(\d+)/.exec(
+              (await gallery.locator("[data-gallery-counter]").textContent()) ??
+                ""
+            );
+            return m ? [Number(m[1]), Number(m[2])] : [0, 0];
+          };
+          const thumbs = gallery.getByRole("button", {
+            name: /^Photo \d+ of \d+$/,
+          });
+          const photos = await thumbs.count();
+          const step = async (label: string, delta: 1 | -1) => {
+            const [was, of] = await read();
+            const want = ((was - 1 + delta + of) % of) + 1;
+            await observe(
+              `${where} (gallery ${g + 1}: ${label})`,
+              800,
+              () =>
+                gallery
+                  .getByRole("button", { name: label, exact: true })
+                  .click(),
+              async () => {
+                const [at] = await read();
+                const pressed = await thumbs
+                  .nth(want - 1)
+                  .getAttribute("aria-pressed");
+                return at === want && pressed === "true"
+                  ? undefined
+                  : `${label}: counter ${at}, wanted ${want}, thumbnail pressed ${pressed}`;
+              }
+            );
+          };
+          await step("Next photo", 1);
+          await step("Previous photo", -1);
+          for (let i = 0; i < photos; i++) {
+            await observe(
+              `${where} (gallery ${g + 1}: photo ${i + 1})`,
+              800,
+              () => thumbs.nth(i).click(),
+              async () => {
+                const [at, of] = await read();
+                const pressed = await thumbs
+                  .nth(i)
+                  .getAttribute("aria-pressed");
+                return at === i + 1 && of === photos && pressed === "true"
+                  ? undefined
+                  : `photo ${i + 1}: counter ${at} of ${of}, pressed ${pressed}`;
+              }
+            );
+          }
         }
 
-        // Holly's pile: next, back and a treat.
-        for (const name of [
-          "Next photo of Holly",
-          "Previous photo of Holly",
-          "Give Holly a treat",
-        ]) {
-          const control = page.getByRole("button", { name, exact: true });
-          if ((await visible(control).count()) > 0) {
-            await observe(`${where} (${name})`, 1000, () => click(control));
+        // Holly's pile: next, back and a treat. The print counter and the
+        // treat count are the destination.
+        const pileCounter = page
+          .locator('p[aria-live="polite"]')
+          .filter({ hasText: /^\d+ \/ \d+$/ });
+        const treats = page
+          .locator('p[aria-live="polite"]')
+          .filter({ hasText: /^Treats today: \d+$/ });
+        if ((await pileCounter.count()) > 0) {
+          const pileAt = async (): Promise<[number, number, number]> => {
+            const m = /(\d+) \/ (\d+)/.exec(
+              (await pileCounter.first().textContent()) ?? ""
+            );
+            const t = /(\d+)$/.exec((await treats.first().textContent()) ?? "");
+            return [
+              m ? Number(m[1]) : 0,
+              m ? Number(m[2]) : 0,
+              t ? Number(t[1]) : 0,
+            ];
+          };
+          for (const name of [
+            "Next photo of Holly",
+            "Previous photo of Holly",
+            "Give Holly a treat",
+          ]) {
+            const control = page.getByRole("button", { name, exact: true });
+            if ((await visible(control).count()) === 0) continue;
+            const [was, of, fed] = await pileAt();
+            await observe(
+              `${where} (${name})`,
+              1000,
+              () => click(control),
+              async () => {
+                const [at, , fedNow] = await pileAt();
+                const ok =
+                  name === "Next photo of Holly"
+                    ? at === (was % of) + 1
+                    : name === "Previous photo of Holly"
+                      ? at === ((was + of - 2) % of) + 1
+                      : fedNow === fed + 1;
+                return ok
+                  ? undefined
+                  : `${name}: print ${was} to ${at}, treats ${fed} to ${fedNow}`;
+              }
+            );
           }
         }
       }
@@ -511,8 +792,16 @@ test.describe("tells", () => {
   }) => {
     chromiumOnly(browserName);
     test.setTimeout(300_000);
-    const base = baseSha();
-    const head = headSha();
+    // This judges PRV-18's own diff, so it runs only in the PR that adds this
+    // file: a later PR's base already holds it, and a push build has no PR.
+    const range = prRange();
+    test.skip(!range, "a push build has no PR to judge");
+    test.skip(
+      gitOk(["cat-file", "-e", `${range!.base}:e2e/tells.spec.ts`]),
+      "the PR base already holds e2e/tells.spec.ts: this is not PRV-18's PR"
+    );
+    const base = range!.base;
+    const head = range!.head;
     const problems: string[] = [];
 
     const changed = git(["diff", "--name-status", "--no-renames", base, head])
@@ -548,8 +837,6 @@ test.describe("tells", () => {
     };
     const headText = (file: string): string => git(["show", `${head}:${file}`]);
 
-    const deletedSvgs: string[] = [];
-    const removedProjectThumbs: string[] = [];
     let cssRemoved: string[] = [];
 
     for (const { status, file } of changed) {
@@ -582,6 +869,55 @@ test.describe("tells", () => {
         );
         if (!gone.includes("node_modules/framer-motion")) {
           bad("framer-motion is still locked");
+        }
+        // Only framer-motion and what it alone pulled in may go: the closure of
+        // its own dependencies at the base, minus anything a surviving package
+        // still asks for.
+        type Entry = {
+          dependencies?: Record<string, string>;
+          optionalDependencies?: Record<string, string>;
+          peerDependencies?: Record<string, string>;
+          devDependencies?: Record<string, string>;
+        };
+        const baseEntries = before.packages as Record<string, Entry>;
+        const closure = new Set<string>(["node_modules/framer-motion"]);
+        const queue = ["node_modules/framer-motion"];
+        for (let key = queue.shift(); key; key = queue.shift()) {
+          const entry = baseEntries[key] ?? {};
+          for (const dep of Object.keys({
+            ...entry.dependencies,
+            ...entry.optionalDependencies,
+          })) {
+            const nested = `${key}/node_modules/${dep}`;
+            const resolved =
+              nested in baseEntries ? nested : `node_modules/${dep}`;
+            if (resolved in baseEntries && !closure.has(resolved)) {
+              closure.add(resolved);
+              queue.push(resolved);
+            }
+          }
+        }
+        const needed = new Set<string>();
+        for (const [key, entry] of Object.entries(
+          after.packages as Record<string, Entry>
+        )) {
+          for (const dep of Object.keys({
+            ...entry.dependencies,
+            ...entry.optionalDependencies,
+            ...entry.peerDependencies,
+            ...(key === "" ? entry.devDependencies : {}),
+          })) {
+            needed.add(dep);
+          }
+        }
+        for (const key of gone) {
+          if (!closure.has(key))
+            bad(`drops ${key}, which framer-motion did not bring`);
+          const name = key.slice(
+            key.lastIndexOf("node_modules/") + "node_modules/".length
+          );
+          if (needed.has(name))
+            bad(`drops ${key}, which a remaining package needs`);
         }
         const root = (v: { packages: Record<string, unknown> }) => {
           const entry = v.packages[""] as {
@@ -623,6 +959,36 @@ test.describe("tells", () => {
           bad("html still scrolls smoothly regardless of motion preference");
         }
         cssRemoved = removed;
+        // Every deletion is a custom property (proved unused below), a whole
+        // rule (its name proved unused below), a comment or brace, or the one
+        // declaration the gate replaces. A plain declaration deleted from a
+        // rule that stays is a live style leaving.
+        const diff = git([
+          "diff",
+          "--no-renames",
+          "-U0",
+          base,
+          head,
+          "--",
+          file,
+        ]);
+        for (const hunk of diff.split(/^@@.*$/m).slice(1)) {
+          let inRule = false;
+          for (const raw of hunk.split("\n")) {
+            if (!raw.startsWith("-")) continue;
+            const line = raw.slice(1).trim();
+            if (!line || line === "}" || /^(?:\/\*|\*)/.test(line)) continue;
+            if (/^--[\w-]+\s*:/.test(line)) continue;
+            if (line.endsWith("{")) {
+              inRule = true;
+              continue;
+            }
+            if (inRule || line === "scroll-behavior: smooth;") continue;
+            bad(
+              `deletes the live declaration "${line}" from a rule that stays`
+            );
+          }
+        }
       } else if (file === "docs/tickets/PRV-18.md") {
         const { removed } = lines(file);
         if (removed.length) bad("may only be amended, not edited");
@@ -684,19 +1050,30 @@ test.describe("tells", () => {
         }
       } else if (/^public\/[^/]+\.svg$/.test(file)) {
         if (status !== "D") bad("may only be deleted");
-        else deletedSvgs.push(file);
-      } else if (/^content\/projects\/[^/]+\.mdx$/.test(file)) {
+      } else if (file === "content/projects/central-command.mdx") {
+        // Its unused thumbnail line, and the arrow on its live-app link.
         const { added, removed } = lines(file);
-        // Dropped: its thumbnail line, and the arrow on a link's words.
         const thumbs = removed.filter((l) => /^thumbnail:/.test(l));
         const rest = removed.filter((l) => !/^thumbnail:/.test(l));
-        const arrowsOnly =
-          added.length === rest.length &&
-          added.every(
-            (l, i) => l === rest[i].replace(/\s*\u2192(?=\*\*|\s*$)/, "")
+        const LINK =
+          /^\[\*\*View the live app and demo( \u2192)?\*\*\]\(https:\/\/centralcommand\.studiosc\.dev\)/;
+        const arrowOnly =
+          rest.length === 1 &&
+          added.length === 1 &&
+          LINK.test(rest[0]) &&
+          added[0] === rest[0].replace(" \u2192**", "**");
+        if (
+          thumbs.length > 1 ||
+          !(rest.length === 0 ? added.length === 0 : arrowOnly)
+        ) {
+          bad(
+            "may only drop its thumbnail line and the arrow on its live-app link"
           );
-        if (!arrowsOnly) bad("may only drop its thumbnail line or an arrow");
-        else if (thumbs.length) removedProjectThumbs.push(file);
+        }
+      } else if (/^content\/projects\/[^/]+\.mdx$/.test(file)) {
+        bad(
+          "is outside PRV-18's Files list (only central-command.mdx may change)"
+        );
       } else if (
         file === "perf-baseline.json" ||
         file === "e2e/fixtures/perf-baseline.json"
@@ -756,16 +1133,44 @@ test.describe("tells", () => {
         return [];
       }
     };
-    if (existsAtHead("components/ui/LinkedInIcon.tsx")) {
-      // Not removed (yet): nothing to prove.
-    } else {
-      expect(referencesAtHead("LinkedInIcon")).toEqual([]);
+    // The removals the ticket names are present as absences, not only as
+    // whatever the diff happens to show.
+    for (const file of [
+      "components/ui/LinkedInIcon.tsx",
+      ...["file", "globe", "next", "vercel", "window"].map(
+        (name) => `public/${name}.svg`
+      ),
+    ]) {
+      if (existsAtHead(file)) problems.push(`${file} is still there`);
     }
-    for (const svg of deletedSvgs) {
-      const refs = referencesAtHead(path.basename(svg).replace(".", "\\."));
-      if (refs.length) problems.push(`${svg} is still referenced by ${refs}`);
+    expect(referencesAtHead("LinkedInIcon")).toEqual([]);
+    for (const name of ["file", "globe", "next", "vercel", "window"]) {
+      const refs = referencesAtHead(`${name}\\.svg`);
+      if (refs.length)
+        problems.push(`public/${name}.svg is referenced by ${refs}`);
     }
-    const tokens = new Set<string>();
+    for (const decl of [
+      "--paper",
+      "--surface",
+      "--color-paper",
+      "--color-surface",
+      "--color-sunken",
+      "--color-line-strong",
+    ]) {
+      if (
+        new RegExp(`^\\s*${decl}\\s*:`, "m").test(headText("app/globals.css"))
+      ) {
+        problems.push(`${decl} is still declared`);
+      }
+    }
+    const tokens = new Set<string>([
+      "paper",
+      "surface",
+      "color-paper",
+      "color-surface",
+      "color-sunken",
+      "color-line-strong",
+    ]);
     const names = new Set<string>();
     for (const line of cssRemoved) {
       const decl = line.match(/^\s*--([\w-]+)\s*:/);
@@ -800,46 +1205,90 @@ test.describe("tells", () => {
       if (refs.length)
         problems.push(`.${name} was deleted but is used in ${refs}`);
     }
-    // Every thumbnail /work can select stays: a project's thumbnail may go
-    // only when its lead image always wins over it.
-    for (const file of removedProjectThumbs) {
-      if (!/^lead:/m.test(headText(file))) {
-        problems.push(`${file} lost its thumbnail but has no lead image`);
+    // Central Command's thumbnail is gone, and /work draws its lead image in
+    // the preview (the lead comes first, then the thumbnail).
+    const centralCommand = headText("content/projects/central-command.mdx");
+    if (/^thumbnail:/m.test(centralCommand)) {
+      problems.push("central-command.mdx still has a thumbnail");
+    }
+    const lead = /^lead:\s*\n\s+src:\s*"([^"]+)"/m.exec(centralCommand)?.[1];
+    if (!lead) problems.push("central-command.mdx has no lead image");
+    else {
+      await stubVercelInsights(page);
+      await page.goto("/work", { waitUntil: "domcontentloaded" });
+      const previews = await page
+        .locator("[data-work] ol > li")
+        .filter({ has: page.locator('a[href="/work/central-command"]') })
+        .first()
+        .locator("img")
+        .evaluateAll((imgs) =>
+          imgs.map((img) => (img as HTMLImageElement).src)
+        );
+      if (!previews.some((src) => decodeURIComponent(src).includes(lead))) {
+        problems.push(
+          `/work does not draw Central Command's lead (${previews})`
+        );
       }
     }
 
-    // Every URL at the base keeps its status and its shared navigation.
+    // Every URL at the base keeps its exact first answer (a plain 200 unless
+    // the fixture names a redirect) and its shared header and footer links, as
+    // the base's own nav.ts lists them, each region on its own.
     const fixture = JSON.parse(atBase("e2e/fixtures/urls.json")) as UrlsFixture;
+    const consts = atBase("lib/links.ts");
+    const resolve = (ref: string): string => {
+      const literal = /^"([^"]*)"$/.exec(ref);
+      if (literal) return literal[1];
+      const [name, key] = ref.split(".");
+      const body = key
+        ? new RegExp(`${name}\\s*=\\s*\\{[^}]*?\\b${key}:\\s*"([^"]+)"`, "s")
+        : new RegExp(`${name}\\s*=\\s*"([^"]+)"`);
+      const found = body.exec(consts)?.[1];
+      if (!found) throw new Error(`cannot resolve ${ref} in lib/links.ts`);
+      return found;
+    };
     const nav = atBase("components/layout/nav.ts");
-    const navLinks = [...nav.matchAll(/href:\s*"(\/[^"]*)"/g)].map((m) => m[1]);
-    expect(navLinks.length).toBeGreaterThan(0);
+    const hrefsOf = (list: string): string[] => {
+      const block = new RegExp(`${list}[^=]*=\\s*\\[([\\s\\S]*?)\\n\\];`).exec(
+        nav
+      );
+      if (!block) throw new Error(`no ${list} in the base's nav.ts`);
+      return [...block[1].matchAll(/href:\s*("[^"]*"|[A-Z_]+(?:\.\w+)?)/g)].map(
+        (m) => resolve(m[1])
+      );
+    };
+    const regions: Array<[string, string[]]> = [
+      ["header", hrefsOf("PRIMARY_NAV")],
+      ["footer", hrefsOf("FOOTER_NAV")],
+    ];
+    for (const [, hrefs] of regions) expect(hrefs.length).toBeGreaterThan(0);
     await stubVercelInsights(page);
     for (const url of fixture.urls) {
       const first = await request.get(url, { maxRedirects: 0 });
-      const expected = fixture.responses[url];
-      if (expected && typeof expected === "object" && expected.status) {
-        if (first.status() !== expected.status) {
-          problems.push(
-            `${url}: first answer ${first.status()}, not ${expected.status}`
-          );
-        }
-        if (
-          expected.location &&
-          first.headers()["location"] !== expected.location
-        ) {
-          problems.push(`${url}: Location ${first.headers()["location"]}`);
-        }
-      } else if (![200, 301, 302, 307, 308].includes(first.status())) {
-        problems.push(`${url}: answers ${first.status()}`);
+      const named = fixture.responses[url];
+      const expected = typeof named === "object" ? named : {};
+      const status = expected.status ?? 200;
+      if (first.status() !== status) {
+        problems.push(`${url}: first answer ${first.status()}, not ${status}`);
+      }
+      if (
+        expected.location &&
+        first.headers()["location"] !== expected.location
+      ) {
+        problems.push(`${url}: Location ${first.headers()["location"]}`);
       }
       const response = await page.goto(url, { waitUntil: "domcontentloaded" });
       if (response?.status() !== 200) {
         problems.push(`${url}: ends at ${response?.status()}, not 200`);
         continue;
       }
-      for (const href of navLinks) {
-        if ((await page.locator(`a[href="${href}"]`).count()) === 0) {
-          problems.push(`${url}: lost the shared link to ${href}`);
+      for (const [region, hrefs] of regions) {
+        for (const href of hrefs) {
+          if (
+            (await page.locator(`${region} a[href="${href}"]`).count()) === 0
+          ) {
+            problems.push(`${url}: the ${region} lost its link to ${href}`);
+          }
         }
       }
     }
