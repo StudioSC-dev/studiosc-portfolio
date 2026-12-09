@@ -108,7 +108,8 @@ zero-fold case only. No tolerance changes.
   there must resolve to one shown element on each side (each frame of a list, PRV-46, counts as one), and for each:
   - the board and site boxes have exactly the same height, so the fold is 0;
   - the left edge, top edge and width are equal within a key's tolerance, as `compareFrames` already compares them;
-  - no `control:` key is the frame, or is inside it, on either side.
+  - no `control:` key is the frame, or is inside it, on either side;
+  - the board's frame holds no key and is no key but a frame (CI fix, below).
 
   Where all of that holds, positions are compared unfolded. Rule 1 (the control refusal) and the beside-key rule
   (rule 2) do not apply, and the rows only leave out the frames' contents. A fold of any size, even 1 px, a frame
@@ -269,3 +270,20 @@ changes.
 
 - **A page cannot combine a list frame row with a single frame row in another section.** Recording a single frame's
   board ancestry at regen would lift this. No committed page signs both.
+
+## Amendment (2026-12-09, CI fix): the control refusal holds for a frame with content
+
+CI failed `› fidelity harness › against the fixture site › catches each kind of drift` ("control states"). The
+fixture's gallery frame F1 folds nothing, so the zero-fold exemption lifted rule 1 there. But that frame is a
+`figure` holding the photos the "Next photo" control changes. Rule 1 exists for exactly that case: nothing a frame
+leaves out may be what a control changes. Folding nothing does not change this, because the frame's contents are
+still left out. The exemption now also requires that the board's frame holds no key and is no key but a frame. On
+the work boards the preview frame holds only an unkeyed "Preview to come" span, so D28 keeps the exemption. No
+tolerance changes.
+
+**AC (amendment):**
+
+19. **Rule 1 holds for a frame holding a key, fold or no fold.** The gallery row refuses at both widths and both
+    themes. A zero-fold list frame whose board frame holds a paragraph or a heading is refused by rule 1. T:
+    `› fidelity harness › against the fixture site › catches each kind of drift`, and `› PRV-46 zero-fold frame rows
+    › a zero-fold frame holding a board key still takes the control refusal`.

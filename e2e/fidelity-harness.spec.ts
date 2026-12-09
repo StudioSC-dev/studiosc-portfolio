@@ -16586,6 +16586,28 @@ test.describe("PRV-46 zero-fold frame rows", () => {
     }
   });
 
+  test("a zero-fold frame holding a board key still takes the control refusal", async ({
+    browser,
+  }) => {
+    await baseline(browser);
+    // PRV-34 rule 1 guards what a control changes inside a frame (a photo,
+    // a caption). A board frame holding any key keeps the refusal, fold or
+    // no fold; only a frame with no key in it is exempt.
+    for (const inFrame of ["<p>Preview to come</p>", "<h2>Preview</h2>"]) {
+      const s = await p46State(
+        browser,
+        p46Grid({ inFrame }),
+        p46PairSite()[0],
+        P46_WHERE,
+        [controlRefusal(P46_FROM)]
+      );
+      expect(s.flat, inFrame).toBe(false);
+      expect(s.lines, inFrame).toContain(
+        `s [default, 1440, light] frame D28.1: expected a section and state no control is checked in, got ${P46_FROM}`
+      );
+    }
+  });
+
   test("a heading beside a zero-fold frame that moves is compared unfolded", async ({
     browser,
   }) => {

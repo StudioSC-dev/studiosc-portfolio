@@ -55,8 +55,9 @@ the board's value, within the usual tolerance, is then required.
   frames must be apart, and it is refused in a state held in flight and beside board motion in its section. A
   board value that is a selector list (a top-level comma) with an `sc-for` step is refused, by row. A frame row is refused, by name, in a section and state a control is checked from or into, and beside
   a key across a frame's height that is not its ancestor, unless every frame row there folds nothing: each
-  frame's height is exactly the board's, its left edge, top edge and width within a key's tolerance, and no
-  control is the frame or inside it. Then every position is compared as measured, and only what is inside the
+  frame's height is exactly the board's, its left edge, top edge and width within a key's tolerance, no
+  control is the frame or inside it, and the board's frame holds no key and is none but a frame (nothing in it a
+  control could change, such as a photo or caption, is left out). Then every position is compared as measured, and only what is inside the
   frames is left out.
 - `rows` rows let a list hold posts the board doesn't draw. The board value is a row selector on the board and the built
   value a row selector on the site, each scoped to the row's section. On the committed board, the board selector must

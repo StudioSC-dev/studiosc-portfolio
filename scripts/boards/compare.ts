@@ -585,12 +585,16 @@ export function drawnKeys(
  * Whether every frame row of a section here folds nothing (PRV-46): each
  * matches one shown element on each side, the two boxes have exactly the
  * same height (the fold, site less board, is 0) and the same left edge, top
- * edge and width as compareFrames compares them, and no control key is the
- * frame or inside it on either side. Every position is then compared as
+ * edge and width as compareFrames compares them, no control key is the
+ * frame or inside it on either side, and the board's frame holds no key at
+ * all and is no key but a frame key: nothing a control could change on the
+ * board (a picture, a caption, a slide) is left out with it, which is what
+ * the control refusal guards (PRV-34 rule 1). Every position is then compared as
  * measured, so the control refusal and the beside-key rule, which guard
  * what a fold could hide, do not apply; the rows still leave out what is
- * inside the frames. A fold of any size, a frame that does not resolve, or
- * a control in a frame keeps both, exactly as before.
+ * inside the frames. A fold of any size, a frame that does not resolve, a
+ * control in a frame, or a board frame holding a key keeps both, exactly as
+ * before.
  */
 export function flatFrames(
   rows: Deviation[],
@@ -616,6 +620,10 @@ export function flatFrames(
         : undefined;
     if (!board || board[3] !== s.box[3]) return false;
     if (![0, 1, 2].every((i) => within(board[i], s.box![i], TOLERANCE.key)))
+      return false;
+    // The board's frame is empty of keys: nothing in it can be what a
+    // control changes.
+    if ((b.inner ?? []).length || (b.key && !b.key.startsWith("frame:")))
       return false;
     return ![b.key, ...(b.inner ?? []), s.key, ...(s.inner ?? [])].some(
       control
