@@ -32,7 +32,7 @@ export default function PostTeaser({
         {post.description}
       </p>
       <span className="mt-auto pt-6 text-sm text-muted transition-colors group-hover:text-ink">
-        Read more →
+        Read more
       </span>
     </Link>
   );
