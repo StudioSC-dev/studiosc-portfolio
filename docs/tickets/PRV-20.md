@@ -9,11 +9,12 @@ PRV-20
   we invent nothing.
 - **Shape:** one grouped ticket. `docs/tickets/PRV-20.md` holds a checklist of the owner's five posts (2026-11-20),
   each ticked as it merges:
-  1. Sea-to-Summit Trail Series
-  2. First Out-of-country Hike
-  3. Coffee/Cafe Hunting
-  4. Coron Trip
-  5. First Halloween in-costume Run
+  - [ ] Sea-to-Summit Trail Series
+  - [ ] First Out-of-country Hike
+  - [ ] Coffee/Cafe Hunting
+  - [ ] Coron Trip
+  - [ ] First Halloween in-costume Run
+  - [ ] Taipei trip
 - **Files:** may touch only per post, `content/blog/<slug>.mdx`, `public/blog/<slug>/` and that post's tick in
   `docs/tickets/PRV-20.md`.
 - **Each post** carries its backdated date and uses the `<Gallery>` and the `pages-post-life-*` template.
@@ -41,3 +42,7 @@ PRV-20
      navigation links, except that `/blog/life` lists the new post; routes that later tickets build may still
      answer 404. T: `prv-20.spec.ts › changes stay within PRV-20 scope`.
 - **No ui-verify:** content on templates PRV-14 and PRV-16 already verified.
+
+**Amendment (owner, 2026-12-10):** the post list above became a checkbox checklist, so each post's PR can tick
+its own item (AC3). Item 6, "Taipei trip", was added at the owner's request. The work-audit suite is
+`e2e/prv-20.spec.ts`; its header names the inputs it takes for each post.
