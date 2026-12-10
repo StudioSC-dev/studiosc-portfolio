@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Browser, type TestInfo } from "@playwright/test";
 import matter from "gray-matter";
+import { parse as parseYaml } from "yaml";
 import { POST_SLUG, RESERVED_POST_SLUGS } from "../lib/posts-schema";
 import {
   cleanEnv,
@@ -28,11 +29,16 @@ import { test } from "./support/test";
  *   PRV20_DATE    the owner-supplied backdated date, YYYY-MM-DD
  *   PRV20_ITEM    the checklist item the PR ticks, exactly as written after
  *                 `- [ ] ` in docs/tickets/PRV-20.md
- *   PR_BASE_SHA   the PR base (the branch is judged from where it left it)
+ *   PR_BASE_SHA   the PR base: the checklist, urls.json and the served
+ *                 comparisons are read here; changed paths are counted from
+ *                 where the branch left it
  *   PR_HEAD_SHA   the candidate head; the checkout under test must be it
+ *   PREFLIGHT_PRIVATE_LIST  the owner's private list, a file outside the
+ *                 repo; pre-flight fails without it
  *
  *   PRV20_SLUG=coron-trip PRV20_DATE=2025-04-12 PRV20_ITEM="Coron Trip" \
- *   PR_BASE_SHA=<base> PR_HEAD_SHA=<head> E2E_PORT=4950 \
+ *   PR_BASE_SHA=<base> PR_HEAD_SHA=<head> PREFLIGHT_PRIVATE_LIST=<list> \
+ *   E2E_PORT=4950 \
  *   npx playwright test e2e/prv-20.spec.ts --project chromium
  *
  * Without the PRV20_* variables (every normal CI run) each scenario skips.
@@ -69,7 +75,7 @@ interface Candidate {
   date: string;
   item: string;
   range: PrRange;
-  /** Where the branch left its base: the PR's diff and comparisons start here. */
+  /** Where the branch left its base: the PR's changed paths are counted from here. */
   fork: string;
 }
 
@@ -157,12 +163,30 @@ interface PostAt {
   category: string;
 }
 
+/**
+ * A post's frontmatter as the site and pre-flight read it: YAML's core
+ * schema, so a bare `date: 2025-04-12` stays the string it was written as.
+ */
+function frontmatterOf(text: string): {
+  data: Record<string, unknown>;
+  content: string;
+} {
+  const file = matter(text, {});
+  const data = (parseYaml(file.matter, { schema: "core" }) ?? {}) as Record<
+    string,
+    unknown
+  >;
+  return { data, content: file.content };
+}
+
 function postsAt(commit: string): PostAt[] {
   return git(["ls-tree", "--name-only", `${commit}:content/blog`])
     .split("\n")
     .filter((f) => f.endsWith(".mdx"))
     .map((f) => {
-      const { data } = matter(git(["show", `${commit}:content/blog/${f}`]));
+      const { data } = frontmatterOf(
+        git(["show", `${commit}:content/blog/${f}`])
+      );
       return {
         slug: f.replace(/\.mdx$/, ""),
         date: String(data.date),
@@ -337,7 +361,12 @@ interface Entry {
   href: string;
   text: string;
   cover: string | null;
+  /** The listing page the entry is on. */
+  page: string;
 }
+
+/** An entry without its page, for comparing lists across builds. */
+const shown = ({ href, text, cover }: Entry) => ({ href, text, cover });
 
 /** A writing list's entries in order, across every page if it is paginated. */
 async function listEntries(
@@ -382,7 +411,8 @@ async function listEntries(
           next: more?.getAttribute("href") ?? null,
         };
       });
-      entries.push(...found.entries);
+      const at = next;
+      entries.push(...found.entries.map((e) => ({ ...e, page: at })));
       if (found.next) {
         const url: URL = new URL(found.next, `${origin}${next}`);
         next = `${url.pathname}${url.search}`;
@@ -435,23 +465,20 @@ test.describe.configure({ mode: "default" });
 // AC1: pre-flight passes for the candidate, at its head.
 test("candidate post passes pre-flight", async ({}, testInfo) => {
   const c = judged(testInfo, 900);
+  // The owner's private list is part of pre-flight; a work audit without it
+  // fails rather than passing on the other checks alone.
+  if (!process.env.PREFLIGHT_PRIVATE_LIST?.trim())
+    throw new Error(
+      "a PRV-20 work audit must set PREFLIGHT_PRIVATE_LIST to the owner's private list: pre-flight is not judged without it"
+    );
   // A copy of the head, so the pre-flight build never touches the build the
   // Playwright server is serving. A repository of its own, for the private
   // list's outside-the-repo check.
   const dir = exportCommit(c.range.head, "preflight");
   const init = spawnSync("git", ["init", "-q"], { cwd: dir, env: cleanEnv() });
   expect(init.status, "git init in the copy").toBe(0);
-  // --dry-run always: the work audit never hands off. The private list is
-  // checked when the auditor's environment names it.
-  const privateList = Boolean(process.env.PREFLIGHT_PRIVATE_LIST?.trim());
+  // --dry-run always: the work audit never hands off.
   const args = ["run", "preflight", "--", c.slug, "--dry-run"];
-  if (!privateList) args.push("--no-private-list");
-  testInfo.annotations.push({
-    type: "pre-flight",
-    description: privateList
-      ? "private list checked (PREFLIGHT_PRIVATE_LIST)"
-      : "private list skipped: PREFLIGHT_PRIVATE_LIST is not set (--no-private-list)",
-  });
   const run = spawnSync("npm", args, {
     cwd: dir,
     encoding: "utf8",
@@ -486,11 +513,13 @@ test("candidate post appears in the life list and opens with its gallery", async
   // from its own photos and at least one gallery.
   const source = `content/blog/${c.slug}.mdx`;
   expect(existsAt(head, source), `${source} at the head`).toBe(true);
-  const { data, content } = matter(git(["show", `${head}:${source}`]));
-  expect(data.category, "category").toBe("life");
-  expect(String(data.date), "the frontmatter date is the supplied one").toBe(
-    c.date
+  // Control: a bare date is read as the text it is, as the site reads it.
+  expect(frontmatterOf("---\ndate: 2025-04-12\n---\n").data.date).toBe(
+    "2025-04-12"
   );
+  const { data, content } = frontmatterOf(git(["show", `${head}:${source}`]));
+  expect(data.category, "category").toBe("life");
+  expect(data.date, "the frontmatter date is the supplied one").toBe(c.date);
   const cover = data.cover as { src?: string } | undefined;
   expect(cover?.src ?? "", "the cover is one of its own photos").toMatch(
     new RegExp(`^/blog/${escapeRe(c.slug)}/[^/]+$`)
@@ -518,20 +547,21 @@ test("candidate post appears in the life list and opens with its gallery", async
     "absent from /blog/work"
   ).toEqual([]);
 
-  // Against the base: life gains only the candidate, work is unchanged.
-  const was = await servedBase(c.fork);
+  // Against the PR base: life gains only the candidate, work is unchanged.
+  const was = await servedBase(c.range.base);
   expect(
-    life.filter((e) => e.href !== href),
+    life.filter((e) => e.href !== href).map(shown),
     "/blog/life keeps the base's entries"
-  ).toEqual(await listEntries(browser, was.url, "/blog/life"));
-  expect(work, "/blog/work keeps the base's entries").toEqual(
-    await listEntries(browser, was.url, "/blog/work")
+  ).toEqual((await listEntries(browser, was.url, "/blog/life")).map(shown));
+  expect(work.map(shown), "/blog/work keeps the base's entries").toEqual(
+    (await listEntries(browser, was.url, "/blog/work")).map(shown)
   );
 
   // Its link opens the life template, with the date and the gallery.
   await page.setViewportSize(DESKTOP);
   await stubVercelInsights(page);
-  await page.goto("/blog/life", { waitUntil: "load" });
+  // The listing page that holds it, should the list ever be paginated.
+  await page.goto(mine[0].page, { waitUntil: "load" });
   const coverImg = page.locator(`main ul article img[src="${cover!.src}"]`);
   await expect(coverImg).toHaveCount(1);
   await expect
@@ -632,10 +662,15 @@ test("changes stay within PRV-20 scope", async ({
     `the PR adds ${source}`
   ).toBe("A");
 
-  // The ticket changes by exactly the supplied item's tick.
+  // The ticket changes by exactly the supplied item's tick, from the PR base,
+  // and keeps its mode.
+  const modeOf = (commit: string) =>
+    git(["ls-tree", commit, "--", TICKET]).split(" ")[0];
+  expect(modeOf(tip), `${TICKET} mode at the base`).toBe("100644");
+  expect(modeOf(head), `${TICKET} mode at the head`).toBe(modeOf(tip));
   expect(
     tickProblems(
-      git(["show", `${c.fork}:${TICKET}`]),
+      git(["show", `${tip}:${TICKET}`]),
       gitBuffer(["show", `${head}:${TICKET}`]).toString("utf8"),
       c.item
     )
@@ -644,10 +679,10 @@ test("changes stay within PRV-20 scope", async ({
   // Every URL at the base answers as it did, with the same shared navigation.
   expectServedIsHead(head);
   const urls = (
-    JSON.parse(git(["show", `${c.fork}:${URLS_FILE}`])) as { urls: string[] }
+    JSON.parse(git(["show", `${tip}:${URLS_FILE}`])) as { urls: string[] }
   ).urls;
   expect(urls).toContain("/blog/life");
-  const was = await servedBase(c.fork);
+  const was = await servedBase(tip);
   for (const route of urls) {
     const [before, now] = await Promise.all([
       fetch(`${was.url}${route}`, { redirect: "manual" }),
