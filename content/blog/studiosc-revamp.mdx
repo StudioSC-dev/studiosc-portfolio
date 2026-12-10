@@ -1,0 +1,82 @@
+---
+title: "Unslopping My Slop"
+description: "Why the old studiosc.dev looked machine-made, the new look we picked, how the demos, the motion and the photos were kept honest, and how every change was checked."
+date: "2026-12-08"
+author: "Seth"
+category: "work"
+projectSlug: "portfolio-site"
+---
+
+The old version of this site worked. Pages loaded fast and nothing was broken. It still looked like a site that nobody had made decisions about, and a studio that builds things should not have one of those.
+
+This post is about how we rebuilt it. Every figure in the demo examples below is made up. No real client or household data appears here.
+
+## What looked generated
+
+"Looks generated" is easy to say and hard to fix, so we wrote down what we meant. The old home page introduced the studio without showing what we can do. The header, the page and the footer did not line up. The default missing-page screen broke the theme, and the footer and the contact page both pointed at a placeholder Instagram link. Writing was one mixed list with a search box and animated cards.
+
+We also listed the small habits that make a page look machine-made. One is tiny labels in capital letters with wide gaps between the letters. Another is arrows tacked onto the end of link text. A third is dots between bits of small print, or rows of identical cards, or words like "Sample" left on the page. We turned the list into a scan. The last check of the rebuild reads the site's listed pages and one missing-page example for those habits, instead of trusting our eyes. It leaves the text of articles out.
+
+## The three directions and why the owner picked Range
+
+A designer drew us three home pages first. The first, "Marked proof", was the one the designer recommended. The second was "Specimen cabinet" and the third was "Ship log". We looked at all three, and we did not take any of them as drawn.
+
+Seth's reaction went somewhere else. He pointed at a site called Hairline UI and said it was "actually not bad, especially their light-dark transition". That became a fourth direction, which we called Range. It has a big headline with one blue word that changes as you pick a kind of work. Tabs sit on a row of plates, with the picked one in the middle and dimmed ones on either side. Both the light theme and the dark theme are meant to look finished, and the dark one is not an afterthought. The switch spreads out from the button, and dots in the accent colour fill the page edges. Where we have no client work to show, a plate says so and carries a "Lab demo" tag.
+
+The reason we chose it is written on the board in Seth's own words. "We need to convince people we can do ANYTHING ... The portfolio page will be our proof of that." Range shows seven kinds of work in the first screen, so it can prove that, where the old page could only say it.
+
+We also changed things that Hairline does. Our grey is a gallery grey, not white. We use one blue where they use two colours, and there are no gradients and no purple. The dots are a fixed pattern, not a coloured field.
+
+## The plates and the honest lab demos
+
+The seven tabs are Dashboards, Finance, Mobile, AI features, 3D and motion, Sites, and Testing. Each one is a plate with a working piece on it, not a screenshot. The first plate is Central Command, a day feed with six made-up entries, four of them on a phone. Finance is a bill ledger with six made-up bills that you can sort. Sites is this site drawn small. Testing is a table of six routes from a made-up run of this site's Playwright suite, with four routes on a phone.
+
+Every plate that shows real work says who checked it, as a credit line that links to Seth and Christine. Three of the plates show work nobody has hired us for yet. Mobile is a habit tracker, AI features is a reply helper, and 3D and motion is a six-sided cube built from CSS. Each carries a dashed "Lab demo" tag and says so in plain words: "Nobody's hired us for one of these yet. We built this so you don't have to take our word for it."
+
+The reply helper makes no network request, and the cube is plain CSS for now. An estimate on the board puts one common 3D library at about 150 kilobytes, and we have not planned one. The code for each of the three lab demos only loads the first time someone picks its plate. The plates for real work are part of the page itself.
+
+## Motion with reduced-motion fallbacks
+
+We relaxed our own rule against motion for this one site, because the site is the proof of what we can do. The rule we kept is that nothing starts by itself, with two small exceptions. One is the load moment on the home page, where the two headline lines rise and the dots fade in over about 0.9 seconds, once. The other is the missing-page screen, where Holly wiggles and twitches her ears once when it loads.
+
+Picking a tab swaps the blue word and slides the plate in from the side it came from. The moon button switches the theme with a circle that spreads from the button over 0.56 seconds, in browsers that support it. Photo galleries crossfade, and Holly's prints tuck behind one another.
+
+Each of these has a fallback. If you ask your computer to reduce motion, every animation jumps to its final state, the circle becomes an instant switch, the cube holds still and the reply helper shows the whole reply at once. The same instant switch is used in a browser that cannot do the circle.
+
+## The two of us and Holly
+
+The old site had an About page and not much else about who builds the work. The new home page has a section called The two of us, one frame split by a single rule. Seth is the lead software engineer and Christine is the senior QA engineer. Each half has a real photo, a short pitch and links to a page of their own. Under it is a line for anyone who wants to hire us both.
+
+The contact form is now for clients only. Anyone who wants to hire one of us as a person is pointed to that person directly.
+
+After that comes Holly, our Chief Morale Officer. She is a Pembroke Welsh Corgi, and her photos sit in a small pile of prints that you flip through with buttons or the arrow keys. Her rates are very flexible, and anything beef or duck will do. A button gives her a treat, which counts on the page, flips the pile and makes her corgi drawing wiggle. A wrong web address now ends on a page that says "Holly ate this page". The three of us get one wide photo on the sofa, captioned "Sprint planning. Holly abstained."
+
+## How posts get written now: the photo script and the skill
+
+There is no editing system for the blog. We hand over notes and photos, and a written skill does the rest as far as a pull request that we read before anything goes live.
+
+Photos go through one command first. It turns each photo upright, strips everything hidden in it, including where it was taken, and writes two sizes. The originals are never copied into the repository, and the command checks every file it writes. This matters because the repository is public, and a pushed photo would publish its location.
+
+Then the skill drafts the post in a voice guide that sets how we sound. We say "we", use plain words and say only what the notes say. The guide bans habits that make writing read as machine-made, such as lists of three and sentences that end in a colon. A pre-flight script checks the post's front matter and its pictures with their alt text. It also scans for anything on a private list and for stray money amounts, then runs the build. It does not ask a model for its opinion. The skill never merges anything.
+
+## How each change was proved
+
+We did not want to judge the new site by eye, so every change has a check that either passes or stops the pull request. Here is what each one covers.
+
+The look is checked by a test that compares the site against the written design system, and the design system against the boards. If either one drifts from the other, the test fails.
+
+We also ran Lighthouse on the way, three runs each time with the middle score kept. Both of these are earlier stages, not the final result. After the design system went in, the home page scored 100 for performance and 98 for accessibility. The opening page, on its own preview address before it went public, scored 100 and 100. The final scores are in the numbers section below.
+
+Every page that has a board is compared with that board's reference pictures, section by section, at two widths and in both themes. A difference fails the check unless it is in a register of accepted differences with Seth's signature. Some of those differences are temporary. When the ticket a row waits on has merged, the row stops counting and the normal comparison runs again.
+
+The lab demos have their own tests. One asserts that drafting a reply makes zero network requests, and another that the habit counter reads right from none done to all four. Every address from before the rebuild is kept in a list, and each must still answer, or redirect to a page that does. Every image file goes through a check of its hidden metadata, which fails any file that carries some, at the commit and again in the online build. A separate scan reads the text files for private details, for example a server path or a key.
+
+## Before and after numbers
+
+We want a before and after that anyone can check against a file in the repository. Both of the figures below are real measurements. Neither one is a made-up demo figure.
+
+The first is first-load JavaScript, which is the code the browser downloads on a first visit to the home page, counted until the network first goes quiet. Less of it means less to download. You can check the figures in our [performance baseline file](https://github.com/StudioSC-dev/studiosc-portfolio/blob/main/e2e/fixtures/perf-baseline.json).
+
+Before: 276,828 bytes. After: 227,463 bytes. The drop is 17.8 per cent. Both figures are real measurements, one of the old site and one of the finished one.
+
+The second is Lighthouse, a tool that scores a page. We ran it on the finished home page three times and kept the middle score. As a real measurement, the home page scored 100 for performance and 100 for accessibility. One of the three runs scored 66 for performance, and the other two scored 100. The runs are in our [Lighthouse results file](https://github.com/StudioSC-dev/studiosc-portfolio/blob/main/docs/perf/after.json). We never saved a Lighthouse score from before the rebuild, so there is nothing to set beside these, and we show them on their own.
