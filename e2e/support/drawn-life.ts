@@ -230,7 +230,11 @@ function collect(child: ChildProcess): { text: () => string } {
 async function runBuild(root: string): Promise<void> {
   const child = spawn("npm", ["run", "build"], {
     cwd: root,
-    env: cleanEnv(BUILD_ENV),
+    env: cleanEnv({
+      ...BUILD_ENV,
+      npm_config_cache: path.join(root, ".npm-cache"),
+      npm_config_update_notifier: "false",
+    }),
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
   });
@@ -323,11 +327,17 @@ export async function serveDrawnLife(
     });
     const url = `http://127.0.0.1:${port}`;
     const until = Date.now() + START_TIMEOUT_MS;
-    // Ready only once this child, still alive, has announced the expected
-    // port; a stranger answering on the port can then not be mistaken for it.
+    // Ready only once this child, still alive, has printed its own `- Local:`
+    // line for the expected port and its `Ready in` line; a stranger answering
+    // on the port can then not be mistaken for it.
+    const local = new RegExp(`^\\s*-\\s*Local:\\s+http://127\\.0\\.0\\.1:${port}\\s*$`, "m");
     const announced = () =>
-      output.text().includes(`:${port}`) && /ready/i.test(output.text());
+      local.test(output.text()) && /\bReady in\b/.test(output.text());
     for (;;) {
+      if (/EADDRINUSE|address already in use/i.test(output.text()))
+        throw new Error(
+          `the drawn-life server could not bind port ${port}:\n${output.text()}`
+        );
       if (health.down !== null)
         throw new Error(
           `the drawn-life server ${health.down} before it was ready:\n${output.text()}`
@@ -340,9 +350,10 @@ export async function serveDrawnLife(
       if (announced()) {
         try {
           const res = await fetch(url, {
+            redirect: "manual",
             signal: AbortSignal.timeout(Math.min(left, 5_000)),
           });
-          if (res.status < 500 && health.down === null) break;
+          if (res.status < 400 && health.down === null) break;
         } catch {
           // not up yet
         }
