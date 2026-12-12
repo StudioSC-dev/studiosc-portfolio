@@ -10,7 +10,7 @@ PRV-20
 - **Shape:** one grouped ticket. `docs/tickets/PRV-20.md` holds a checklist of the owner's five posts (2026-11-20),
   each ticked as it merges:
   - [ ] Sea-to-Summit Trail Series
-  - [ ] First Out-of-country Hike
+  - [x] First Out-of-country Hike
   - [ ] Coffee/Cafe Hunting
   - [ ] Coron Trip
   - [ ] First Halloween in-costume Run
