@@ -12,7 +12,7 @@ PRV-20
   - [ ] Sea-to-Summit Trail Series
   - [x] First Out-of-country Hike
   - [ ] Coffee/Cafe Hunting
-  - [ ] Coron Trip
+  - [x] Coron Trip
   - [ ] First Halloween in-costume Run
   - [ ] Taipei trip
 - **Files:** may touch only per post, `content/blog/<slug>.mdx`, `public/blog/<slug>/` and that post's tick in
