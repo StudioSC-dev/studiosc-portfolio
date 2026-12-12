@@ -25,7 +25,6 @@ import {
 } from "@playwright/test";
 import { test } from "./support/test";
 import sharp from "sharp";
-import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
 import { stateName, type Sections } from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
@@ -39,6 +38,7 @@ import {
   jpegWithSegment,
   xmpSegment,
 } from "./support/dirty-images";
+import { checkSiteWithDrawnLife } from "./support/drawn-life";
 import { cleanEnv, git, prRange, ROOT, type PrRange } from "./support/git";
 import { collectErrors, stubVercelInsights } from "./support/page";
 
@@ -2257,7 +2257,10 @@ test("PRV-16 fidelity rows", async ({ browser }, testInfo) => {
   expect(new Set(wanted).size, "no comparison is owed twice").toBe(
     wanted.length
   );
-  const result = await checkSite({
+  // Against a build with only the life posts the boards draw
+  // (e2e/support/drawn-life.ts): later life posts give this post neighbours
+  // the board doesn't draw.
+  const result = await checkSiteWithDrawnLife({
     dir: path.join(ROOT, "docs/boards"),
     baseURL: String(testInfo.project.use.baseURL),
     browser,
