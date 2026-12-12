@@ -2,14 +2,19 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { expect } from "@playwright/test";
 import { test } from "./support/test";
-import { checkSite, type Only } from "../scripts/boards/check";
+import type { Only } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
 import { readJson, type Sections } from "../scripts/boards/model";
+import { checkSiteWithDrawnLife } from "./support/drawn-life";
 
 /**
  * PRV-22: every built row in docs/boards/sections.json against the committed
  * board references, at both widths and in both themes. It needs no canvas
  * runtime and no network: only spec.json, ref/ and the site.
+ *
+ * The rows on the life pages are compared on a build of this tree with only
+ * the life posts the boards draw (e2e/support/drawn-life.ts), so later life
+ * posts don't change what the boards are held to.
  *
  * FIDELITY_BOARDS points it at another boards directory (the harness's
  * fixture canvas). With UI_VERIFY=1 it also writes each board/site pair under
@@ -48,7 +53,7 @@ test.describe("fidelity", () => {
       ? (JSON.parse(process.env.FIDELITY_ONLY) as Only)
       : undefined;
 
-    const result = await checkSite({
+    const result = await checkSiteWithDrawnLife({
       dir: DIR,
       baseURL: baseURL!,
       browser,
@@ -64,6 +69,11 @@ test.describe("fidelity", () => {
     });
     for (const u of result.undrawn)
       testInfo.annotations.push({ type: "undrawn (QA)", description: u });
+    if (result.leftOut.length)
+      testInfo.annotations.push({
+        type: "drawn life posts",
+        description: `life pages compared without ${result.leftOut.join(", ")}`,
+      });
 
     const report = process.env.FIDELITY_VERIFIER_REPORT;
     const visible: string[] = [];
