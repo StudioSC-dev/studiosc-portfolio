@@ -15,13 +15,13 @@ import { expect, type Page, type TestInfo } from "@playwright/test";
 import { test } from "./support/test";
 import matter from "gray-matter";
 import sharp from "sharp";
-import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
 import type { Sections } from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
 import urlsFixture from "./fixtures/urls.json";
 import { detectCards } from "./support/cards";
 import { TSX } from "./support/config";
+import { checkSiteWithDrawnLife } from "./support/drawn-life";
 import { changedByPr, git, prRange, ROOT, type PrRange } from "./support/git";
 import { stubVercelInsights } from "./support/page";
 import {
@@ -1929,7 +1929,9 @@ main();
       }
     // The rail is drawn on desktop only.
     expect(undrawn).toEqual(["post-work/toc at 390"]);
-    const result = await checkSite({
+    // blog-life/list against a build with only the life posts the board
+    // draws (e2e/support/drawn-life.ts); the rest against this site.
+    const result = await checkSiteWithDrawnLife({
       dir: path.join(ROOT, "docs/boards"),
       baseURL: String(testInfo.project.use.baseURL),
       browser,

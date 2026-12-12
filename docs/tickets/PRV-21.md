@@ -47,3 +47,16 @@ PRV-21
      when `POST_SCOPE_BASE` is unset does not apply). Every URL in `e2e/fixtures/urls.json` at the PR base keeps its status (a 308 still leads to a 200) and its
      shared navigation links, except that `/blog/work` and the Portfolio case list the new post; routes that later
      tickets build may still answer 404. T: `studiosc-revamp.spec.ts › changes stay within PRV-21 scope`.
+
+## Amendment, 2026-12-08
+
+- **Files:** this ticket file is added to the Files scope for this amendment only.
+- **AC4, numbers:** a before-and-after pair may come from a committed measurement file, labelled as a real
+  measurement. First-load JavaScript for the home page takes its before value from `original` and its after value
+  from `current` in `e2e/fixtures/perf-baseline.json`. No Lighthouse before-measurement is committed, so Lighthouse
+  figures from `docs/perf/after.json` (PRV-18) may appear only as single labelled real measurements, not as pairs.
+  Values from the demo fixtures stay labelled made up. The numbers scenario keeps failing until `docs/perf/after.json` exists.
+- **AC4, directions:** three home pages were drawn first ("Marked proof", recommended, "Specimen cabinet" and
+  "Ship log"). None was taken as drawn. The owner's reaction to Hairline UI became the fourth direction, Range. This
+  is an owner-provided fact (owner design log, 2026-11-19), not held elsewhere in the repository; the spec records it
+  in `OTHER_DIRECTIONS`.
