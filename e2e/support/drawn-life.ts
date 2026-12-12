@@ -144,11 +144,12 @@ function linkOrCopyTree(src: string, dest: string): void {
     throw new Error(`cannot copy ${src}`);
 }
 
+/** A free port, probed on loopback so the server binds where it was checked. */
 async function freePort(): Promise<number> {
   return new Promise<number>((resolve, reject) => {
     const probe = createServer();
     probe.once("error", reject);
-    probe.listen(0, () => {
+    probe.listen(0, "127.0.0.1", () => {
       const { port } = probe.address() as AddressInfo;
       probe.close(() => resolve(port));
     });
@@ -160,16 +161,118 @@ const BUILD_ENV = {
   RESEND_API_KEY: process.env.RESEND_API_KEY ?? "dummy-key-for-build",
 };
 
+const BUILD_TIMEOUT_MS = 540_000;
+const START_TIMEOUT_MS = 60_000;
+const STOP_WAIT_MS = 5_000;
+const OUTPUT_TAIL = 3000;
+
 export interface DrawnLifeSite {
   url: string;
   /** The life posts left out: every one the boards don't draw. */
   leftOut: string[];
-  stop: () => void;
+  stop: () => Promise<void>;
+}
+
+const hasExited = (child: ChildProcess): boolean =>
+  child.exitCode !== null || child.signalCode !== null;
+
+/** Resolves true once `child` has exited, false if `ms` pass first. */
+function exited(child: ChildProcess, ms: number): Promise<boolean> {
+  if (hasExited(child)) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => {
+      child.removeListener("exit", onExit);
+      resolve(false);
+    }, ms);
+    const onExit = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    child.once("exit", onExit);
+  });
+}
+
+/** Signals a child's whole process group (it was started `detached`). */
+function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (!child.pid) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    // already gone
+  }
+}
+
+/** Ends a child's process group: SIGTERM, then SIGKILL after a bounded wait. */
+async function endGroup(child: ChildProcess): Promise<void> {
+  if (!hasExited(child)) {
+    signalGroup(child, "SIGTERM");
+    if (!(await exited(child, STOP_WAIT_MS))) {
+      signalGroup(child, "SIGKILL");
+      await exited(child, STOP_WAIT_MS);
+    }
+  }
+  // Sweep anything the leader left behind in the group.
+  signalGroup(child, "SIGKILL");
+}
+
+/** What a child has written, keeping only the end of it. */
+function collect(child: ChildProcess): { text: () => string } {
+  let out = "";
+  const add = (chunk: Buffer | string) => {
+    out = `${out}${chunk.toString()}`.slice(-64 * 1024);
+  };
+  child.stdout?.on("data", add);
+  child.stderr?.on("data", add);
+  return { text: () => out.slice(-OUTPUT_TAIL) };
+}
+
+/** `npm run build` in its own process group; the whole group dies on timeout. */
+async function runBuild(root: string): Promise<void> {
+  const child = spawn("npm", ["run", "build"], {
+    cwd: root,
+    env: cleanEnv(BUILD_ENV),
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
+  });
+  const output = collect(child);
+  const state: { failure: string | null } = { failure: null };
+  child.once("error", (e) => {
+    state.failure = `could not start: ${e.message}`;
+  });
+  const timer = setTimeout(() => {
+    state.failure = `timed out after ${BUILD_TIMEOUT_MS / 1000}s`;
+    signalGroup(child, "SIGKILL");
+  }, BUILD_TIMEOUT_MS);
+  try {
+    // A spawn error may mean no exit event ever comes.
+    await new Promise<void>((resolve) => {
+      child.once("error", () => resolve());
+      child.once("exit", () => resolve());
+      if (hasExited(child)) resolve();
+    });
+    if (state.failure !== null) {
+      signalGroup(child, "SIGKILL");
+      await exited(child, STOP_WAIT_MS);
+    } else if (child.exitCode !== 0) {
+      state.failure = `exited with ${
+        child.signalCode ? `signal ${child.signalCode}` : `code ${child.exitCode}`
+      }`;
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  // The group may outlive its leader; nothing of the build may keep running.
+  signalGroup(child, "SIGKILL");
+  if (state.failure !== null)
+    throw new Error(
+      `the drawn-life build failed (${state.failure}):\n${output.text()}`
+    );
 }
 
 /**
  * Builds the working tree with only the life posts the boards draw and serves
- * it on a free port. `stop` ends the server and removes the copy.
+ * it on a free loopback port. `stop` ends the server and its process group,
+ * waits for it to exit, then removes the copy.
  */
 export async function serveDrawnLife(
   dir: string,
@@ -178,13 +281,8 @@ export async function serveDrawnLife(
   const drawn = drawnLifePosts(dir, sections);
   const root = mkdtempSync(path.join(tmpdir(), "drawn-life-"));
   let server: ChildProcess | null = null;
-  const stop = () => {
-    if (server?.pid)
-      try {
-        process.kill(-server.pid);
-      } catch {
-        // already gone
-      }
+  const stop = async () => {
+    if (server) await endGroup(server);
     rmSync(root, { recursive: true, force: true });
   };
   try {
@@ -202,38 +300,58 @@ export async function serveDrawnLife(
     const leftOut = life.filter((slug) => !drawn.includes(slug));
     for (const slug of leftOut)
       rmSync(path.join(root, "content/blog", `${slug}.mdx`));
-    const built = spawnSync("npm", ["run", "build"], {
-      cwd: root,
-      encoding: "utf8",
-      env: cleanEnv(BUILD_ENV),
-      timeout: 540_000,
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    if (built.status !== 0)
-      throw new Error(
-        `the drawn-life build failed:\n${`${built.stdout}\n${built.stderr}`.slice(-3000)}`
-      );
+    await runBuild(root);
     const port = await freePort();
-    server = spawn(
+    const child = spawn(
       path.join(root, "node_modules/.bin/next"),
-      ["start", "-p", String(port)],
-      { cwd: root, env: cleanEnv(BUILD_ENV), stdio: "ignore", detached: true }
-    );
-    const url = `http://localhost:${port}`;
-    const until = Date.now() + 60_000;
-    for (;;) {
-      try {
-        if ((await fetch(url)).status < 500) break;
-      } catch {
-        // not up yet
+      ["start", "-H", "127.0.0.1", "-p", String(port)],
+      {
+        cwd: root,
+        env: cleanEnv(BUILD_ENV),
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: true,
       }
-      if (Date.now() > until)
-        throw new Error("the drawn-life server did not start");
-      await new Promise((r) => setTimeout(r, 500));
+    );
+    server = child;
+    const output = collect(child);
+    const health: { down: string | null } = { down: null };
+    child.once("error", (e) => {
+      health.down = `error: ${e.message}`;
+    });
+    child.once("exit", (code, signal) => {
+      health.down = `exited with ${signal ? `signal ${signal}` : `code ${code}`}`;
+    });
+    const url = `http://127.0.0.1:${port}`;
+    const until = Date.now() + START_TIMEOUT_MS;
+    // Ready only once this child, still alive, has announced the expected
+    // port; a stranger answering on the port can then not be mistaken for it.
+    const announced = () =>
+      output.text().includes(`:${port}`) && /ready/i.test(output.text());
+    for (;;) {
+      if (health.down !== null)
+        throw new Error(
+          `the drawn-life server ${health.down} before it was ready:\n${output.text()}`
+        );
+      const left = until - Date.now();
+      if (left <= 0)
+        throw new Error(
+          `the drawn-life server did not start on ${url}:\n${output.text()}`
+        );
+      if (announced()) {
+        try {
+          const res = await fetch(url, {
+            signal: AbortSignal.timeout(Math.min(left, 5_000)),
+          });
+          if (res.status < 500 && health.down === null) break;
+        } catch {
+          // not up yet
+        }
+      }
+      await new Promise((r) => setTimeout(r, Math.min(500, left)));
     }
     return { url, leftOut, stop };
   } catch (e) {
-    stop();
+    await stop();
     throw e;
   }
 }
@@ -270,7 +388,7 @@ export async function checkSiteWithDrawnLife(
         })
       );
     } finally {
-      life.stop();
+      await life.stop();
     }
   }
   return {
