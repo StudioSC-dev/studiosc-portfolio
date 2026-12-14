@@ -182,6 +182,86 @@ const demoId = (i: number) => RANGE_CATEGORIES[i].plate.fragmentId;
 const demoOf = (page: Page, i: number) =>
   slides(page).locator(`[data-lab-demo="${demoId(i)}"]:visible`);
 
+/** All three lab demos are still mounted, each once and in its own plate. */
+async function expectDemosAttached(page: Page) {
+  for (const i of [2, 3, 4]) {
+    const demo = `[data-lab-demo="${demoId(i)}"]`;
+    await expect(page.locator(demo), `${demoId(i)} mounted`).toHaveCount(1);
+    await expect(
+      page.locator(
+        `[aria-roledescription="slide"][aria-label="${label(i)}"] ${demo}`
+      ),
+      `${demoId(i)} inside its own plate`
+    ).toHaveCount(1);
+  }
+}
+
+const SLIDE_ROLES = [
+  "link",
+  "button",
+  "checkbox",
+  "textbox",
+  "slider",
+] as const;
+
+/**
+ * Role queries reach no control inside an unpicked plate, and do reach the
+ * picked plate's: a picked lab plate exposes its demo's controls.
+ */
+async function expectOnlyPickedExposed(page: Page, i: number) {
+  const where = (els: Element[]) =>
+    els.map((el) => ({
+      slide:
+        el
+          .closest('[aria-roledescription="slide"]')
+          ?.getAttribute("aria-label") ?? null,
+      demo:
+        el.closest("[data-lab-demo]")?.getAttribute("data-lab-demo") ?? null,
+    }));
+  const found = (
+    await Promise.all(
+      SLIDE_ROLES.map((role) => page.getByRole(role).evaluateAll(where))
+    )
+  ).flat();
+  const inSlides = found.filter((f) => f.slide !== null);
+  expect(inSlides.length).toBeGreaterThan(0);
+  for (const f of inSlides) expect(f.slide).toBe(label(i));
+  if (LAB[i]) expect(inSlides.some((f) => f.demo === demoId(i))).toBe(true);
+}
+
+/**
+ * Where Tab skips links: nothing focusable inside an unpicked plate takes
+ * focus, and the picked plate's controls, a lab demo's included, do.
+ */
+async function expectOnlyPickedFocusable(page: Page, i: number) {
+  const result = await page.evaluate(() => {
+    const FOCUSABLE =
+      "a[href], button, input, select, textarea, [tabindex]:not([tabindex='-1'])";
+    const out = { hiddenTried: 0, hiddenTook: 0, picked: [] as string[] };
+    for (const slide of document.querySelectorAll<HTMLElement>(
+      '[aria-roledescription="slide"]'
+    ))
+      for (const el of slide.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+        if (!slide.hidden && !el.checkVisibility()) continue;
+        el.focus();
+        const took = document.activeElement === el;
+        if (slide.hidden) {
+          out.hiddenTried++;
+          if (took) out.hiddenTook++;
+        } else if (took)
+          out.picked.push(
+            el.closest("[data-lab-demo]")?.getAttribute("data-lab-demo") ?? ""
+          );
+        el.blur();
+      }
+    return out;
+  });
+  expect(result.hiddenTried).toBeGreaterThan(0);
+  expect(result.hiddenTook).toBe(0);
+  expect(result.picked.length).toBeGreaterThan(0);
+  if (LAB[i]) expect(result.picked).toContain(demoId(i));
+}
+
 /** PRV-8 links the credit's names; before it merges they are plain text. */
 const prv8Merged = () =>
   (JSON.parse(read(MERGED)) as string[]).includes("PRV-8");
@@ -509,10 +589,12 @@ test("the whole shell", async ({ page, browser }, testInfo) => {
   await context.close();
 });
 
-test("every control picks a plate", async ({ page }, testInfo) => {
-  chromiumOnly(testInfo);
-  // STU-909's Tab traversals visit every plate at both widths.
+// STU-909: this runs in every project. The real Tab traversal runs where the
+// engine tabs to links (Chromium, Firefox, Mobile Chrome); WebKit and Mobile
+// Safari check the same property through .focus() and role queries.
+test("every control picks a plate", async ({ page, browserName }) => {
   test.setTimeout(180_000);
+  const tabsToLinks = browserName !== "webkit";
   const expectPicked = async (i: number, desktop: boolean) => {
     await expect(slides(page)).toHaveCount(1);
     await expect(slides(page)).toHaveAttribute("aria-label", label(i));
@@ -569,6 +651,12 @@ test("every control picks a plate", async ({ page }, testInfo) => {
     for (let i = 0; i < 7; i++) {
       await tabs(page).nth(i).click();
       await expectPicked(i, desktop);
+      await expectDemosAttached(page);
+      await expectOnlyPickedExposed(page, i);
+      if (!tabsToLinks) {
+        await expectOnlyPickedFocusable(page, i);
+        continue;
+      }
       await before.focus();
       const stops: { slide: string | null; demo: string | null }[] = [];
       let reached = false;
@@ -1639,6 +1727,7 @@ async function swapEveryPlate(page: Page, width: StageWidth): Promise<SwapRun> {
     await tabs(page).nth(i).click();
     swaps.push({ to: i, hold: await settleSwap(page, i) });
   }
+  await expectDemosAttached(page);
   return { start, swaps, natural: await naturalHeights(page) };
 }
 
@@ -1745,6 +1834,7 @@ test("swap by tab, next and back keeps the stage height", async ({
       await step("next wraps to the first", 0, next, "plate-from-right");
       await step("pick Turntable", 4, pick(4), "plate-from-right");
       await step("pick Sites", 5, pick(5), "plate-from-right");
+      await expectDemosAttached(page);
       const tallest = Math.max(...(await naturalHeights(page)));
       expect(start.stages, `${at}: before the first swap`).toEqual([tallest]);
       for (const { step: name, hold } of holds) {
