@@ -2128,16 +2128,19 @@ main();
       };
       let gap = await gapPoint();
       await page.evaluate(
-        (y) => window.scrollBy(0, y - innerHeight / 2),
+        (y) =>
+          window.scrollBy({ top: y - innerHeight / 2, behavior: "instant" }),
         gap.y
       );
       gap = await gapPoint();
       for (const [label, point] of [
-        ["heading", headingPoint],
         ["gap", gap],
+        ["heading", headingPoint],
       ] as const) {
         if (label === "heading")
-          await page.evaluate(() => window.scrollTo(0, 0));
+          await page.evaluate(() =>
+            window.scrollTo({ top: 0, behavior: "instant" })
+          );
         const hit = await page.evaluate(
           ([px, py]) => {
             const el = document.elementFromPoint(px, py);
