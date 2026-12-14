@@ -230,7 +230,7 @@ async function expectOnlyPickedExposed(page: Page, i: number) {
 }
 
 /**
- * Where Tab skips links: nothing focusable inside an unpicked plate takes
+ * Beside the Tab traversal: nothing focusable inside an unpicked plate takes
  * focus, and the picked plate's controls, a lab demo's included, do.
  */
 async function expectOnlyPickedFocusable(page: Page, i: number) {
@@ -589,12 +589,12 @@ test("the whole shell", async ({ page, browser }, testInfo) => {
   await context.close();
 });
 
-// STU-909: this runs in every project. The real Tab traversal runs where the
-// engine tabs to links (Chromium, Firefox, Mobile Chrome); WebKit and Mobile
-// Safari check the same property through .focus() and role queries.
+// STU-909: this runs in every project, with a real Tab traversal in each.
+// WebKit (and Mobile Safari) skip links on a plain Tab, so there Alt+Tab
+// walks every control, as Safari's option-Tab does.
 test("every control picks a plate", async ({ page, browserName }) => {
   test.setTimeout(180_000);
-  const tabsToLinks = browserName !== "webkit";
+  const tab = browserName === "webkit" ? "Alt+Tab" : "Tab";
   const expectPicked = async (i: number, desktop: boolean) => {
     await expect(slides(page)).toHaveCount(1);
     await expect(slides(page)).toHaveAttribute("aria-label", label(i));
@@ -653,15 +653,12 @@ test("every control picks a plate", async ({ page, browserName }) => {
       await expectPicked(i, desktop);
       await expectDemosAttached(page);
       await expectOnlyPickedExposed(page, i);
-      if (!tabsToLinks) {
-        await expectOnlyPickedFocusable(page, i);
-        continue;
-      }
+      await expectOnlyPickedFocusable(page, i);
       await before.focus();
       const stops: { slide: string | null; demo: string | null }[] = [];
       let reached = false;
       for (let n = 0; n < 80 && !reached; n++) {
-        await page.keyboard.press("Tab");
+        await page.keyboard.press(tab);
         const at = await page.evaluate(() => {
           const el = document.activeElement;
           return {
