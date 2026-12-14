@@ -11,7 +11,7 @@ PRV-20
   each ticked as it merges:
   - [x] Sea-to-Summit Trail Series
   - [x] First Out-of-country Hike
-  - [ ] Coffee/Cafe Hunting
+  - [x] Coffee/Cafe Hunting
   - [x] Coron Trip
   - [x] First Halloween in-costume Run
   - [ ] Taipei trip
