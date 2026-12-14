@@ -7,8 +7,9 @@ import { ROOT } from "./support/git";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import matter from "gray-matter";
 import { cleanEnv, git, gitBuffer, prRange } from "./support/git";
 
 const header = (page: Page) =>
@@ -305,13 +306,20 @@ test.describe("Odd blog paths", () => {
       testInfo.project.name !== "chromium",
       "judged once, in desktop Chromium: each scenario builds the site"
     );
-    await withBlogBuild([], async (origin, tree) => {
+    await withBlogBuild([], async (origin, tree, copy) => {
       expect(await statusAndHeading(page, origin, ODD_SLUG)).toEqual(HOLLY_404);
       expect(await statusAndHeading(page, origin, LOCK_URL)).toEqual(HOLLY_404);
       // Real pages and assets still answer 200 (they did on 91bb4ac).
       const post = await statusAndHeading(page, origin, POST_URL);
       expect(post.status).toBe(200);
       expect(post.holly).toBe(false);
+      const title = matter(
+        await readFile(path.join(copy, "content/blog/welcome.mdx"), "utf8")
+      ).data.title;
+      expect(title).toBe("Welcome to StudioSC");
+      await expect(
+        page.getByRole("main").getByRole("heading", { level: 1 })
+      ).toHaveText(title);
       const asset = await fetch(origin + ASSET_URL);
       expect(asset.status).toBe(200);
       const bytes = Buffer.from(await asset.arrayBuffer());
