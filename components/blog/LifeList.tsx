@@ -13,10 +13,7 @@ export default function LifeList({ posts }: { posts: BlogPost[] }) {
     <ul className="m-0 mt-6 grid list-none grid-cols-1 gap-8 p-0 md:mt-10 md:grid-cols-2 md:gap-x-12 md:gap-y-10">
       {posts.map((post) => (
         <li key={post.slug} className="min-w-0">
-          <article
-            aria-labelledby={`post-${post.slug}`}
-            className="relative"
-          >
+          <article aria-labelledby={`post-${post.slug}`} className="relative">
             {post.cover && (
               // The cover is the committed file its frontmatter names, so the
               // plain element needs no loader. No srcset: only that file is
