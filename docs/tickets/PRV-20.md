@@ -9,7 +9,7 @@ PRV-20
   we invent nothing.
 - **Shape:** one grouped ticket. `docs/tickets/PRV-20.md` holds a checklist of the owner's five posts (2026-11-20),
   each ticked as it merges:
-  - [ ] Sea-to-Summit Trail Series
+  - [x] Sea-to-Summit Trail Series
   - [x] First Out-of-country Hike
   - [ ] Coffee/Cafe Hunting
   - [x] Coron Trip
