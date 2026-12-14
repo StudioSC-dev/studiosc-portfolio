@@ -1809,12 +1809,58 @@ const STU909_FILES = [
 /** The owner's request every added register row cites, as its `from` opens. */
 const STU909_FROM =
   'owner request, 2026-12-15: "On the front page, the carousel doesn\'t have a uniform size for the content, so clicking left and right on the carousel causes the layout to change. This part (the carousel div) should be fixed in place, it should not move the next div up and down(the two of us)" (STU-909)';
-/** The home rows the fixed stage changes: the range and its plates. */
+/**
+ * The home rows the fixed stage changes: the range and every plate shorter
+ * than the tallest (Finance is the tallest at both board widths).
+ */
 const STAGE_ROWS =
-  /^home\/(range|plate-(dashboards|finance|mobile|ai|3d|sites|testing))$/;
-/** Heights, derived aspect ratios, vertical positions and vertical gaps. */
-const STAGE_GEOMETRY =
-  /^(box height|key [a-z-]+(:\d+)? (height|aspect ratio|y)|gap [a-z-]+(:\d+)? to [a-z-]+(:\d+)?)$/;
+  /^home\/(range|plate-(dashboards|mobile|ai|3d|sites|testing))$/;
+const NUMBER = /^-?\d+(\.\d+)?$/;
+
+/**
+ * The keys of a stage row that the fixed stage resizes or moves, at a board
+ * width: a plate's frame grows; in the range the peeks grow (1440), and their
+ * text, Previous, the counter and Next sit lower. The tab row (1440:
+ * control:0-6) and the chip row (390: control:0-8) sit above the stage and
+ * never move.
+ */
+function stageKeys(section: string, width: string) {
+  const at = (key: string, kind: string) => {
+    const m = new RegExp(`^${kind}:(\\d+)$`).exec(key);
+    return m ? Number(m[1]) : -1;
+  };
+  const text = (key: string) => at(key, "text") >= 0;
+  if (section.startsWith("home/plate-"))
+    return { resized: (k: string) => k === "frame:0", moved: () => false };
+  if (section === "home/range" && width === "1440")
+    return {
+      resized: (k: string) => k === "peek-left" || k === "peek-right",
+      moved: (k: string) => text(k) || at(k, "control") >= 7,
+    };
+  if (section === "home/range" && width === "390")
+    return {
+      resized: () => false,
+      moved: (k: string) => text(k) || at(k, "control") >= 9,
+    };
+  return null;
+}
+
+/**
+ * Whether a property is geometry the fixed stage changes on this row: its
+ * height, a resized key's height or aspect ratio, a moved key's y, or a
+ * vertical gap with a resized or moved key above it or a moved key below.
+ */
+function stageMoves(section: string, width: string, property: string) {
+  const keys = stageKeys(section, width);
+  if (!keys) return false;
+  if (property === "box height") return true;
+  const key = /^key (\S+) (height|aspect ratio|y)$/.exec(property);
+  if (key) return key[2] === "y" ? keys.moved(key[1]) : keys.resized(key[1]);
+  const gap = /^gap (\S+) to (\S+)$/.exec(property);
+  if (gap)
+    return keys.resized(gap[1]) || keys.moved(gap[1]) || keys.moved(gap[2]);
+  return false;
+}
 
 /** The lines `after` adds to `before`, or null when it drops or edits one. */
 function addedLines(before: string, after: string): string[] | null {
@@ -1841,11 +1887,27 @@ function registerProblems(before: string, after: string): string[] {
     if (!isAccepted(d)) problems.push(`${d.id}: not signed by the owner`);
     if (!d.from.startsWith(STU909_FROM))
       problems.push(`${d.id}: does not cite the owner's 2026-12-15 request`);
-    for (const section of d.section)
-      if (!STAGE_ROWS.test(section))
+    for (const [name, list] of [
+      ["section", d.section],
+      ["state", d.state],
+      ["width", d.width],
+      ["theme", d.theme],
+    ] as const)
+      if (!list.length || list.some((v) => !v))
+        problems.push(`${d.id}: no ${name}`);
+    if (!NUMBER.test(d.board) || !NUMBER.test(d.built))
+      problems.push(`${d.id}: board and built are not numbers`);
+    for (const section of d.section) {
+      if (!STAGE_ROWS.test(section)) {
         problems.push(`${d.id}: ${section} is not a stage row`);
-    if (!STAGE_GEOMETRY.test(d.property))
-      problems.push(`${d.id}: ${d.property} is not stage geometry`);
+        continue;
+      }
+      for (const width of d.width)
+        if (!stageMoves(section, width, d.property))
+          problems.push(
+            `${d.id}: the stage does not change ${section} ${width} ${d.property}`
+          );
+    }
     if (d.expires) problems.push(`${d.id}: expires`);
   }
   return problems;
@@ -1877,28 +1939,57 @@ test(STU909_TITLE, async ({}, testInfo) => {
     outside(["components/range/Plate.tsx", "app/globals.css", SPEC])
   ).toEqual(["components/range/Plate.tsx", SPEC]);
   const cells = (c: Record<string, string>) =>
-    `| ${c.id} | ${c.section} | tab-ai, tab-ai-rm | 1440 | light, dark | \`${c.property}\` | \`458\` | \`714\` | ${c.from} | ${c.accepted} | - |`;
+    `| ${c.id} | ${c.section} | tab-ai, tab-ai-rm | ${c.width} | light, dark | \`${c.property}\` | \`${c.board}\` | \`714\` | ${c.from} | ${c.accepted} | - |`;
   const good = {
     id: "STU909-control",
     section: "home/range",
+    width: "1440",
     property: "box height",
+    board: "458",
     from: `${STU909_FROM}; control`,
     accepted: "owner, 2026-12-16",
   };
   const plus = (row: string) => `${before.replace(/\n$/, "")}\n${row}\n`;
-  expect(registerProblems(before, plus(cells(good)))).toEqual([]);
+  const problemsOf = (change: Partial<typeof good>) =>
+    registerProblems(before, plus(cells({ ...good, ...change })));
+  const id = good.id;
+  expect(problemsOf({})).toEqual([]);
+  expect(problemsOf({ property: "key control:7 y" })).toEqual([]);
+  expect(problemsOf({ width: "390", property: "key control:9 y" })).toEqual([]);
+  expect(problemsOf({ accepted: "pending" })).toEqual([
+    `${id}: not signed by the owner`,
+  ]);
+  expect(problemsOf({ from: "the stage" })).toEqual([
+    `${id}: does not cite the owner's 2026-12-15 request`,
+  ]);
+  expect(problemsOf({ section: "home/people" })).toEqual([
+    `${id}: home/people is not a stage row`,
+  ]);
+  expect(problemsOf({ section: "home/plate-finance" })).toEqual([
+    `${id}: home/plate-finance is not a stage row`,
+  ]);
+  expect(problemsOf({ section: "" })).toEqual([`${id}: no section`]);
+  expect(problemsOf({ board: "tall" })).toEqual([
+    `${id}: board and built are not numbers`,
+  ]);
+  expect(problemsOf({ property: "box width" })).toEqual([
+    `${id}: the stage does not change home/range 1440 box width`,
+  ]);
+  // The Dashboards tab sits above the stage, and so does a 390 chip.
+  expect(problemsOf({ property: "key control:0 y" })).toEqual([
+    `${id}: the stage does not change home/range 1440 key control:0 y`,
+  ]);
+  expect(problemsOf({ width: "390", property: "key control:8 y" })).toEqual([
+    `${id}: the stage does not change home/range 390 key control:8 y`,
+  ]);
+  expect(problemsOf({ property: "gap control:0 to control:1" })).toEqual([
+    `${id}: the stage does not change home/range 1440 gap control:0 to control:1`,
+  ]);
   expect(
-    registerProblems(before, plus(cells({ ...good, accepted: "pending" })))
-  ).toEqual(["STU909-control: not signed by the owner"]);
-  expect(
-    registerProblems(before, plus(cells({ ...good, from: "the stage" })))
-  ).toEqual(["STU909-control: does not cite the owner's 2026-12-15 request"]);
-  expect(
-    registerProblems(before, plus(cells({ ...good, section: "home/people" })))
-  ).toEqual(["STU909-control: home/people is not a stage row"]);
-  expect(
-    registerProblems(before, plus(cells({ ...good, property: "box width" })))
-  ).toEqual(["STU909-control: box width is not stage geometry"]);
+    problemsOf({ section: "home/plate-ai", property: "key text:0 y" })
+  ).toEqual([
+    `${id}: the stage does not change home/plate-ai 1440 key text:0 y`,
+  ]);
   const edited = before.replace("| D35 |", "| D35b |");
   expect(registerProblems(before, edited)).toEqual([
     `${DEVIATIONS}: drops or edits a line`,
