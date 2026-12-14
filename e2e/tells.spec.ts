@@ -123,6 +123,13 @@ function scanRows(arg: {
   return out;
 }
 
+/** What the gallery reader returns for one gallery. */
+interface GalleryRead {
+  at: number;
+  of: number;
+  pressed: (string | null)[];
+}
+
 /** What the form helper's draft area shows at one animation frame. */
 interface DraftSnap {
   draft: string | null;
@@ -138,8 +145,8 @@ interface DraftFrames {
 
 /**
  * How the next form-helper click behaves: as it is ("normal"), cut off before
- * the draft update ("suppress"), or cut off and replayed on the first
- * post-action frame, so the reply lands one frame late ("late").
+ * the draft update ("suppress"), or let through with the page's reaction
+ * hidden until the second post-action frame ("late").
  */
 type DraftMode = "normal" | "suppress" | "late";
 
@@ -167,27 +174,28 @@ async function armDraftCapture(page: Page, mode: DraftMode): Promise<void> {
       if (!button) return;
       document.removeEventListener("click", onClick, true);
       let reached = false;
-      const cut = (e: Event) => {
+      // "suppress" stops the click on the button, so the page never reacts.
+      const note = (e: Event) => {
         reached = true;
-        e.stopPropagation();
+        if (how === "suppress") e.stopPropagation();
       };
-      if (how !== "normal") button.addEventListener("click", cut);
+      if (how !== "normal") button.addEventListener("click", note);
+      // "late" lets the real click through and hides the page's reaction
+      // (the draft) until the second frame.
+      const hide = document.createElement("style");
+      if (how === "late") {
+        hide.textContent = `${demo} [data-draft] { visibility: hidden }`;
+        document.head.append(hide);
+      }
       w.__draftFrames = new Promise<DraftFrames>((resolve) => {
         requestAnimationFrame(() => {
           const first = snap();
+          hide.remove();
           requestAnimationFrame(() => {
             resolve({ first, second: snap(), reached });
           });
         });
       });
-      if (how === "late") {
-        requestAnimationFrame(() => {
-          button.removeEventListener("click", cut);
-          button.dispatchEvent(
-            new MouseEvent("click", { bubbles: true, cancelable: true })
-          );
-        });
-      }
     };
     document.addEventListener("click", onClick, true);
   }, mode);
@@ -367,6 +375,13 @@ function specOutline(
           ? body.body
           : null;
       if (!block || !ts.isBlock(block)) throw new Error("no describe body");
+      // The describe call's own title and other arguments must not change.
+      kept.push(
+        `describe args: ${node.expression.arguments
+          .filter((arg) => arg !== body)
+          .map((arg) => arg.getText())
+          .join(", ")}`
+      );
       for (const inner of block.statements) {
         const name = title(inner);
         if (name !== null) {
@@ -740,6 +755,8 @@ test.describe("tells", () => {
         const w = window as unknown as {
           __motion: string[];
           __snap: () => string[];
+          __arm: (name: string, arg: Record<string, number>) => void;
+          __first?: Promise<{ value: unknown }>;
         };
         w.__motion = log;
         for (const type of ["animationstart", "transitionrun"]) {
@@ -790,9 +807,147 @@ test.describe("tells", () => {
               );
             }
           );
+        // Destination readers, run in the page on the first animation frame
+        // after the next click. Each returns plain data the test judges.
+        const visibleEl = (el: Element) =>
+          el.checkVisibility({ checkVisibilityCSS: true });
+        const num = (text: string | null | undefined, re: RegExp) => {
+          const m = re.exec(text ?? "");
+          return m ? [Number(m[1]), Number(m[2])] : [0, 0];
+        };
+        const readers: Record<
+          string,
+          (arg: Record<string, number>) => unknown
+        > = {
+          theme: () => document.documentElement.getAttribute("data-theme"),
+          tab: ({ i }) => {
+            const group = [...document.querySelectorAll('[role="group"]')].find(
+              (g) =>
+                g.getAttribute("aria-label") === "Choose a category" &&
+                visibleEl(g)
+            );
+            const chips = [...(group?.querySelectorAll("button") ?? [])];
+            const counter = document.querySelector(
+              '#cabinet p[aria-live="polite"]'
+            );
+            const [at, of] = num(counter?.textContent, /(\d+) of (\d+)/);
+            const slide = document.querySelector(
+              `#cabinet [aria-roledescription="slide"][aria-label^="${i + 1} of "]`
+            ) as HTMLElement | null;
+            return {
+              pressed: chips[i]?.getAttribute("aria-pressed") ?? null,
+              at,
+              of,
+              count: chips.length,
+              shown: slide ? !slide.hidden : null,
+            };
+          },
+          strip: () => {
+            const group = [...document.querySelectorAll('[role="group"]')].find(
+              (g) =>
+                g.getAttribute("aria-label") === "Choose a category" &&
+                visibleEl(g)
+            ) as HTMLElement | undefined;
+            return {
+              scrollLeft: group?.scrollLeft ?? 0,
+              selected: [
+                ...(group?.querySelectorAll("button") ?? []),
+              ].findIndex((b) => b.getAttribute("aria-pressed") === "true"),
+            };
+          },
+          plate: () =>
+            num(
+              document.querySelector('#cabinet p[aria-live="polite"]')
+                ?.textContent,
+              /(\d+) of (\d+)/
+            ),
+          filter: ({ i }) => {
+            const group = [...document.querySelectorAll('[role="group"]')].find(
+              (g) =>
+                g.getAttribute("aria-label") === "Filter by status" &&
+                visibleEl(g)
+            );
+            const pressed =
+              group
+                ?.querySelectorAll("button")
+                [i]?.getAttribute("aria-pressed") ?? null;
+            const rows = [...document.querySelectorAll("[data-work] ol > li")]
+              .filter((li) => !(li as HTMLElement).hidden)
+              .map((li) => (li as HTMLElement).dataset.status ?? "");
+            return { pressed, rows };
+          },
+          gallery: ({ g }) => {
+            const figure = [...document.querySelectorAll("figure")].filter(
+              (f) => f.querySelector("[data-gallery-counter]")
+            )[g];
+            const [at, of] = num(
+              figure?.querySelector("[data-gallery-counter]")?.textContent,
+              /(\d+)\s*\/\s*(\d+)/
+            );
+            const pressed = [...(figure?.querySelectorAll("button") ?? [])]
+              .filter((b) =>
+                /^Photo \d+ of \d+$/.test(b.getAttribute("aria-label") ?? "")
+              )
+              .map((b) => b.getAttribute("aria-pressed"));
+            return { at, of, pressed };
+          },
+          pile: () => {
+            const live = [
+              ...document.querySelectorAll('p[aria-live="polite"]'),
+            ];
+            const counter = live.find((p) =>
+              /^\d+ \/ \d+$/.test((p.textContent ?? "").trim())
+            );
+            const treats = live.find((p) =>
+              /^Treats today: \d+$/.test((p.textContent ?? "").trim())
+            );
+            const [at, of] = num(counter?.textContent, /(\d+) \/ (\d+)/);
+            return {
+              at,
+              of,
+              fed: Number(/(\d+)$/.exec(treats?.textContent ?? "")?.[1] ?? 0),
+            };
+          },
+        };
+        w.__arm = (name, arg) => {
+          w.__first = undefined;
+          const onClick = () => {
+            document.removeEventListener("click", onClick, true);
+            w.__first = new Promise((resolve) =>
+              requestAnimationFrame(() =>
+                resolve({ value: readers[name](arg) })
+              )
+            );
+          };
+          document.addEventListener("click", onClick, true);
+        };
       });
       const page = await context.newPage();
       await stubVercelInsights(page);
+
+      /**
+       * Arms the page to read one destination on the first animation frame
+       * after the next click, and returns that capture once it has run.
+       */
+      const arm = (name: string, arg: Record<string, number> = {}) =>
+        page.evaluate(
+          ([n, a]) =>
+            (
+              window as unknown as {
+                __arm: (n: string, a: Record<string, number>) => void;
+              }
+            ).__arm(n as string, a as Record<string, number>),
+          [name, arg]
+        );
+      const captured = async <T>(): Promise<T> => {
+        const got = await page.evaluate(
+          () =>
+            (window as unknown as { __first?: Promise<{ value: unknown }> })
+              .__first ?? null
+        );
+        if (got === null) throw new Error("the armed click never happened");
+        return got.value as T;
+      };
 
       /** Two frames on, so a fallback that waits a frame or two still shows. */
       const frames = (): Promise<string[]> =>
@@ -888,12 +1043,13 @@ test.describe("tells", () => {
           if ((await visible(toggle).count()) === 0) break;
           const was = await theme();
           const now = was === "dark" ? "light" : "dark";
+          await arm("theme");
           await observe(
             `${where} (theme ${direction})`,
             800,
             () => click(toggle),
             async () => {
-              const got = await theme();
+              const got = await captured<string | null>();
               return got === now
                 ? undefined
                 : `theme is ${got} at the first frame, not ${now}`;
@@ -918,19 +1074,18 @@ test.describe("tells", () => {
           for (let i = 0; i < count; i++) {
             const chip = visible(tabs).first().getByRole("button").nth(i);
             const name = (await chip.textContent())?.trim() ?? `tab ${i}`;
+            await arm("tab", { i });
             await observe(
               `${where} (tab ${name})`,
               1000,
               () => chip.click({ timeout: 5000 }),
               async () => {
-                const [at, of] = await position();
-                const slide = page.locator(
-                  `#cabinet [aria-roledescription="slide"][aria-label^="${i + 1} of "]`
-                );
-                const shown = await slide.evaluate(
-                  (el) => !(el as HTMLElement).hidden
-                );
-                const pressed = await chip.getAttribute("aria-pressed");
+                const { pressed, at, of, shown } = await captured<{
+                  pressed: string | null;
+                  at: number;
+                  of: number;
+                  shown: boolean | null;
+                }>();
                 return pressed === "true" &&
                   at === i + 1 &&
                   of === count &&
@@ -992,15 +1147,20 @@ test.describe("tells", () => {
             if ((await visible(strip).count()) === 0 || !wide) continue;
             const before = await scrolled();
             const selected = await pressedChip();
+            await arm("strip");
             await observe(
               `${where} (scroll the categories ${way})`,
               800,
               () => click(strip),
               async () => {
-                const after = await scrolled();
+                const got = await captured<{
+                  scrollLeft: number;
+                  selected: number;
+                }>();
+                const after = got.scrollLeft;
                 const moved =
                   way === "forward" ? after > before : after < before;
-                const same = (await pressedChip()) === selected;
+                const same = got.selected === selected;
                 return moved && same
                   ? undefined
                   : `strip ${way}: scrollLeft ${before} to ${after}, selection kept ${same}`;
@@ -1015,12 +1175,13 @@ test.describe("tells", () => {
                 label === "Next plate"
                   ? (was % of) + 1
                   : ((was + of - 2) % of) + 1;
+              await arm("plate");
               await observe(
                 `${where} (${label})`,
                 1000,
                 () => click(step),
                 async () => {
-                  const [at] = await position();
+                  const [at] = await captured<number[]>();
                   return at === want
                     ? undefined
                     : `${label}: counter is ${at}, not ${want}`;
@@ -1039,19 +1200,16 @@ test.describe("tells", () => {
           for (let i = 0; i < total; i++) {
             const button = visible(filter).first().getByRole("button").nth(i);
             const label = (await button.textContent())?.trim() ?? `filter ${i}`;
+            await arm("filter", { i });
             await observe(
               `${where} (filter ${label})`,
               800,
               () => button.click({ timeout: 5000 }),
               async () => {
-                const pressed = await button.getAttribute("aria-pressed");
-                const rows = await page
-                  .locator("[data-work] ol > li")
-                  .evaluateAll((lis) =>
-                    lis
-                      .filter((li) => !(li as HTMLElement).hidden)
-                      .map((li) => (li as HTMLElement).dataset.status ?? "")
-                  );
+                const { pressed, rows } = await captured<{
+                  pressed: string | null;
+                  rows: string[];
+                }>();
                 const key = keys[i];
                 const narrowed =
                   key === "all" || rows.every((status) => status === key);
@@ -1087,6 +1245,7 @@ test.describe("tells", () => {
           const step = async (label: string, delta: 1 | -1) => {
             const [was, of] = await read();
             const want = ((was - 1 + delta + of) % of) + 1;
+            await arm("gallery", { g });
             await observe(
               `${where} (gallery ${g + 1}: ${label})`,
               800,
@@ -1095,10 +1254,9 @@ test.describe("tells", () => {
                   .getByRole("button", { name: label, exact: true })
                   .click(),
               async () => {
-                const [at] = await read();
-                const pressed = await thumbs
-                  .nth(want - 1)
-                  .getAttribute("aria-pressed");
+                const got = await captured<GalleryRead>();
+                const at = got.at;
+                const pressed = got.pressed[want - 1];
                 return at === want && pressed === "true"
                   ? undefined
                   : `${label}: counter ${at}, wanted ${want}, thumbnail pressed ${pressed}`;
@@ -1110,15 +1268,14 @@ test.describe("tells", () => {
           await step("Previous photo", -1);
           for (let i = 0; i < photos; i++) await step("Next photo", 1);
           for (let i = 0; i < photos; i++) {
+            await arm("gallery", { g });
             await observe(
               `${where} (gallery ${g + 1}: photo ${i + 1})`,
               800,
               () => thumbs.nth(i).click(),
               async () => {
-                const [at, of] = await read();
-                const pressed = await thumbs
-                  .nth(i)
-                  .getAttribute("aria-pressed");
+                const { at, of, pressed: all } = await captured<GalleryRead>();
+                const pressed = all[i];
                 return at === i + 1 && of === photos && pressed === "true"
                   ? undefined
                   : `photo ${i + 1}: counter ${at} of ${of}, pressed ${pressed}`;
@@ -1155,12 +1312,15 @@ test.describe("tells", () => {
             const control = page.getByRole("button", { name, exact: true });
             if ((await visible(control).count()) === 0) continue;
             const [was, of, fed] = await pileAt();
+            await arm("pile");
             await observe(
               `${where} (${name})`,
               1000,
               () => click(control),
               async () => {
-                const [at, , fedNow] = await pileAt();
+                const got = await captured<{ at: number; fed: number }>();
+                const at = got.at;
+                const fedNow = got.fed;
                 const ok =
                   name === "Next photo of Holly"
                     ? at === (was % of) + 1
@@ -1208,7 +1368,7 @@ test.describe("tells", () => {
     expect(
       replyMissing(frames.first, expected),
       "the first frame lacks the reply"
-    ).toBe("no reply is drawn");
+    ).toBe("the reply is not visible");
     expect(
       replyMissing(frames.second, expected),
       "the second frame holds the full expected reply"
