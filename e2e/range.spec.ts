@@ -1803,6 +1803,7 @@ const STU909_FILES = [
   "components/range/RangeSwitch.tsx",
   "app/globals.css",
   "e2e/range.spec.ts",
+  "e2e/support/cards.ts",
   DEVIATIONS,
 ];
 /** The owner's request every added register row cites, as its `from` opens. */
