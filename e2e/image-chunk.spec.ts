@@ -280,6 +280,14 @@ test("a post or the writing list loads the shared chunk once", async ({
 test("a post reached by a link hydrates its gallery", async ({
   page,
 }, testInfo) => {
+  const total = Object.keys(
+    JSON.parse(
+      readFileSync(
+        path.join(ROOT, "public/blog/first-marathon/photos.json"),
+        "utf8"
+      )
+    ).photos
+  ).length;
   chromiumOnly(testInfo);
   await stubVercelInsights(page);
   await page.goto("/blog", { waitUntil: "networkidle" });
@@ -301,11 +309,11 @@ test("a post reached by a link hydrates its gallery", async ({
   const gallery = page.locator('figure[aria-label="Gallery"]');
   await expect(gallery).toHaveCount(1);
   const counter = gallery.locator("[data-gallery-counter]");
-  await expect(counter).toHaveText("1 / 6");
+  await expect(counter).toHaveText(`1 / ${total}`);
   await gallery.getByRole("button", { name: "Next photo" }).click();
-  await expect(counter).toHaveText("2 / 6");
-  await gallery.getByRole("button", { name: "Photo 5 of 6" }).click();
-  await expect(counter).toHaveText("5 / 6");
+  await expect(counter).toHaveText(`2 / ${total}`);
+  await gallery.getByRole("button", { name: `Photo 1 of ${total}` }).click();
+  await expect(counter).toHaveText(`1 / ${total}`);
 });
 
 /**
