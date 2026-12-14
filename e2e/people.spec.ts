@@ -26,6 +26,11 @@ import { RANGE_CATEGORIES } from "../content/range";
 import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
 import type { Sections } from "../scripts/boards/model";
+import {
+  isAccepted,
+  parseDeviations,
+  type Deviation,
+} from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
 import { checkImage } from "../scripts/image-metadata";
 import { buildVariants, type ManifestEntry } from "../scripts/image-variants";
@@ -2209,11 +2214,32 @@ async function openPeople(
   await stubVercelInsights(page);
   await page.goto(route);
   await page.waitForLoadState("networkidle");
-  const fonts = await page.evaluate(async () => {
+  // The theme asked for is the theme applied, and the faces that set the
+  // panels' wrapping (the name, the pitch and the buttons) are loaded.
+  const state = await page.evaluate(async () => {
     await document.fonts.ready;
-    return [...document.fonts].filter((f) => f.status === "loaded").length;
+    const loaded = [...document.fonts]
+      .filter((f) => f.status === "loaded")
+      .map((f) => f.family.replace(/["']/g, ""));
+    const used = [
+      "section#people article h3",
+      "section#people article > p",
+      'section#people article a[href^="mailto:"]',
+    ].map((sel) => {
+      const el = document.querySelector(sel)!;
+      const first = getComputedStyle(el).fontFamily.split(",")[0];
+      return first.trim().replace(/["']/g, "");
+    });
+    return {
+      theme: document.documentElement.dataset.theme,
+      loaded,
+      used,
+    };
   });
-  expect(fonts, `${route} at ${width}: web fonts loaded`).toBeGreaterThan(0);
+  const at = `${route} at ${width} in ${theme}`;
+  expect(state.theme, `${at}: applied theme`).toBe(theme);
+  for (const family of state.used)
+    expect(state.loaded, `${at}: ${family} loaded`).toContain(family);
   return { page, close: () => context.close() };
 }
 
@@ -2280,9 +2306,12 @@ const PHONE_91BB4AC = {
 };
 
 const TITLE_ALIGN = "action and link rows share one top edge";
+const TITLE_STACKED = "stacked panel order and spacing stay unchanged";
 const TITLE_SCOPE = "two-of-us alignment stays within scope";
 
-test(TITLE_ALIGN, async ({ browser }, testInfo) => {
+test("action and link rows share one top edge", async ({
+  browser,
+}, testInfo) => {
   chromiumOnly(testInfo);
   test.setTimeout(900_000);
   const origin = String(testInfo.project.use.baseURL);
@@ -2299,7 +2328,13 @@ test(TITLE_ALIGN, async ({ browser }, testInfo) => {
           theme
         );
         const now = await readPeople(page);
-        const [seth, christine] = now.panels;
+        const byId = (id: string) => now.panels.find((p) => p.id === id)!;
+        const seth = byId("seth");
+        const christine = byId("christine");
+        expect(
+          now.panels.map((p) => p.id).sort(),
+          `${at}: the two panels`
+        ).toEqual(["christine", "seth"]);
         // Both rows, side by side, share a top edge. At 920 px only one
         // action row wraps, so only the link rows have to meet.
         expect(withinOne(seth.linkTop, christine.linkTop), `${at}: links`).toBe(
@@ -2311,10 +2346,11 @@ test(TITLE_ALIGN, async ({ browser }, testInfo) => {
             `${at}: actions`
           ).toBe(true);
         // Wrapping, the gaps and the bottom edge as 91bb4ac drew them.
-        now.panels.forEach((p, i) => {
+        BOARD_PANELS.forEach((person, i) => {
+          const p = byId(person.id);
           const was_ = was.panels[i];
           const s = shape(p);
-          const who = `${at}: ${BOARD_PANELS[i].id}`;
+          const who = `${at}: ${person.id}`;
           expect(s.wraps, `${who} wraps`).toBe(was_.wraps);
           expect(s.buttonGap, `${who} gap between buttons`).toBeCloseTo(
             was_.buttonGap,
@@ -2497,6 +2533,14 @@ test("stacked panel order and spacing stay unchanged", async ({
  * cut before this merges, run against a target that has it, skips. `fork` is
  * the merge base of the target and the head.
  */
+/** Whether a spec's source registers the scope scenario, comments left out. */
+function registersScope(source: string): boolean {
+  const code = source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+  return new RegExp(`^test\\(\\s*"${TITLE_SCOPE}"\\s*,`, "m").test(code);
+}
+
 function introducingPr(): { fork: string; head: string } | { skip: string } {
   const range = prRange();
   if (!range) return { skip: NO_PR };
@@ -2509,12 +2553,21 @@ function introducingPr(): { fork: string; head: string } | { skip: string } {
       ? "origin/main"
       : range.base);
   const holds = (sha: string) => {
+    const listed = spawnSync("git", ["ls-tree", sha, "--", SPEC_FILE], {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    if (listed.status !== 0)
+      throw new Error(`git ls-tree ${sha} failed: ${listed.stderr}`);
+    if (!listed.stdout.trim()) return false;
     const shown = spawnSync("git", ["show", `${sha}:${SPEC_FILE}`], {
       cwd: ROOT,
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
     });
-    return shown.status === 0 && shown.stdout.includes(`const TITLE_SCOPE = "`);
+    if (shown.status !== 0)
+      throw new Error(`git show ${sha}:${SPEC_FILE} failed: ${shown.stderr}`);
+    return registersScope(shown.stdout);
   };
   if (holds(tip)) return { skip: `${tip} already holds the scenario` };
   if (!holds(range.head))
@@ -2532,20 +2585,34 @@ const DEVIATIONS = "docs/boards/deviations.md";
 
 /**
  * Why `head` is not `base` plus the action-and-link wrapper and the layout
- * classes that pin it down, or null. Whitespace is ignored (the wrapper
- * re-indents what it holds); everything else, the control attributes and the
- * home-only data-count values included, has to match.
+ * classes that pin it down, or null. Only those edits and the indentation they
+ * add are undone; what is left has to equal `base` character for character,
+ * so every class string and control attribute, the home-only data-count
+ * values included, is the same.
  */
 function wrapperProblem(base: string, head: string): string | null {
-  let undone = norm(head);
-  for (const [find, to] of [
-    ['className="flex min-w-0 flex-col px-4', 'className="min-w-0 px-4'],
-    ['<div className="mt-auto"> ', ""],
-    ["</p> </div> </article>", "</p> </article>"],
-  ])
-    if (undone.split(find).length !== 2) return `no single "${find}"`;
-    else undone = undone.replace(find, to);
-  return undone === norm(base) ? null : "the file differs beyond the wrapper";
+  const classes = [
+    'className="flex min-w-0 flex-col px-4',
+    'className="min-w-0 px-4',
+  ];
+  if (head.split(classes[0]).length !== 2) return "the panel's flex classes";
+  const lines = head.replace(classes[0], classes[1]).split("\n");
+  const open = lines.findIndex((l) => l.trim() === '<div className="mt-auto">');
+  if (open < 0) return "no wrapper";
+  if (lines.filter((l) => l.includes("mt-auto")).length !== 1)
+    return "mt-auto more than once";
+  const close = lines.findIndex(
+    (l, i) => i > open && l.trim() === "</article>"
+  );
+  if (lines[close - 1]?.trim() !== "</div>") return "the wrapper's close";
+  const inner = lines.slice(open + 1, close - 1).map((l) => {
+    if (l === "") return l;
+    return l.startsWith("  ") ? l.slice(2) : `?${l}`;
+  });
+  const undone = [...lines.slice(0, open), ...inner, ...lines.slice(close)];
+  return undone.join("\n") === base
+    ? null
+    : "the file differs beyond the wrapper";
 }
 
 /** The added and removed lines of a zero-context diff. */
@@ -2558,37 +2625,41 @@ function changedLines(diff: string) {
   return { added: pick("+"), removed: pick("-") };
 }
 
-/** A row this ticket may add to the deviations table, or why not. */
-function rowProblem(row: string): string | null {
-  const cells = row
-    .trim()
-    .replace(/^\||\|$/g, "")
-    .split("|")
-    .map((c) => c.trim());
-  if (cells.length !== 11) return `${cells.length} cells`;
-  const [id, section, state, width, theme, property, , , from, accepted, exp] =
-    cells;
-  const fail = (what: string) => `${id}: ${what}`;
-  if (!/^STU908-\d+$/.test(id)) return fail("id");
-  if (section !== "home/people, about/people") return fail("section");
-  if (state !== "default, default-rm") return fail("state");
-  if (width !== "1440") return fail("width");
-  if (theme !== "light, dark") return fail("theme");
-  if (
-    !/^`(key (control|text):\d+ y|gap (control|text):\d+ to (control|text):\d+)`$/.test(
-      property
-    )
+/** The nine rows this ticket adds: property, board value, built value. */
+const STU908_ROWS = [
+  ["key control:3 y", "613", "663"],
+  ["key control:4 y", "613", "663"],
+  ["key control:5 y", "673", "723"],
+  ["key control:6 y", "673", "723"],
+  ["key text:4 y", "673", "723"],
+  ["gap control:9 to control:3", "-17", "33"],
+  ["gap control:4 to control:10", "6", "-44"],
+  ["gap control:11 to control:5", "-34", "16"],
+  ["gap control:6 to control:12", "26", "-24"],
+] as const;
+const OWNER_WORDS =
+  "For the two of us, can we make it symmetric also? I hate the the buttons and the links are not aligned";
+
+/** Why a row is not one of the nine, or null. Signed rows go by the register's own check. */
+function rowProblem(d: Deviation): string | null {
+  const fail = (what: string) => `${d.id}: ${what}`;
+  if (!/^STU908-\d+$/.test(d.id)) return fail("id");
+  if (d.section.join(", ") !== "home/people, about/people")
+    return fail("section");
+  if (d.state.join(", ") !== "default, default-rm") return fail("state");
+  if (d.width.join(", ") !== "1440") return fail("width");
+  if (d.theme.join(", ") !== "light, dark") return fail("theme");
+  if (!d.from.includes(OWNER_WORDS)) return fail("the owner's words");
+  if (d.accepted !== "pending" && !isAccepted(d)) return fail("accepted");
+  if (d.expires !== null) return fail("expires");
+  return STU908_ROWS.some(
+    ([p, b, v]) => p === d.property && b === d.board && v === d.built
   )
-    return fail("property");
-  if (!from.includes("I hate the the buttons and the links are not aligned"))
-    return fail("the owner's words");
-  if (!/^(pending|owner, \d{4}-\d{2}-\d{2})$/.test(accepted))
-    return fail("accepted");
-  if (exp !== "-") return fail("expires");
-  return null;
+    ? null
+    : fail("property, board and built");
 }
 
-test(TITLE_SCOPE, async ({}, testInfo) => {
+test("two-of-us alignment stays within scope", async ({}, testInfo) => {
   chromiumOnly(testInfo);
   const own = introducingPr();
   test.skip("skip" in own, "skip" in own ? own.skip : "");
@@ -2605,14 +2676,24 @@ test(TITLE_SCOPE, async ({}, testInfo) => {
   const files = diff(["--name-only"]).split("\n").filter(Boolean).sort();
   expect(files).toEqual(STU908_FILES);
 
-  // The deviations: rows added, nothing else touched.
+  // The deviations: only the nine rows added, nothing else touched.
   const dev = changedLines(diff(["-U0"], DEVIATIONS));
   expect(dev.removed).toEqual([]);
-  expect(dev.added.length).toBeGreaterThan(0);
-  expect(dev.added.map(rowProblem)).toEqual(dev.added.map(() => null));
-  const ids = dev.added.map((r) => r.split("|")[1].trim());
-  expect(new Set(ids).size).toBe(ids.length);
-  expect(rowProblem("| D36 | x |")).not.toBeNull();
+  const rowsBefore = parseDeviations(git(["show", `${fork}:${DEVIATIONS}`]));
+  const rowsAfter = parseDeviations(git(["show", `${head}:${DEVIATIONS}`]));
+  expect(rowsAfter.slice(0, rowsBefore.length)).toEqual(rowsBefore);
+  const added = rowsAfter.slice(rowsBefore.length);
+  expect(added.map(rowProblem)).toEqual(added.map(() => null));
+  expect(
+    added.map((d) => [d.property, d.board, d.built]).sort(),
+    "exactly the nine rows"
+  ).toEqual(STU908_ROWS.map((r) => [...r]).sort());
+  expect(dev.added.length, "added lines are the rows").toBe(added.length);
+  expect(new Set(added.map((d) => d.id)).size).toBe(added.length);
+  // Control: a row for a control that did not move is refused.
+  expect(
+    rowProblem({ ...added[0], property: "key control:1 y" })
+  ).not.toBeNull();
 
   // TwoOfUs.tsx: the wrapper and its layout classes only.
   const tsx = "components/people/TwoOfUs.tsx";
@@ -2626,6 +2707,9 @@ test(TITLE_SCOPE, async ({}, testInfo) => {
   // Control: a changed attribute is caught.
   expect(
     wrapperProblem(before, after.replace("-home`", "-here`"))
+  ).not.toBeNull();
+  expect(
+    wrapperProblem(before, after.replace('"mt-5 flex', '"mt-5  flex'))
   ).not.toBeNull();
 
   // This spec: only the block between the markers is new.
@@ -2643,16 +2727,35 @@ test(TITLE_SCOPE, async ({}, testInfo) => {
   const rest = (
     specAfter.slice(0, from) + specAfter.slice(to + end.length)
   ).trimEnd();
-  const imports = new Set(specBefore.split("\n"));
-  const keptRest = rest
-    .split("\n")
-    .filter((l) => !(/^import .* from ".*";$/.test(l) && !imports.has(l)))
-    .join("\n");
+  const importRe = /^import [^;]*;\n/gm;
+  const known = new Set(specBefore.match(importRe));
+  const keptRest = rest.replace(importRe, (statement) =>
+    known.has(statement) ? statement : ""
+  );
   expect(keptRest).toBe(specBefore.trimEnd());
-  const block = specAfter.slice(from, to);
+  const block = specAfter
+    .slice(from, to)
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+  const titles = [...block.matchAll(/^test\(\s*"([^"]+)"/gm)].map((m) => m[1]);
+  expect(titles.sort(), "the three new scenarios").toEqual(
+    [TITLE_ALIGN, TITLE_STACKED, TITLE_SCOPE].sort()
+  );
+  const hooks = new RegExp(
+    "\\btest\\.(" +
+      [
+        "before" + "Each",
+        "after" + "Each",
+        "before" + "All",
+        "after" + "All",
+        "u" + "se",
+        "describe",
+      ].join("|") +
+      ")\\b"
+  );
   expect(
-    block.match(/^test\((\w+|"[^"]+"),/gm),
-    "the three new scenarios"
-  ).toHaveLength(3);
+    block.match(hooks),
+    "no hook or setting for other scenarios"
+  ).toBeNull();
 });
 // STU-908 end
