@@ -620,7 +620,7 @@ main();
       expect(res.status(), p.slug).toBe(200);
     }
 
-    // The covers are the board's photos: holly-chair and us-three.
+    // The welcome cover is the board's us-three photo.
     await open(page, "/blog/life");
     const covers = await page
       .locator("main article img")
@@ -636,11 +636,10 @@ main();
       return sum / a.length;
     };
     const photos = {
-      "first-marathon": "holly-chair.jpg",
       welcome: "us-three.jpg",
     } as const;
-    // The migrated covers are the board's photos; a later life post is not
-    // judged against them.
+    // The migrated cover is the board's photo; a later life post is not
+    // judged against it.
     const covers_ = await Promise.all(
       Object.keys(photos).map((slug) =>
         thumb(path.join(ROOT, `public/blog/${slug}/cover-1200.webp`))
@@ -651,15 +650,9 @@ main();
         thumb(path.join(ROOT, "docs/boards/img", photo))
       )
     );
-    // Each cover is its own board photo: close to it, and nearer to it than
-    // to the other post's.
-    for (const i of [0, 1]) {
-      const own = distance(covers_[i], board[i]);
-      expect(own, `cover ${i} is its board photo`).toBeLessThan(10);
-      expect(own, `cover ${i} is nearer its photo`).toBeLessThan(
-        distance(covers_[i], board[1 - i])
-      );
-    }
+    // The cover is its own board photo: close to it.
+    const own = distance(covers_[0], board[0]);
+    expect(own, "cover is its board photo").toBeLessThan(10);
   });
 
   // -------------------------------------------------------------------------

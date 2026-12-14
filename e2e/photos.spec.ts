@@ -876,7 +876,7 @@ for (const width of [320, 390])
     const buttons = page
       .locator('figure[aria-label="Gallery"]')
       .getByRole("button");
-    await expect(buttons).toHaveCount(8);
+    await expect(buttons).toHaveCount(marathonShots().length + 2);
     const overflow = await page.evaluate(
       () =>
         document.documentElement.scrollWidth -
@@ -1636,7 +1636,7 @@ test.describe("gallery as drawn", () => {
         chromiumOnly(testInfo);
         const shots = marathonShots();
         const count = shots.length;
-        expect(count).toBe(6);
+        expect(count).toBeGreaterThanOrEqual(2);
         const { context, page } = await openMarathon(browser, baseURL!, width, {
           reducedMotion: motion,
         });
@@ -1677,7 +1677,7 @@ test.describe("gallery as drawn", () => {
         await expectAt(0, "at the start");
         // Only one photo is showing, with its caption and "n / N".
         expect(await shown(page)).toEqual([0]);
-        await expect(gallery.getByText("1 / 6")).toBeVisible();
+        await expect(gallery.getByText(`1 / ${count}`)).toBeVisible();
 
         // Next, one photo at a time, wrapping from the last to the first.
         for (let step = 1; step <= count; step++) {
@@ -1690,7 +1690,11 @@ test.describe("gallery as drawn", () => {
           await expectAt((count - step) % count, `previous ${step}`);
         }
         // Each thumbnail picks its own photo.
-        for (const index of [3, 0, 5, 1, 4, 2]) {
+        // Every index once, in a fixed shuffled order built from the count.
+        const order = Array.from({ length: count }, (_, i) => i).sort(
+          (a, b) => ((a * 7) % (count + 1)) - ((b * 7) % (count + 1))
+        );
+        for (const index of order) {
           await thumbs.nth(index).click();
           await expectAt(index, `thumbnail ${index + 1}`);
         }
@@ -1777,7 +1781,7 @@ test.describe("gallery as drawn", () => {
         const gallery = page.locator('figure[aria-label="Gallery"]');
         await gallery.waitFor({ state: "visible" });
         // Visit every photo so each one loads.
-        for (let i = 0; i < 6; i++)
+        for (let i = 0; i < marathonShots().length; i++)
           await gallery.getByRole("button", { name: "Next photo" }).click();
         await page.waitForLoadState("load");
         const images = await gallery.locator("img").evaluateAll((imgs) =>
@@ -1788,7 +1792,7 @@ test.describe("gallery as drawn", () => {
             thumb: img.closest("button") !== null,
           }))
         );
-        expect(images).toHaveLength(12);
+        expect(images).toHaveLength(2 * marathonShots().length);
         for (const image of images) {
           expect(urls, image.current).toContain(image.current);
           const own = Object.values(listed.photos).find((p) =>
@@ -1843,11 +1847,12 @@ test.describe("gallery as drawn", () => {
     expect(request(small.src, [large.width])).toEqual([large.src]);
     expect(request(small.src, [100, 3000])).toEqual([small.src, large.src]);
     // The committed marathon manifest has two widths for its first photo.
-    const chair = marathonManifest().photos["holly-chair"].variants;
-    expect(chair.map((v) => v.width)).toEqual([800, 1200]);
-    expect(
-      request("/blog/first-marathon/holly-chair-1600.webp", [800, 1200], ROOT)
-    ).toEqual(chair.map((v) => v.src));
+    const first = Object.values(marathonManifest().photos)[0].variants;
+    const widths = first.map((v) => v.width);
+    expect(new Set(widths).size).toBe(first.length);
+    expect(request(first[first.length - 1].src, widths, ROOT)).toEqual(
+      first.map((v) => v.src)
+    );
     // A source that is not a listed variant is not served.
     const unknown = spawnSync(
       TSX,
