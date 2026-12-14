@@ -16,13 +16,24 @@ import { test } from "./support/test";
 import matter from "gray-matter";
 import sharp from "sharp";
 import { describe as describeFailure } from "../scripts/boards/compare";
-import type { Sections } from "../scripts/boards/model";
+import {
+  isAccepted,
+  parseDeviations,
+  type Sections,
+} from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
 import urlsFixture from "./fixtures/urls.json";
 import { detectCards } from "./support/cards";
 import { TSX } from "./support/config";
 import { checkSiteWithDrawnLife } from "./support/drawn-life";
-import { changedByPr, git, prRange, ROOT, type PrRange } from "./support/git";
+import {
+  changedByPr,
+  cleanEnv,
+  git,
+  prRange,
+  ROOT,
+  type PrRange,
+} from "./support/git";
 import { stubVercelInsights } from "./support/page";
 import {
   BUDGET_ROUTES,
@@ -2016,5 +2027,204 @@ main();
       );
     // Each `current` is exactly the bytes measured on this build.
     expect(measured).toEqual(baseline.current);
+  });
+
+  // STU-907: the whole life entry opens its post.
+  const ENTRY = "main ul > li > article";
+  const COVER_SCOPE = "cover-link change stays within scope";
+
+  test("clicking a cover opens the post", async ({ page }, testInfo) => {
+    chromiumOnly(testInfo);
+    test.setTimeout(240_000);
+    const life = LIFE();
+    expect(life.length).toBeGreaterThan(0);
+    for (const width of [1440, 390] as const) {
+      await open(page, "/blog/life", width);
+      const entries = page.locator(ENTRY);
+      await expect(entries).toHaveCount(life.length);
+      for (let i = 0; i < life.length; i++) {
+        const post = life[i];
+        // Each part's point; the blank one sits right of the short date line.
+        const parts: Record<string, () => Promise<{ x: number; y: number }>> =
+          {};
+        const centre = async (selector: string) => {
+          const box = await entries
+            .nth(i)
+            .locator(selector)
+            .first()
+            .boundingBox();
+          expect(box, `${post.slug} ${selector}`).not.toBeNull();
+          return { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 };
+        };
+        parts.cover = () => centre("img");
+        parts.date = () => centre("p:first-of-type");
+        parts.title = () => centre("h2 a");
+        parts.summary = () => centre("p:last-of-type");
+        parts.blank = async () => {
+          const entry = await entries.nth(i).boundingBox();
+          const date = await entries.nth(i).locator("p").first().boundingBox();
+          return {
+            x: entry!.x + entry!.width - 6,
+            y: date!.y + date!.height / 2,
+          };
+        };
+        for (const [part, point] of Object.entries(parts)) {
+          const label = `${width}px ${post.slug} ${part}`;
+          await open(page, "/blog/life", width);
+          await entries.nth(i).scrollIntoViewIfNeeded();
+          const { x, y } = await point();
+          // The point must be on the entry, not covered by the header.
+          const inside = await page.evaluate(
+            ([px, py, idx, sel]) =>
+              document
+                .elementFromPoint(px as number, py as number)
+                ?.closest("article") ===
+              document.querySelectorAll(sel as string)[idx as number],
+            [x, y, i, ENTRY]
+          );
+          expect(inside, `${label} hits its entry`).toBe(true);
+          await page.mouse.click(x, y);
+          await page.waitForURL(`**/blog/${post.slug}`, { timeout: 15_000 });
+          expect(new URL(page.url()).pathname, label).toBe(
+            `/blog/${post.slug}`
+          );
+        }
+      }
+
+      // Control: the page heading and the gap between entries open nothing.
+      await open(page, "/blog/life", width);
+      const heading = await page.locator("main h1").first().boundingBox();
+      const one = await entries.nth(0).boundingBox();
+      const two = await entries.nth(1).boundingBox();
+      const gap =
+        two!.x > one!.x + one!.width
+          ? {
+              x: (one!.x + one!.width + two!.x) / 2,
+              y: one!.y + one!.height / 2,
+            }
+          : {
+              x: one!.x + one!.width / 2,
+              y: (one!.y + one!.height + two!.y) / 2,
+            };
+      for (const [label, point] of [
+        ["heading", { x: heading!.x + 4, y: heading!.y + heading!.height / 2 }],
+        ["gap", gap],
+      ] as const) {
+        const onEntry = await page.evaluate(
+          ([px, py]) =>
+            !!document.elementFromPoint(px, py)?.closest("main article"),
+          [point.x, point.y]
+        );
+        expect(onEntry, `${width}px ${label} is off every entry`).toBe(false);
+        await page.mouse.click(point.x, point.y);
+        await page.waitForTimeout(500);
+        expect(new URL(page.url()).pathname, `${width}px ${label}`).toBe(
+          "/blog/life"
+        );
+      }
+    }
+  });
+
+  test("one tab stop per life entry", async ({ page }, testInfo) => {
+    chromiumOnly(testInfo);
+    const life = LIFE();
+    await open(page, "/blog/life", 1440);
+    const entries = page.locator(ENTRY);
+    await expect(entries).toHaveCount(life.length);
+    // Each entry holds exactly one focusable control: its title link.
+    for (let i = 0; i < life.length; i++) {
+      const focusable = entries
+        .nth(i)
+        .locator(
+          'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])'
+        );
+      await expect(focusable).toHaveCount(1);
+      await expect(focusable.first()).toHaveAttribute(
+        "href",
+        `/blog/${life[i].slug}`
+      );
+      await expect(entries.nth(i).locator("img")).not.toHaveAttribute(
+        "tabindex",
+        /.*/
+      );
+    }
+    // Tabbing from the heading stops once on each entry, in order.
+    await page.locator("main h1").first().click();
+    const stops: string[] = [];
+    for (let n = 0; n < 40 && stops.length < life.length; n++) {
+      await page.keyboard.press("Tab");
+      const href = await page.evaluate(() => {
+        const el = document.activeElement;
+        return el?.closest("main article") ? el.getAttribute("href") : null;
+      });
+      if (href) stops.push(href);
+    }
+    expect(stops).toEqual(life.map((p) => `/blog/${p.slug}`));
+    // One more Tab leaves the entries; none of it lands on a cover.
+    await page.keyboard.press("Tab");
+    const inEntry = await page.evaluate(
+      () => !!document.activeElement?.closest("main article")
+    );
+    expect(inEntry).toBe(false);
+    // Enter on the first title opens its post.
+    await open(page, "/blog/life", 1440);
+    await entries.nth(0).locator("h2 a").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForURL(`**/blog/${life[0].slug}`, { timeout: 15_000 });
+  });
+
+  test(COVER_SCOPE, async ({}, testInfo) => {
+    chromiumOnly(testInfo);
+    const range = prRange();
+    test.skip(!range, `${NO_PR}: STU-907's scope is checked on its own PR.`);
+    const { base, head } = range as PrRange;
+    const hasIt = spawnSync(
+      "sh",
+      [
+        "-c",
+        `git show "$1:${SPEC_FILE}" | grep -qF "$2"`,
+        "sh",
+        base,
+        `test(COVER_SCOPE`,
+      ],
+      { cwd: ROOT, env: cleanEnv() }
+    );
+    test.skip(
+      hasIt.status === 0,
+      `${base} already holds "${COVER_SCOPE}": its scope is checked on its own PR.`
+    );
+    const files = git(["diff", "--name-only", "--no-renames", base, head])
+      .split("\n")
+      .filter(Boolean)
+      .sort();
+    expect(files).toEqual([
+      "components/blog/LifeList.tsx",
+      "docs/boards/deviations.md",
+      "e2e/writing.spec.ts",
+    ]);
+
+    const DEV = "docs/boards/deviations.md";
+    const stat = git(["diff", "--numstat", base, head, "--", DEV]).trim();
+    expect(
+      stat.split(/\s+/).slice(0, 2),
+      "one line added, none changed"
+    ).toEqual(["1", "0"]);
+    const before = parseDeviations(git(["show", `${base}:${DEV}`]));
+    const after = parseDeviations(git(["show", `${head}:${DEV}`]));
+    expect(after.slice(0, before.length)).toEqual(before);
+    const added = after.slice(before.length);
+    expect(added).toHaveLength(1);
+    const row = added[0];
+    expect(row.section).toEqual(["blog-life/list"]);
+    expect(row.state).toEqual(["default"]);
+    expect([...row.width].sort()).toEqual(["1440", "390"]);
+    expect([...row.theme].sort()).toEqual(["dark", "light"]);
+    expect(row.board).toBe("title only");
+    expect(row.built).toBe("full entry");
+    expect(row.from).toContain("clicking the image doesn't do anything");
+    expect(row.accepted, "owner's signed date").toMatch(
+      /^owner, \d{4}-\d{2}-\d{2}$/
+    );
+    expect(isAccepted(row), "a real calendar date").toBe(true);
   });
 });
