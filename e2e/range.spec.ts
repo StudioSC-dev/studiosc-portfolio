@@ -1793,3 +1793,113 @@ test("per-plate sizing fails the position check", async ({
     await home.close();
   }
 });
+
+// ---------------------------------------------------------------------------
+// STU-909's scope, checked on the PR that adds it.
+
+const STU909_TITLE = "fixed stage stays within scope";
+const STU909_FILES = [
+  "components/range/Range.tsx",
+  "components/range/RangeSwitch.tsx",
+  "app/globals.css",
+  "e2e/range.spec.ts",
+  DEVIATIONS,
+];
+/** The owner's request every added register row cites, as its `from` opens. */
+const STU909_FROM =
+  'owner request, 2026-12-15: "On the front page, the carousel doesn\'t have a uniform size for the content, so clicking left and right on the carousel causes the layout to change. This part (the carousel div) should be fixed in place, it should not move the next div up and down(the two of us)" (STU-909)';
+/** The home rows the fixed stage changes: the range and its plates. */
+const STAGE_ROWS =
+  /^home\/(range|plate-(dashboards|finance|mobile|ai|3d|sites|testing))$/;
+/** Heights, derived aspect ratios, vertical positions and vertical gaps. */
+const STAGE_GEOMETRY =
+  /^(box height|key [a-z-]+(:\d+)? (height|aspect ratio|y)|gap [a-z-]+(:\d+)? to [a-z-]+(:\d+)?)$/;
+
+/** The lines `after` adds to `before`, or null when it drops or edits one. */
+function addedLines(before: string, after: string): string[] | null {
+  const was = before.split("\n");
+  const added: string[] = [];
+  let i = 0;
+  for (const line of after.split("\n")) {
+    if (i < was.length && line === was[i]) i++;
+    else added.push(line);
+  }
+  return i === was.length ? added : null;
+}
+
+/** What is wrong with the register's change, by STU-909's rules. */
+function registerProblems(before: string, after: string): string[] {
+  const added = addedLines(before, after);
+  if (!added) return [`${DEVIATIONS}: drops or edits a line`];
+  const had = new Set(parseDeviations(before).map((d) => d.id));
+  const rows = parseDeviations(after).filter((d) => !had.has(d.id));
+  const problems: string[] = [];
+  if (rows.length !== added.length)
+    problems.push(`${DEVIATIONS}: adds lines that are not new rows`);
+  for (const d of rows) {
+    if (!isAccepted(d)) problems.push(`${d.id}: not signed by the owner`);
+    if (!d.from.startsWith(STU909_FROM))
+      problems.push(`${d.id}: does not cite the owner's 2026-12-15 request`);
+    for (const section of d.section)
+      if (!STAGE_ROWS.test(section))
+        problems.push(`${d.id}: ${section} is not a stage row`);
+    if (!STAGE_GEOMETRY.test(d.property))
+      problems.push(`${d.id}: ${d.property} is not stage geometry`);
+    if (d.expires) problems.push(`${d.id}: expires`);
+  }
+  return problems;
+}
+
+test(STU909_TITLE, async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const range = prRange();
+  test.skip(!range, NO_PR);
+  const { base, head } = range!;
+  const fork = git(["merge-base", base, head]).trim();
+  const specAtFork = gitOk(["cat-file", "-e", `${fork}:${SPEC_FILE}`])
+    ? git(["show", `${fork}:${SPEC_FILE}`])
+    : "";
+  test.skip(
+    specAtFork.includes(STU909_TITLE),
+    `${fork} already holds "${STU909_TITLE}": STU-909's scope is checked on its own PR`
+  );
+  const outside = (files: string[]) =>
+    files.filter((f) => !STU909_FILES.includes(f));
+  expect(outside(changedFiles(fork, head))).toEqual([]);
+  const register = (sha: string) => git(["show", `${sha}:${DEVIATIONS}`]);
+  const before = register(fork);
+  const after = register(head);
+  expect(registerProblems(before, after)).toEqual([]);
+
+  // Controls: each kind of change outside the ticket is caught.
+  expect(
+    outside(["components/range/Plate.tsx", "app/globals.css", SPEC])
+  ).toEqual(["components/range/Plate.tsx", SPEC]);
+  const cells = (c: Record<string, string>) =>
+    `| ${c.id} | ${c.section} | tab-ai, tab-ai-rm | 1440 | light, dark | \`${c.property}\` | \`458\` | \`714\` | ${c.from} | ${c.accepted} | - |`;
+  const good = {
+    id: "STU909-control",
+    section: "home/range",
+    property: "box height",
+    from: `${STU909_FROM}; control`,
+    accepted: "owner, 2026-12-16",
+  };
+  const plus = (row: string) => `${before.replace(/\n$/, "")}\n${row}\n`;
+  expect(registerProblems(before, plus(cells(good)))).toEqual([]);
+  expect(
+    registerProblems(before, plus(cells({ ...good, accepted: "pending" })))
+  ).toEqual(["STU909-control: not signed by the owner"]);
+  expect(
+    registerProblems(before, plus(cells({ ...good, from: "the stage" })))
+  ).toEqual(["STU909-control: does not cite the owner's 2026-12-15 request"]);
+  expect(
+    registerProblems(before, plus(cells({ ...good, section: "home/people" })))
+  ).toEqual(["STU909-control: home/people is not a stage row"]);
+  expect(
+    registerProblems(before, plus(cells({ ...good, property: "box width" })))
+  ).toEqual(["STU909-control: box width is not stage geometry"]);
+  const edited = before.replace("| D35 |", "| D35b |");
+  expect(registerProblems(before, edited)).toEqual([
+    `${DEVIATIONS}: drops or edits a line`,
+  ]);
+});
