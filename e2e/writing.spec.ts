@@ -2057,9 +2057,23 @@ main();
           return { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 };
         };
         parts.cover = () => centre("img");
-        parts.date = () => centre("p:first-of-type");
+        // A point on the rendered text, from a DOM Range over its text.
+        const onText = async (selector: string) => {
+          const pt = await entries.nth(i).evaluate((el, sel) => {
+            const node = el.querySelector(sel);
+            const range = document.createRange();
+            range.selectNodeContents(node!);
+            const r = range.getClientRects()[0];
+            return r
+              ? { x: r.x + Math.min(r.width / 2, 20), y: r.y + r.height / 2 }
+              : null;
+          }, selector);
+          expect(pt, `${post.slug} text of ${selector}`).not.toBeNull();
+          return pt!;
+        };
+        parts.date = () => onText("p:first-of-type");
         parts.title = () => centre("h2 a");
-        parts.summary = () => centre("p:last-of-type");
+        parts.summary = () => onText("p:last-of-type");
         parts.blank = async () => {
           const entry = await entries.nth(i).boundingBox();
           const date = await entries.nth(i).locator("p").first().boundingBox();
@@ -2093,29 +2107,55 @@ main();
 
       // Control: the page heading and the gap between entries open nothing.
       await open(page, "/blog/life", width);
-      const heading = await page.locator("main h1").first().boundingBox();
-      const one = await entries.nth(0).boundingBox();
-      const two = await entries.nth(1).boundingBox();
-      const gap =
-        two!.x > one!.x + one!.width
-          ? {
-              x: (one!.x + one!.width + two!.x) / 2,
-              y: one!.y + one!.height / 2,
-            }
+      const h1 = page.locator("main h1").first();
+      const headingPoint = await h1.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const r = range.getClientRects()[0];
+        return { x: r.x + Math.min(r.width / 2, 20), y: r.y + r.height / 2 };
+      });
+      // Scroll the gap into view, then measure it.
+      await entries.nth(1).scrollIntoViewIfNeeded();
+      const gapPoint = async () => {
+        const one = (await entries.nth(0).boundingBox())!;
+        const two = (await entries.nth(1).boundingBox())!;
+        return two.x > one.x + one.width
+          ? { x: (one.x + one.width + two.x) / 2, y: two.y + two.height / 2 }
           : {
-              x: one!.x + one!.width / 2,
-              y: (one!.y + one!.height + two!.y) / 2,
+              x: two.x + two.width / 2,
+              y: (one.y + one.height + two.y) / 2,
             };
+      };
+      let gap = await gapPoint();
+      await page.evaluate(
+        (y) => window.scrollBy(0, y - innerHeight / 2),
+        gap.y
+      );
+      gap = await gapPoint();
       for (const [label, point] of [
-        ["heading", { x: heading!.x + 4, y: heading!.y + heading!.height / 2 }],
+        ["heading", headingPoint],
         ["gap", gap],
       ] as const) {
-        const onEntry = await page.evaluate(
-          ([px, py]) =>
-            !!document.elementFromPoint(px, py)?.closest("main article"),
+        if (label === "heading")
+          await page.evaluate(() => window.scrollTo(0, 0));
+        const hit = await page.evaluate(
+          ([px, py]) => {
+            const el = document.elementFromPoint(px, py);
+            return el
+              ? {
+                  onEntry: !!el.closest("main article"),
+                  isHeading: !!el.closest("main h1"),
+                }
+              : null;
+          },
           [point.x, point.y]
         );
-        expect(onEntry, `${width}px ${label} is off every entry`).toBe(false);
+        expect(hit, `${width}px ${label} hits something`).not.toBeNull();
+        expect(hit!.onEntry, `${width}px ${label} is off every entry`).toBe(
+          false
+        );
+        if (label === "heading")
+          expect(hit!.isHeading, `${width}px heading hit`).toBe(true);
         await page.mouse.click(point.x, point.y);
         await page.waitForTimeout(500);
         expect(new URL(page.url()).pathname, `${width}px ${label}`).toBe(
@@ -2148,36 +2188,58 @@ main();
         /.*/
       );
     }
-    // Tabbing from the heading stops once on each entry, in order.
-    await page.locator("main h1").first().click();
-    const stops: string[] = [];
-    for (let n = 0; n < 40 && stops.length < life.length; n++) {
-      await page.keyboard.press("Tab");
-      const href = await page.evaluate(() => {
-        const el = document.activeElement;
-        return el?.closest("main article") ? el.getAttribute("href") : null;
-      });
-      if (href) stops.push(href);
-    }
-    expect(stops).toEqual(life.map((p) => `/blog/${p.slug}`));
-    // One more Tab leaves the entries; none of it lands on a cover.
-    await page.keyboard.press("Tab");
-    const inEntry = await page.evaluate(
-      () => !!document.activeElement?.closest("main article")
+    // Tabbing from the heading: every stop inside an entry is that entry's
+    // title link, once each, in order; Enter on each opens its post.
+    const tabStops = async () => {
+      await page.locator("main h1").first().click();
+      const seen: { entry: number; isTitle: boolean; href: string | null }[] =
+        [];
+      for (let n = 0; n < 40; n++) {
+        await page.keyboard.press("Tab");
+        const stop = await page.evaluate((sel) => {
+          const el = document.activeElement;
+          const entry = el?.closest("main article");
+          if (!el || !entry) return null;
+          return {
+            entry: [...document.querySelectorAll(sel)].indexOf(entry),
+            isTitle: el.matches("h2 > a"),
+            href: el.getAttribute("href"),
+          };
+        }, ENTRY);
+        if (stop) seen.push(stop);
+        else if (seen.length >= life.length) break;
+      }
+      return seen;
+    };
+    const stops = await tabStops();
+    expect(stops).toEqual(
+      life.map((p, i) => ({ entry: i, isTitle: true, href: `/blog/${p.slug}` }))
     );
-    expect(inEntry).toBe(false);
-    // Enter on the first title opens its post.
-    await open(page, "/blog/life", 1440);
-    await entries.nth(0).locator("h2 a").focus();
-    await page.keyboard.press("Enter");
-    await page.waitForURL(`**/blog/${life[0].slug}`, { timeout: 15_000 });
+    for (let i = 0; i < life.length; i++) {
+      await open(page, "/blog/life", 1440);
+      await page.locator("main h1").first().click();
+      for (let n = 0; n <= i; n++) {
+        for (let k = 0; k < 40; k++) {
+          await page.keyboard.press("Tab");
+          if (
+            await page.evaluate(
+              () => !!document.activeElement?.closest("main article")
+            )
+          )
+            break;
+        }
+      }
+      await page.keyboard.press("Enter");
+      await page.waitForURL(`**/blog/${life[i].slug}`, { timeout: 15_000 });
+    }
   });
 
   test(COVER_SCOPE, async ({}, testInfo) => {
     chromiumOnly(testInfo);
     const range = prRange();
     test.skip(!range, `${NO_PR}: STU-907's scope is checked on its own PR.`);
-    const { base, head } = range as PrRange;
+    const { base: target, head } = range as PrRange;
+    const base = git(["merge-base", target, head]).trim();
     const hasIt = spawnSync(
       "sh",
       [
@@ -2191,7 +2253,7 @@ main();
     );
     test.skip(
       hasIt.status === 0,
-      `${base} already holds "${COVER_SCOPE}": its scope is checked on its own PR.`
+      `${target} already holds "${COVER_SCOPE}": its scope is checked on its own PR.`
     );
     const files = git(["diff", "--name-only", "--no-renames", base, head])
       .split("\n")
@@ -2219,6 +2281,7 @@ main();
     expect(row.state).toEqual(["default"]);
     expect([...row.width].sort()).toEqual(["1440", "390"]);
     expect([...row.theme].sort()).toEqual(["dark", "light"]);
+    expect(row.property).toBe("pointer");
     expect(row.board).toBe("title only");
     expect(row.built).toBe("full entry");
     expect(row.from).toContain("clicking the image doesn't do anything");
