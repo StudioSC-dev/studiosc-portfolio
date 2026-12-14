@@ -2096,3 +2096,563 @@ test("changes stay within scope", async ({ browser }, testInfo) => {
     served.stop();
   }
 });
+
+// STU-908 begin
+// ---------------------------------------------------------------------------
+// STU-908: the two panels' action rows and link rows share one top edge.
+
+/** Every number below is one panel's, read in the page (CSS px). */
+interface PanelRows {
+  id: string;
+  top: number;
+  bottom: number;
+  actionTop: number;
+  actionBottom: number;
+  linkTop: number;
+  linkBottom: number;
+  /** The buttons sit on more than one line. */
+  wraps: boolean;
+  /** Between the first two buttons: down when wrapped, across when not. */
+  buttonGap: number;
+}
+
+interface PeopleRows {
+  panels: [PanelRows, PanelRows];
+  rule: { top: number; bottom: number; insetLeft: number; insetRight: number };
+  frameHeight: number;
+  sectionHeight: number;
+  /** The next section's top, from the document's top. */
+  nextTop: number;
+}
+
+/** Reads the people section. The rows are found by their links, so the same read serves any markup. */
+async function readPeople(page: Page): Promise<PeopleRows> {
+  await page.evaluate(() => document.fonts.ready);
+  return page.evaluate(() => {
+    const section = document.querySelector<HTMLElement>("section#people")!;
+    const frame = section.querySelector<HTMLElement>(
+      ":scope > div:has(> article)"
+    )!;
+    const rect = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return {
+        top: r.top + scrollY,
+        bottom: r.bottom + scrollY,
+        left: r.left,
+        right: r.right,
+      };
+    };
+    const panel = (article: Element): PanelRows => {
+      const mail = article.querySelector('a[href^="mailto:"]')!;
+      const actions = mail.parentElement!;
+      const buttons = [...actions.children].map(rect);
+      const links = article.querySelector(
+        'a[href*="linkedin.com"]'
+      )!.parentElement!;
+      const a = rect(article);
+      const wraps = buttons.some((b) => b.top !== buttons[0].top);
+      const gap =
+        buttons.length < 2
+          ? 0
+          : wraps
+            ? buttons[1].top - buttons[0].bottom
+            : buttons[1].left - buttons[0].right;
+      return {
+        id: article.id,
+        top: a.top,
+        bottom: a.bottom,
+        actionTop: rect(actions).top,
+        actionBottom: rect(actions).bottom,
+        linkTop: rect(links).top,
+        linkBottom: rect(links).bottom,
+        wraps,
+        buttonGap: gap,
+      };
+    };
+    const [one, two] = [...frame.querySelectorAll(":scope > article")];
+    const rule = rect(frame.children[1]);
+    const box = frame.getBoundingClientRect();
+    const ruleBox = frame.children[1].getBoundingClientRect();
+    return {
+      panels: [panel(one), panel(two)] as [PanelRows, PanelRows],
+      rule: {
+        top: rule.top,
+        bottom: rule.bottom,
+        insetLeft: ruleBox.left - box.left,
+        insetRight: box.right - ruleBox.right,
+      },
+      frameHeight: rect(frame).bottom - rect(frame).top,
+      sectionHeight: rect(section).bottom - rect(section).top,
+      nextTop: rect(section.nextElementSibling!).top,
+    };
+  });
+}
+
+type Theme = "light" | "dark";
+const THEMES: Theme[] = ["light", "dark"];
+
+/** A settled page in its own context, so the theme and motion setting are the same on every build. */
+async function openPeople(
+  browser: Browser,
+  origin: string,
+  route: string,
+  width: number,
+  theme: Theme
+) {
+  const context = await browser.newContext({
+    viewport: { width, height: 900 },
+    baseURL: origin,
+    colorScheme: theme,
+    reducedMotion: "reduce",
+  });
+  const page = await context.newPage();
+  await stubVercelInsights(page);
+  await page.goto(route);
+  await page.waitForLoadState("networkidle");
+  const fonts = await page.evaluate(async () => {
+    await document.fonts.ready;
+    return [...document.fonts].filter((f) => f.status === "loaded").length;
+  });
+  expect(fonts, `${route} at ${width}: web fonts loaded`).toBeGreaterThan(0);
+  return { page, close: () => context.close() };
+}
+
+/** What a panel's rows show that the move must not change. */
+const shape = (p: PanelRows) => ({
+  wraps: p.wraps,
+  buttonGap: p.buttonGap,
+  actionToLink: p.linkTop - p.actionBottom,
+  linkToBottom: p.bottom - p.linkBottom,
+});
+
+const withinOne = (a: number, b: number) => Math.abs(a - b) <= 1;
+
+/**
+ * What 91bb4ac drew, before the rows were pinned to the panels' bottoms. Read
+ * with readPeople on a build of that commit (git archive, npm run build,
+ * next start) in Chromium, reduced motion, web fonts loaded, a 900 px tall
+ * viewport. `/` and `/about`, light and dark, gave the same numbers, so one
+ * table serves all four. Panels are [Seth, Christine].
+ */
+const AT_91BB4AC = {
+  1440: {
+    panels: [
+      { wraps: false, buttonGap: 12, actionToLink: 16, linkToBottom: 90 },
+      { wraps: false, buttonGap: 12, actionToLink: 16, linkToBottom: 40 },
+    ],
+    frameHeight: 648,
+    sectionHeight: 840,
+  },
+  920: {
+    panels: [
+      { wraps: false, buttonGap: 12, actionToLink: 16, linkToBottom: 208 },
+      { wraps: true, buttonGap: 12, actionToLink: 16, linkToBottom: 40 },
+    ],
+    frameHeight: 900,
+    sectionHeight: 1092,
+  },
+  820: {
+    panels: [
+      { wraps: true, buttonGap: 12, actionToLink: 16, linkToBottom: 84 },
+      { wraps: true, buttonGap: 12, actionToLink: 16, linkToBottom: 40 },
+    ],
+    frameHeight: 900,
+    sectionHeight: 1092,
+  },
+} as const;
+/** The distance of the lower link row to its panel's bottom, at every desktop width. */
+const LOWER_LINK_TO_BOTTOM = 40;
+
+/** The phone layout at 91bb4ac, from the same read. */
+const PHONE_91BB4AC = {
+  order: ["seth", "christine"],
+  /** Action and link rows' tops from their panel's top. */
+  actionFromTop: [666, 690],
+  linkFromTop: [778, 802],
+  panelHeight: [826, 850],
+  /** Gaps from the first panel to the rule and from the rule to the second. */
+  ruleAbove: 0,
+  ruleBelow: 0,
+  ruleHeight: 1,
+  ruleInset: [17, 17],
+  frameHeight: 1679,
+  sectionHeight: 1823,
+};
+
+const TITLE_ALIGN = "action and link rows share one top edge";
+const TITLE_SCOPE = "two-of-us alignment stays within scope";
+
+test(TITLE_ALIGN, async ({ browser }, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(900_000);
+  const origin = String(testInfo.project.use.baseURL);
+  for (const route of ROUTES)
+    for (const theme of THEMES)
+      for (const width of [1440, 920, 820] as const) {
+        const at = `${route} at ${width} in ${theme}`;
+        const was = AT_91BB4AC[width];
+        const { page, close } = await openPeople(
+          browser,
+          origin,
+          route,
+          width,
+          theme
+        );
+        const now = await readPeople(page);
+        const [seth, christine] = now.panels;
+        // Both rows, side by side, share a top edge. At 920 px only one
+        // action row wraps, so only the link rows have to meet.
+        expect(withinOne(seth.linkTop, christine.linkTop), `${at}: links`).toBe(
+          true
+        );
+        if (width !== 920)
+          expect(
+            withinOne(seth.actionTop, christine.actionTop),
+            `${at}: actions`
+          ).toBe(true);
+        // Wrapping, the gaps and the bottom edge as 91bb4ac drew them.
+        now.panels.forEach((p, i) => {
+          const was_ = was.panels[i];
+          const s = shape(p);
+          const who = `${at}: ${BOARD_PANELS[i].id}`;
+          expect(s.wraps, `${who} wraps`).toBe(was_.wraps);
+          expect(s.buttonGap, `${who} gap between buttons`).toBeCloseTo(
+            was_.buttonGap,
+            0
+          );
+          expect(s.actionToLink, `${who} gap to links`).toBeCloseTo(
+            was_.actionToLink,
+            0
+          );
+          expect(
+            withinOne(s.linkToBottom, LOWER_LINK_TO_BOTTOM),
+            `${who} links to panel bottom (${s.linkToBottom})`
+          ).toBe(true);
+        });
+        // At 920 px the same panel wraps and the other does not.
+        if (width === 920)
+          expect([seth.wraps, christine.wraps], `${at}: who wraps`).toEqual([
+            false,
+            true,
+          ]);
+        if (width === 820)
+          expect([seth.wraps, christine.wraps], `${at}: both wrap`).toEqual([
+            true,
+            true,
+          ]);
+        // The frame and the section keep their height.
+        expect(now.frameHeight, `${at}: frame`).toBeCloseTo(was.frameHeight, 0);
+        expect(now.sectionHeight, `${at}: section`).toBeCloseTo(
+          was.sectionHeight,
+          0
+        );
+
+        // Failure control (1440 px): lift the shorter panel's wrapper off the
+        // bottom, inner margins intact, and the same measures must fail.
+        if (width === 1440) {
+          const moved = await page.evaluate(() => {
+            const wrappers = [
+              ...document.querySelectorAll<HTMLElement>(
+                "section#people > div > article"
+              ),
+            ].map((article) => {
+              const wrapper =
+                article.querySelector('a[href^="mailto:"]')!.parentElement!
+                  .parentElement!;
+              const above =
+                wrapper.previousElementSibling!.getBoundingClientRect();
+              return {
+                article,
+                wrapper,
+                free: wrapper.getBoundingClientRect().top - above.bottom,
+              };
+            });
+            wrappers.sort((a, b) => b.free - a.free);
+            const [shorter] = wrappers;
+            const direct = shorter.wrapper.parentElement === shorter.article;
+            shorter.wrapper.style.marginTop = "0";
+            return { direct, free: shorter.free };
+          });
+          expect(moved.direct, `${at}: the wrapper is the panel's child`).toBe(
+            true
+          );
+          expect(
+            moved.free,
+            `${at}: the shorter panel has room`
+          ).toBeGreaterThan(1);
+          const lifted = await readPeople(page);
+          const [a, b] = lifted.panels;
+          expect(
+            Math.abs(a.actionTop - b.actionTop),
+            `${at}: control, action rows`
+          ).toBeGreaterThan(1);
+          expect(
+            Math.abs(a.linkTop - b.linkTop),
+            `${at}: control, link rows`
+          ).toBeGreaterThan(1);
+        }
+        await close();
+      }
+
+  // On the PR that adds this scenario: the next section starts where it did
+  // before the change, in builds of the merge base and of the committed head.
+  const own = introducingPr();
+  if ("skip" in own) {
+    testInfo.annotations.push({ type: "next section", description: own.skip });
+    return;
+  }
+  const before = await serveCommit(own.fork);
+  const after = await serveCommit(own.head);
+  try {
+    for (const route of ROUTES)
+      for (const theme of THEMES) {
+        const tops: number[] = [];
+        for (const url of [before.url, after.url]) {
+          const { page, close } = await openPeople(
+            browser,
+            url,
+            route,
+            1440,
+            theme
+          );
+          tops.push((await readPeople(page)).nextTop);
+          await close();
+        }
+        expect(tops[1], `${route} in ${theme}: next section top`).toBe(tops[0]);
+      }
+  } finally {
+    before.stop();
+    after.stop();
+  }
+});
+
+test("stacked panel order and spacing stay unchanged", async ({
+  browser,
+}, testInfo) => {
+  chromiumOnly(testInfo);
+  const origin = String(testInfo.project.use.baseURL);
+  const was = PHONE_91BB4AC;
+  for (const route of ROUTES)
+    for (const theme of THEMES) {
+      const at = `${route} at 390 in ${theme}`;
+      const { page, close } = await openPeople(
+        browser,
+        origin,
+        route,
+        390,
+        theme
+      );
+      const now = await readPeople(page);
+      const [first, second] = now.panels;
+      expect(
+        now.panels.map((p) => p.id),
+        `${at}: order`
+      ).toEqual(was.order);
+      expect(first.bottom, `${at}: first above the second`).toBeLessThanOrEqual(
+        second.top
+      );
+      expect(now.rule.top - first.bottom, `${at}: above the rule`).toBeCloseTo(
+        was.ruleAbove,
+        0
+      );
+      expect(second.top - now.rule.bottom, `${at}: below the rule`).toBeCloseTo(
+        was.ruleBelow,
+        0
+      );
+      expect(now.rule.bottom - now.rule.top, `${at}: rule`).toBeCloseTo(
+        was.ruleHeight,
+        0
+      );
+      expect(
+        [now.rule.insetLeft, now.rule.insetRight],
+        `${at}: rule insets`
+      ).toEqual(was.ruleInset);
+      now.panels.forEach((p, i) => {
+        const who = `${at}: ${p.id}`;
+        expect(p.actionTop - p.top, `${who} actions`).toBeCloseTo(
+          was.actionFromTop[i],
+          0
+        );
+        expect(p.linkTop - p.top, `${who} links`).toBeCloseTo(
+          was.linkFromTop[i],
+          0
+        );
+        expect(p.bottom - p.top, `${who} height`).toBeCloseTo(
+          was.panelHeight[i],
+          0
+        );
+      });
+      expect(now.frameHeight, `${at}: frame`).toBeCloseTo(was.frameHeight, 0);
+      expect(now.sectionHeight, `${at}: section`).toBeCloseTo(
+        was.sectionHeight,
+        0
+      );
+      await close();
+    }
+});
+
+/**
+ * The PR that adds TITLE_ALIGN: its head holds the scenario and the target
+ * branch's tip does not. The tip is checked, not the merge base, so a branch
+ * cut before this merges, run against a target that has it, skips. `fork` is
+ * the merge base of the target and the head.
+ */
+function introducingPr(): { fork: string; head: string } | { skip: string } {
+  const range = prRange();
+  if (!range) return { skip: NO_PR };
+  const fromEnv = process.env.PR_BASE_SHA?.trim();
+  const tip =
+    fromEnv ||
+    (spawnSync("git", ["rev-parse", "-q", "--verify", "origin/main"], {
+      cwd: ROOT,
+    }).status === 0
+      ? "origin/main"
+      : range.base);
+  const holds = (sha: string) => {
+    const shown = spawnSync("git", ["show", `${sha}:${SPEC_FILE}`], {
+      cwd: ROOT,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    return shown.status === 0 && shown.stdout.includes(`const TITLE_SCOPE = "`);
+  };
+  if (holds(tip)) return { skip: `${tip} already holds the scenario` };
+  if (!holds(range.head))
+    return { skip: `${range.head} does not hold the scenario` };
+  const fork = git(["merge-base", tip, range.head]).trim();
+  return { fork, head: range.head };
+}
+
+const STU908_FILES = [
+  "components/people/TwoOfUs.tsx",
+  "docs/boards/deviations.md",
+  "e2e/people.spec.ts",
+];
+const DEVIATIONS = "docs/boards/deviations.md";
+
+/**
+ * Why `head` is not `base` plus the action-and-link wrapper and the layout
+ * classes that pin it down, or null. Whitespace is ignored (the wrapper
+ * re-indents what it holds); everything else, the control attributes and the
+ * home-only data-count values included, has to match.
+ */
+function wrapperProblem(base: string, head: string): string | null {
+  let undone = norm(head);
+  for (const [find, to] of [
+    ['className="flex min-w-0 flex-col px-4', 'className="min-w-0 px-4'],
+    ['<div className="mt-auto"> ', ""],
+    ["</p> </div> </article>", "</p> </article>"],
+  ])
+    if (undone.split(find).length !== 2) return `no single "${find}"`;
+    else undone = undone.replace(find, to);
+  return undone === norm(base) ? null : "the file differs beyond the wrapper";
+}
+
+/** The added and removed lines of a zero-context diff. */
+function changedLines(diff: string) {
+  const lines = diff.split("\n");
+  const pick = (mark: string) =>
+    lines
+      .filter((l) => l.startsWith(mark) && !l.startsWith(mark.repeat(3)))
+      .map((l) => l.slice(1));
+  return { added: pick("+"), removed: pick("-") };
+}
+
+/** A row this ticket may add to the deviations table, or why not. */
+function rowProblem(row: string): string | null {
+  const cells = row
+    .trim()
+    .replace(/^\||\|$/g, "")
+    .split("|")
+    .map((c) => c.trim());
+  if (cells.length !== 11) return `${cells.length} cells`;
+  const [id, section, state, width, theme, property, , , from, accepted, exp] =
+    cells;
+  const fail = (what: string) => `${id}: ${what}`;
+  if (!/^STU908-\d+$/.test(id)) return fail("id");
+  if (section !== "home/people, about/people") return fail("section");
+  if (state !== "default, default-rm") return fail("state");
+  if (width !== "1440") return fail("width");
+  if (theme !== "light, dark") return fail("theme");
+  if (
+    !/^`(key (control|text):\d+ y|gap (control|text):\d+ to (control|text):\d+)`$/.test(
+      property
+    )
+  )
+    return fail("property");
+  if (!from.includes("I hate the the buttons and the links are not aligned"))
+    return fail("the owner's words");
+  if (!/^(pending|owner, \d{4}-\d{2}-\d{2})$/.test(accepted))
+    return fail("accepted");
+  if (exp !== "-") return fail("expires");
+  return null;
+}
+
+test(TITLE_SCOPE, async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const own = introducingPr();
+  test.skip("skip" in own, "skip" in own ? own.skip : "");
+  const { fork, head } = own as { fork: string; head: string };
+  const diff = (args: string[], file?: string) =>
+    git([
+      "diff",
+      "--no-renames",
+      ...args,
+      fork,
+      head,
+      ...(file ? ["--", file] : []),
+    ]);
+  const files = diff(["--name-only"]).split("\n").filter(Boolean).sort();
+  expect(files).toEqual(STU908_FILES);
+
+  // The deviations: rows added, nothing else touched.
+  const dev = changedLines(diff(["-U0"], DEVIATIONS));
+  expect(dev.removed).toEqual([]);
+  expect(dev.added.length).toBeGreaterThan(0);
+  expect(dev.added.map(rowProblem)).toEqual(dev.added.map(() => null));
+  const ids = dev.added.map((r) => r.split("|")[1].trim());
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(rowProblem("| D36 | x |")).not.toBeNull();
+
+  // TwoOfUs.tsx: the wrapper and its layout classes only.
+  const tsx = "components/people/TwoOfUs.tsx";
+  const before = git(["show", `${fork}:${tsx}`]);
+  const after = git(["show", `${head}:${tsx}`]);
+  expect(wrapperProblem(before, after)).toBeNull();
+  const homeCounts = (src: string) =>
+    src.match(/data-count=\{home \? `[^`]+` : undefined\}/g) ?? [];
+  expect(homeCounts(after)).toEqual(homeCounts(before));
+  expect(homeCounts(after)).toHaveLength(2);
+  // Control: a changed attribute is caught.
+  expect(
+    wrapperProblem(before, after.replace("-home`", "-here`"))
+  ).not.toBeNull();
+
+  // This spec: only the block between the markers is new.
+  const begin = "// STU-908 " + "begin";
+  const end = "// STU-908 " + "end";
+  const specBefore = git(["show", `${fork}:${SPEC_FILE}`]);
+  const specAfter = git(["show", `${head}:${SPEC_FILE}`]);
+  expect(specBefore.includes(begin)).toBe(false);
+  const from = specAfter.indexOf(begin);
+  const to = specAfter.indexOf(end);
+  expect(specAfter.split(begin).length, "one begin marker").toBe(2);
+  expect(specAfter.split(end).length, "one end marker").toBe(2);
+  expect(from).toBeGreaterThan(-1);
+  expect(to).toBeGreaterThan(from);
+  const rest = (
+    specAfter.slice(0, from) + specAfter.slice(to + end.length)
+  ).trimEnd();
+  const imports = new Set(specBefore.split("\n"));
+  const keptRest = rest
+    .split("\n")
+    .filter((l) => !(/^import .* from ".*";$/.test(l) && !imports.has(l)))
+    .join("\n");
+  expect(keptRest).toBe(specBefore.trimEnd());
+  const block = specAfter.slice(from, to);
+  expect(
+    block.match(/^test\((\w+|"[^"]+"),/gm),
+    "the three new scenarios"
+  ).toHaveLength(3);
+});
+// STU-908 end
