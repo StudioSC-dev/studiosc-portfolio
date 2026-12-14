@@ -28,7 +28,12 @@ import {
   isAccepted,
   parseDeviations,
   unpackSpec,
+  type Capture,
+  type RowMeasure,
   type Sections,
+  type SpecFile,
+  type Theme as BoardTheme,
+  type Width as BoardWidth,
 } from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
 import { perfRunProblems } from "./fixtures/design-tokens/checks";
@@ -1904,48 +1909,102 @@ const STAGE_ROWS =
   /^home\/(range|plate-(dashboards|mobile|ai|3d|sites|testing))$/;
 const NUMBER = /^-?\d+(\.\d+)?$/;
 
-/**
- * The keys of a stage row that the fixed stage resizes or moves, at a board
- * width: a plate's frame grows; in the range the peeks grow (1440), and their
- * text, Previous, the counter and Next sit lower. The tab row (1440:
- * control:0-6) and the chip row (390: control:0-8) sit above the stage and
- * never move.
- */
-function stageKeys(section: string, width: string) {
-  const at = (key: string, kind: string) => {
-    const m = new RegExp(`^${kind}:(\\d+)$`).exec(key);
-    return m ? Number(m[1]) : -1;
-  };
-  const text = (key: string) => at(key, "text") >= 0;
-  if (section.startsWith("home/plate-"))
-    return { resized: (k: string) => k === "frame:0", moved: () => false };
-  if (section === "home/range" && width === "1440")
-    return {
-      resized: (k: string) => k === "peek-left" || k === "peek-right",
-      moved: (k: string) => text(k) || at(k, "control") >= 7,
-    };
-  if (section === "home/range" && width === "390")
-    return {
-      resized: () => false,
-      moved: (k: string) => text(k) || at(k, "control") >= 9,
-    };
-  return null;
+/** How a key edge follows the stage as it grows to the tallest plate. */
+type Follows = "still" | "peek top" | "peek bottom" | "stage bottom";
+type Edges = { top: Follows; bottom: Follows };
+
+/** The boards' measurements and the rows' sources, at the PR head. */
+interface Boards {
+  spec: SpecFile;
+  sections: Sections;
 }
 
 /**
- * Whether a property is geometry the fixed stage changes on this row: its
- * height, a resized key's height or aspect ratio, a moved key's y, or a
- * vertical gap with a resized or moved key above it or a moved key below.
+ * What the fixed stage changes on one row in one board capture, from the
+ * board's own numbers. The stage grows from the picked plate's height to the
+ * tallest plate's on that board; where the picked plate is the tallest, it
+ * changes nothing (null). Keys above the picked plate stay put, and keys
+ * below it move with the stage's bottom. In the range, the keys inside the
+ * plate's band are the peeks and their text, which Range.tsx places by a
+ * share of the stage's height: their tops move and the peeks grow. Inside a
+ * plate only its frame grows, its content being top-aligned. A string says
+ * why there is no answer.
  */
-function stageMoves(section: string, width: string, property: string) {
-  const keys = stageKeys(section, width);
-  if (!keys) return false;
+function stageEdges(
+  boards: Boards,
+  section: string,
+  state: string,
+  width: string,
+  theme: string
+): Map<string, Edges> | null | string {
+  const row = boards.sections.rows.find((r) => r.id === section);
+  const source = row?.sources[width as BoardWidth]?.[theme as BoardTheme];
+  const board = source ? boards.spec.boards[source.board] : undefined;
+  const capture = board?.captures[`${theme}/${state}`];
+  if (!board || !capture) return "no board capture";
+  const plateOf = (c: Capture) =>
+    Object.entries(c.rows).filter(
+      (e): e is [string, RowMeasure] =>
+        !!e[1] && /^home\/plate-[a-z0-9]+$/.test(e[0])
+    );
+  const picked = plateOf(capture);
+  if (picked.length !== 1) return "no single picked plate";
+  const [pickedId, plate] = picked[0];
+  const tallest = Math.max(
+    ...Object.entries(board.captures)
+      .filter(([k]) => k.startsWith(`${theme}/`) && !k.includes("+"))
+      .flatMap(([, c]) => plateOf(c).map(([, r]) => r.box[3]))
+  );
+  if (tallest - plate.box[3] <= 0) return null;
+  const edges = new Map<string, Edges>();
+  if (section === pickedId) {
+    for (const k of plate.keys)
+      edges.set(
+        k.key,
+        k.key === "frame:0"
+          ? { top: "still", bottom: "stage bottom" }
+          : { top: "still", bottom: "still" }
+      );
+    return edges;
+  }
+  const range = capture.rows[section];
+  if (section !== "home/range" || !range) return "not drawn in this state";
+  const top = plate.box[1] - range.box[1];
+  const bottom = top + plate.box[3];
+  for (const k of range.keys) {
+    const [, y, , h] = k.box;
+    if (y >= bottom)
+      edges.set(k.key, { top: "stage bottom", bottom: "stage bottom" });
+    else if (y >= top && y + h <= bottom)
+      edges.set(
+        k.key,
+        k.key.startsWith("peek-")
+          ? { top: "peek top", bottom: "peek bottom" }
+          : { top: "peek top", bottom: "peek top" }
+      );
+    else edges.set(k.key, { top: "still", bottom: "still" });
+  }
+  return edges;
+}
+
+/**
+ * Whether the fixed stage changes this property here: the row's height, a
+ * key whose two edges follow differently (its height and aspect ratio), a
+ * key whose top moves (its y), or a gap whose two ends move differently.
+ */
+function stageChanges(edges: Map<string, Edges>, property: string): boolean {
   if (property === "box height") return true;
   const key = /^key (\S+) (height|aspect ratio|y)$/.exec(property);
-  if (key) return key[2] === "y" ? keys.moved(key[1]) : keys.resized(key[1]);
+  if (key) {
+    const e = edges.get(key[1]);
+    if (!e) return false;
+    return key[2] === "y" ? e.top !== "still" : e.top !== e.bottom;
+  }
   const gap = /^gap (\S+) to (\S+)$/.exec(property);
-  if (gap)
-    return keys.resized(gap[1]) || keys.moved(gap[1]) || keys.moved(gap[2]);
+  if (gap) {
+    const [a, b] = [edges.get(gap[1]), edges.get(gap[2])];
+    return !!a && !!b && a.bottom !== b.top;
+  }
   return false;
 }
 
@@ -1962,7 +2021,11 @@ function addedLines(before: string, after: string): string[] | null {
 }
 
 /** What is wrong with the register's change, by STU-909's rules. */
-function registerProblems(before: string, after: string): string[] {
+function registerProblems(
+  before: string,
+  after: string,
+  boards: Boards
+): string[] {
   const added = addedLines(before, after);
   if (!added) return [`${DEVIATIONS}: drops or edits a line`];
   const had = new Set(parseDeviations(before).map((d) => d.id));
@@ -1984,16 +2047,27 @@ function registerProblems(before: string, after: string): string[] {
         problems.push(`${d.id}: no ${name}`);
     if (!NUMBER.test(d.board) || !NUMBER.test(d.built))
       problems.push(`${d.id}: board and built are not numbers`);
+    else if (Number(d.board) === Number(d.built))
+      problems.push(`${d.id}: board and built are the same`);
     for (const section of d.section) {
       if (!STAGE_ROWS.test(section)) {
         problems.push(`${d.id}: ${section} is not a stage row`);
         continue;
       }
-      for (const width of d.width)
-        if (!stageMoves(section, width, d.property))
-          problems.push(
-            `${d.id}: the stage does not change ${section} ${width} ${d.property}`
-          );
+      const wrong = d.state.flatMap((state) =>
+        d.width.flatMap((width) =>
+          d.theme.flatMap((theme) => {
+            const edges = stageEdges(boards, section, state, width, theme);
+            const at = `${section} ${state} ${width} ${theme}`;
+            if (typeof edges === "string") return [`${at}: ${edges}`];
+            if (!edges) return [`${at}: the picked plate is the tallest`];
+            return stageChanges(edges, d.property)
+              ? []
+              : [`${at}: the stage does not change ${d.property}`];
+          })
+        )
+      );
+      if (wrong.length) problems.push(`${d.id}: ${wrong[0]}`);
     }
     if (d.expires) problems.push(`${d.id}: expires`);
   }
@@ -2019,31 +2093,47 @@ test(STU909_TITLE, async ({}, testInfo) => {
   const register = (sha: string) => git(["show", `${sha}:${DEVIATIONS}`]);
   const before = register(fork);
   const after = register(head);
+  const boards: Boards = {
+    spec: unpackSpec(git(["show", `${head}:${SPEC}`])),
+    sections: JSON.parse(git(["show", `${head}:${SECTIONS}`])) as Sections,
+  };
   // Soft, so the controls below still run while rows await the owner.
-  expect.soft(registerProblems(before, after)).toEqual([]);
+  expect.soft(registerProblems(before, after, boards)).toEqual([]);
 
   // Controls: each kind of change outside the ticket is caught.
   expect(
     outside(["components/range/Plate.tsx", "app/globals.css", SPEC])
   ).toEqual(["components/range/Plate.tsx", SPEC]);
   const cells = (c: Record<string, string>) =>
-    `| ${c.id} | ${c.section} | tab-ai, tab-ai-rm | ${c.width} | light, dark | \`${c.property}\` | \`${c.board}\` | \`714\` | ${c.from} | ${c.accepted} | - |`;
+    `| ${c.id} | ${c.section} | ${c.state} | ${c.width} | light, dark | \`${c.property}\` | \`${c.board}\` | \`${c.built}\` | ${c.from} | ${c.accepted} | - |`;
   const good = {
     id: "STU909-control",
     section: "home/range",
+    state: "tab-ai, tab-ai-rm",
     width: "1440",
     property: "box height",
-    board: "458",
+    board: "606",
+    built: "862",
     from: `${STU909_FROM}; control`,
     accepted: "owner, 2026-12-16",
   };
   const plus = (row: string) => `${before.replace(/\n$/, "")}\n${row}\n`;
   const problemsOf = (change: Partial<typeof good>) =>
-    registerProblems(before, plus(cells({ ...good, ...change })));
+    registerProblems(before, plus(cells({ ...good, ...change })), boards);
   const id = good.id;
+  const unchanged = (at: string, property: string) => [
+    `${id}: ${at}: the stage does not change ${property}`,
+  ];
   expect(problemsOf({})).toEqual([]);
   expect(problemsOf({ property: "key control:7 y" })).toEqual([]);
-  expect(problemsOf({ width: "390", property: "key control:9 y" })).toEqual([]);
+  expect(
+    problemsOf({
+      state: "tab-sites",
+      width: "390",
+      property: "key control:9 y",
+    })
+  ).toEqual([]);
+  expect(problemsOf({ property: "gap peek-left to peek-right" })).toEqual([]);
   expect(problemsOf({ accepted: "pending" })).toEqual([
     `${id}: not signed by the owner`,
   ]);
@@ -2060,26 +2150,62 @@ test(STU909_TITLE, async ({}, testInfo) => {
   expect(problemsOf({ board: "tall" })).toEqual([
     `${id}: board and built are not numbers`,
   ]);
-  expect(problemsOf({ property: "box width" })).toEqual([
-    `${id}: the stage does not change home/range 1440 box width`,
+  expect(problemsOf({ built: "606" })).toEqual([
+    `${id}: board and built are the same`,
   ]);
-  // The Dashboards tab sits above the stage, and so does a 390 chip.
-  expect(problemsOf({ property: "key control:0 y" })).toEqual([
-    `${id}: the stage does not change home/range 1440 key control:0 y`,
-  ]);
-  expect(problemsOf({ width: "390", property: "key control:8 y" })).toEqual([
-    `${id}: the stage does not change home/range 390 key control:8 y`,
-  ]);
-  expect(problemsOf({ property: "gap control:0 to control:1" })).toEqual([
-    `${id}: the stage does not change home/range 1440 gap control:0 to control:1`,
+  // Sol: where Finance, the tallest plate, is picked, the stage holds its
+  // height, so neither its height nor anything below it changes.
+  expect(problemsOf({ state: "tab-finance, tab-finance-rm" })).toEqual([
+    `${id}: home/range tab-finance 1440 light: the picked plate is the tallest`,
   ]);
   expect(
-    problemsOf({ section: "home/plate-ai", property: "key text:0 y" })
+    problemsOf({ state: "plate-next", property: "key control:7 y" })
   ).toEqual([
-    `${id}: the stage does not change home/plate-ai 1440 key text:0 y`,
+    `${id}: home/range plate-next 1440 light: the picked plate is the tallest`,
+  ]);
+  // Sol: Previous and Next (390) move together, so the gap between them holds.
+  expect(
+    problemsOf({
+      state: "tab-sites",
+      width: "390",
+      property: "gap control:9 to control:10",
+    })
+  ).toEqual(
+    unchanged("home/range tab-sites 390 light", "gap control:9 to control:10")
+  );
+  expect(problemsOf({ property: "box width" })).toEqual(
+    unchanged("home/range tab-ai 1440 light", "box width")
+  );
+  // The Dashboards tab sits above the stage, and so does a 390 chip.
+  expect(problemsOf({ property: "key control:0 y" })).toEqual(
+    unchanged("home/range tab-ai 1440 light", "key control:0 y")
+  );
+  expect(
+    problemsOf({
+      state: "tab-sites",
+      width: "390",
+      property: "key control:8 y",
+    })
+  ).toEqual(unchanged("home/range tab-sites 390 light", "key control:8 y"));
+  expect(problemsOf({ property: "gap control:0 to control:1" })).toEqual(
+    unchanged("home/range tab-ai 1440 light", "gap control:0 to control:1")
+  );
+  // Two peek texts move together; a peek text keeps its height.
+  expect(problemsOf({ property: "gap text:0 to text:1" })).toEqual(
+    unchanged("home/range tab-ai 1440 light", "gap text:0 to text:1")
+  );
+  expect(problemsOf({ property: "key text:0 height" })).toEqual(
+    unchanged("home/range tab-ai 1440 light", "key text:0 height")
+  );
+  expect(
+    problemsOf({ section: "home/plate-ai", property: "key heading:0 y" })
+  ).toEqual(unchanged("home/plate-ai tab-ai 1440 light", "key heading:0 y"));
+  // A plate's rows exist only where that plate is picked.
+  expect(problemsOf({ section: "home/plate-3d" })).toEqual([
+    `${id}: home/plate-3d tab-ai 1440 light: not drawn in this state`,
   ]);
   const edited = before.replace("| D35 |", "| D35b |");
-  expect(registerProblems(before, edited)).toEqual([
+  expect(registerProblems(before, edited, boards)).toEqual([
     `${DEVIATIONS}: drops or edits a line`,
   ]);
 });
