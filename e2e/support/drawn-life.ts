@@ -7,6 +7,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -18,7 +19,7 @@ import {
   type CheckResult,
 } from "../../scripts/boards/check";
 import { readJson, type Sections } from "../../scripts/boards/model";
-import { cleanEnv, git, ROOT } from "./git";
+import { cleanEnv, existsAt, git, gitBuffer, gitOk, ROOT } from "./git";
 
 /**
  * The life pages as the boards draw them (PRV-20).
@@ -36,6 +37,12 @@ import { cleanEnv, git, ROOT } from "./git";
  * post left out of `content/blog/`. Every other row stays on the site under
  * test. The comparison itself is checkSite's, unchanged: the same references,
  * deviations and tolerances.
+ *
+ * The drawn posts themselves are restored as the boards drew them, from the
+ * pinned DRAWN_LIFE_COMMIT: their MDX and their whole `public/blog/<slug>/`.
+ * A drawn post whose photos have since been replaced (STU-901 put real race
+ * photos in first-marathon) would otherwise fail rows the boards drew with
+ * the old ones.
  */
 
 /** The rows whose pages show the set of life posts. */
@@ -114,6 +121,63 @@ function lifePosts(root: string): string[] {
         "life"
     )
     .map((f) => f.replace(/\.mdx$/, ""));
+}
+
+/**
+ * The commit the drawn life posts are restored from: origin/main before
+ * STU-901, which still holds first-marathon with the six Holly stand-ins and
+ * welcome as the boards draw them (`docs/boards/sections.json`, `spec.json`).
+ * CI checks out with full history, so it is reachable there.
+ */
+export const DRAWN_LIFE_COMMIT = "22e7731ea2596e516f654149c51cd25f7cf5129f";
+
+/**
+ * Restores each drawn life post in the copy at `root` as `commit` holds it:
+ * `content/blog/<slug>.mdx`, and `public/blog/<slug>/` replaced whole, so no
+ * newer photo is left over. Everything is read from git; the real worktree is
+ * not touched. Throws, before writing anything, when the commit cannot be
+ * read or a path is missing at it.
+ */
+export function restoreDrawnLifePosts(
+  root: string,
+  slugs: string[],
+  commit: string = DRAWN_LIFE_COMMIT
+): void {
+  if (!gitOk(["rev-parse", "--verify", "-q", `${commit}^{commit}`]))
+    throw new Error(`cannot read the drawn life commit ${commit}`);
+  const posts = slugs.map((slug) => {
+    const mdx = `content/blog/${slug}.mdx`;
+    const dir = `public/blog/${slug}`;
+    if (!existsAt(commit, mdx))
+      throw new Error(`${mdx} is missing at the drawn life commit ${commit}`);
+    const files = gitOk(["cat-file", "-e", `${commit}:${dir}`])
+      ? git([
+          "ls-tree",
+          "-r",
+          "-z",
+          "--name-only",
+          "--full-tree",
+          commit,
+          "--",
+          `${dir}/`,
+        ])
+          .split("\0")
+          .filter(Boolean)
+      : [];
+    if (!files.length)
+      throw new Error(`${dir}/ is missing at the drawn life commit ${commit}`);
+    return { dir, files: [mdx, ...files] };
+  });
+  for (const post of posts) {
+    rmSync(path.join(root, post.dir), { recursive: true, force: true });
+    for (const file of post.files) {
+      mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      writeFileSync(
+        path.join(root, file),
+        gitBuffer(["cat-file", "blob", `${commit}:${file}`])
+      );
+    }
+  }
 }
 
 /** The working tree as git sees it (tracked and new files), without test output. */
@@ -259,7 +323,9 @@ async function runBuild(root: string): Promise<void> {
       await exited(child, STOP_WAIT_MS);
     } else if (child.exitCode !== 0) {
       state.failure = `exited with ${
-        child.signalCode ? `signal ${child.signalCode}` : `code ${child.exitCode}`
+        child.signalCode
+          ? `signal ${child.signalCode}`
+          : `code ${child.exitCode}`
       }`;
     }
   } finally {
@@ -291,6 +357,7 @@ export async function serveDrawnLife(
   };
   try {
     copyWorkingTree(root);
+    restoreDrawnLifePosts(root, drawn);
     linkOrCopyTree(
       path.join(ROOT, "node_modules"),
       path.join(root, "node_modules")
@@ -330,7 +397,10 @@ export async function serveDrawnLife(
     // Ready only once this child, still alive, has printed its own `- Local:`
     // line for the expected port and its `Ready in` line; a stranger answering
     // on the port can then not be mistaken for it.
-    const local = new RegExp(`^\\s*-\\s*Local:\\s+http://127\\.0\\.0\\.1:${port}\\s*$`, "m");
+    const local = new RegExp(
+      `^\\s*-\\s*Local:\\s+http://127\\.0\\.0\\.1:${port}\\s*$`,
+      "m"
+    );
     const announced = () =>
       local.test(output.text()) && /\bReady in\b/.test(output.text());
     for (;;) {
