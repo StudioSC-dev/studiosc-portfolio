@@ -78,6 +78,16 @@ const nextConfig: NextConfig = {
       },
     ];
   },
+  async rewrites() {
+    return {
+      // Next matches public/ files, dotfiles included, before any route, then
+      // answers a dotfile with a 500. Send dot paths under /blog to a slug the
+      // post route rejects, so the site's own 404 answers instead.
+      beforeFiles: [
+        { source: "/blog/:dot(\\..*)", destination: "/blog/_dotfile" },
+      ],
+    };
+  },
   async headers() {
     return [
       {
