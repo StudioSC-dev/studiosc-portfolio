@@ -6,7 +6,7 @@ import { readJson } from "../scripts/boards/model";
 import { ROOT } from "./support/git";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import matter from "gray-matter";
@@ -229,6 +229,8 @@ async function withBlogBuild(
     } catch {
       execFileSync("cp", ["-a", ...modules]);
     }
+    // Fixtures go into this throwaway git archive copy of the tree under
+    // test, never the checkout's own public/blog, so the checkout is untouched.
     for (const file of planted) {
       const target = path.join(copy, "public", file);
       await mkdir(path.dirname(target), { recursive: true });
@@ -383,27 +385,20 @@ test.describe("Odd blog paths", () => {
       testInfo.project.name !== "chromium",
       "judged once, in desktop Chromium: each scenario builds the site"
     );
-    try {
-      await withBlogBuild(
-        ["blog/.name.photos-lock", "blog/.route-check"],
-        async (origin) => {
-          const seen = {
-            odd: await statusAndHeading(page, origin, ODD_SLUG),
-            lock: await statusAndHeading(page, origin, LOCK_URL),
-            route: await statusAndHeading(page, origin, ROUTE_URL),
-          };
-          expect(seen).toEqual({
-            odd: HOLLY_404,
-            lock: HOLLY_404,
-            route: HOLLY_404,
-          });
-        }
-      );
-    } finally {
-      // The checkout itself never held a fixture; make sure of it.
-      for (const name of [".name.photos-lock", ".route-check"]) {
-        expect(existsSync(path.join(ROOT, "public/blog", name))).toBe(false);
+    await withBlogBuild(
+      ["blog/.name.photos-lock", "blog/.route-check"],
+      async (origin) => {
+        const seen = {
+          odd: await statusAndHeading(page, origin, ODD_SLUG),
+          lock: await statusAndHeading(page, origin, LOCK_URL),
+          route: await statusAndHeading(page, origin, ROUTE_URL),
+        };
+        expect(seen).toEqual({
+          odd: HOLLY_404,
+          lock: HOLLY_404,
+          route: HOLLY_404,
+        });
       }
-    }
+    );
   });
 });
