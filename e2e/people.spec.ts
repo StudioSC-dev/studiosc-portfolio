@@ -25,6 +25,7 @@ import loader, { nearestVariant } from "../lib/image-loader";
 import { RANGE_CATEGORIES } from "../content/range";
 import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
+import ts from "typescript";
 import type { Sections } from "../scripts/boards/model";
 import {
   isAccepted,
@@ -2196,6 +2197,16 @@ async function readPeople(page: Page): Promise<PeopleRows> {
 type Theme = "light" | "dark";
 const THEMES: Theme[] = ["light", "dark"];
 
+/** The faces a panel's text asks for that the page has not loaded. */
+function missingFaces(
+  loaded: string[],
+  panels: { id: string; used: string[] }[]
+): string[] {
+  return panels.flatMap((p) =>
+    p.used.filter((f) => !loaded.includes(f)).map((f) => `${p.id}: ${f}`)
+  );
+}
+
 /** A settled page in its own context, so the theme and motion setting are the same on every build. */
 async function openPeople(
   browser: Browser,
@@ -2221,25 +2232,25 @@ async function openPeople(
     const loaded = [...document.fonts]
       .filter((f) => f.status === "loaded")
       .map((f) => f.family.replace(/["']/g, ""));
-    const used = [
-      "section#people article h3",
-      "section#people article > p",
-      'section#people article a[href^="mailto:"]',
-    ].map((sel) => {
-      const el = document.querySelector(sel)!;
-      const first = getComputedStyle(el).fontFamily.split(",")[0];
-      return first.trim().replace(/["']/g, "");
-    });
-    return {
-      theme: document.documentElement.dataset.theme,
-      loaded,
-      used,
-    };
+    const first = (el: Element) =>
+      getComputedStyle(el).fontFamily.split(",")[0].trim().replace(/["']/g, "");
+    const panels = [...document.querySelectorAll("section#people article")].map(
+      (article) => ({
+        id: article.id,
+        used: [
+          article.querySelector("h3")!,
+          article.querySelector(":scope > p")!,
+          ...article.querySelector('a[href^="mailto:"]')!.parentElement!
+            .children,
+        ].map(first),
+      })
+    );
+    return { theme: document.documentElement.dataset.theme, loaded, panels };
   });
   const at = `${route} at ${width} in ${theme}`;
   expect(state.theme, `${at}: applied theme`).toBe(theme);
-  for (const family of state.used)
-    expect(state.loaded, `${at}: ${family} loaded`).toContain(family);
+  expect(state.panels.length, `${at}: both panels`).toBe(2);
+  expect(missingFaces(state.loaded, state.panels), `${at}: faces`).toEqual([]);
   return { page, close: () => context.close() };
 }
 
@@ -2533,13 +2544,60 @@ test("stacked panel order and spacing stay unchanged", async ({
  * cut before this merges, run against a target that has it, skips. `fork` is
  * the merge base of the target and the head.
  */
-/** Whether a spec's source registers the scope scenario, comments left out. */
-function registersScope(source: string): boolean {
-  const code = source
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/^\s*\/\/.*$/gm, "");
-  return new RegExp(`^test\\(\\s*"${TITLE_SCOPE}"\\s*,`, "m").test(code);
+const parseTs = (src: string) =>
+  ts.createSourceFile("spec.ts", src, ts.ScriptTarget.Latest, true);
+
+/** Top-level `const NAME = "text"` bindings. */
+function stringConsts(sf: ts.SourceFile): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const st of sf.statements)
+    if (ts.isVariableStatement(st))
+      for (const d of st.declarationList.declarations)
+        if (
+          ts.isIdentifier(d.name) &&
+          d.initializer &&
+          (ts.isStringLiteral(d.initializer) ||
+            ts.isNoSubstitutionTemplateLiteral(d.initializer))
+        )
+          out.set(d.name.text, d.initializer.text);
+  return out;
 }
+
+/** A call `test(...)` written as a statement, or undefined. */
+function testRegistration(st: ts.Statement): ts.CallExpression | undefined {
+  if (!ts.isExpressionStatement(st)) return undefined;
+  const call = st.expression;
+  return ts.isCallExpression(call) &&
+    ts.isIdentifier(call.expression) &&
+    call.expression.text === "test"
+    ? call
+    : undefined;
+}
+
+/** The title a registration names: a literal, or a const that holds one. */
+function registeredTitle(
+  call: ts.CallExpression,
+  consts: Map<string, string>
+): string | undefined {
+  const [first] = call.arguments;
+  if (!first) return undefined;
+  if (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first))
+    return first.text;
+  if (ts.isIdentifier(first)) return consts.get(first.text);
+  return undefined;
+}
+
+/** Whether a spec's top-level statements register a scenario with this title. */
+function registersTitle(source: string, title: string): boolean {
+  const sf = parseTs(source);
+  const consts = stringConsts(sf);
+  return sf.statements.some((st) => {
+    const call = testRegistration(st);
+    return call !== undefined && registeredTitle(call, consts) === title;
+  });
+}
+
+const registersScope = (source: string) => registersTitle(source, TITLE_SCOPE);
 
 function introducingPr(): { fork: string; head: string } | { skip: string } {
   const range = prRange();
@@ -2640,6 +2698,20 @@ const STU908_ROWS = [
 const OWNER_WORDS =
   "For the two of us, can we make it symmetric also? I hate the the buttons and the links are not aligned";
 
+/** The register's cells in a raw table line, or null when it is not a row. */
+function rawCells(line: string): string[] | null {
+  const t = line.trim();
+  if (!t.startsWith("|") || !t.endsWith("|")) return null;
+  return t.slice(1, -1).split(/(?<!\\)\|/);
+}
+
+/** Why a raw added line is not a register row of eleven cells, or null. */
+function rawRowProblem(line: string): string | null {
+  const cells = rawCells(line);
+  if (!cells) return "not a table row";
+  return cells.length === 11 ? null : `${cells.length} cells, not 11`;
+}
+
 /** Why a row is not one of the nine, or null. Signed rows go by the register's own check. */
 function rowProblem(d: Deviation): string | null {
   const fail = (what: string) => `${d.id}: ${what}`;
@@ -2649,7 +2721,8 @@ function rowProblem(d: Deviation): string | null {
   if (d.state.join(", ") !== "default, default-rm") return fail("state");
   if (d.width.join(", ") !== "1440") return fail("width");
   if (d.theme.join(", ") !== "light, dark") return fail("theme");
-  if (!d.from.includes(OWNER_WORDS)) return fail("the owner's words");
+  if (!d.from.includes(`(owner, 2026-12-15: "${OWNER_WORDS}")`))
+    return fail("the owner's attribution");
   if (d.accepted !== "pending" && !isAccepted(d)) return fail("accepted");
   if (d.expires !== null) return fail("expires");
   return STU908_ROWS.some(
@@ -2657,6 +2730,99 @@ function rowProblem(d: Deviation): string | null {
   )
     ? null
     : fail("property, board and built");
+}
+
+const BEGIN_MARK = "// STU-908 " + "begin";
+const END_MARK = "// STU-908 " + "end";
+const NEW_TITLES = [TITLE_ALIGN, TITLE_STACKED, TITLE_SCOPE];
+/** The only members of `test` the new scenarios may touch. */
+const TEST_MEMBERS = ["skip", "setTimeout"];
+
+/** Every node under `node`, itself included. */
+function walk(node: ts.Node, visit: (n: ts.Node) => void) {
+  visit(node);
+  ts.forEachChild(node, (c) => walk(c, visit));
+}
+
+/** The names an import declaration binds. */
+function boundNames(imp: ts.ImportDeclaration): string[] {
+  const c = imp.importClause;
+  if (!c) return [];
+  const out: string[] = [];
+  if (c.name) out.push(c.name.text);
+  const nb = c.namedBindings;
+  if (nb && ts.isNamespaceImport(nb)) out.push(nb.name.text);
+  if (nb && ts.isNamedImports(nb))
+    for (const e of nb.elements) out.push(e.name.text);
+  return out;
+}
+
+/**
+ * Why `head` is not `base` plus the marked block, or null. Outside the
+ * markers the statements are the base's, text for text, bar added imports of
+ * names the block uses. Inside, exactly three top-level registrations with
+ * the three titles, no other use of `test`, and nothing else at the top level
+ * that runs.
+ */
+function specProblem(base: string, head: string): string | null {
+  if (head.split(BEGIN_MARK).length !== 2) return "not one begin marker";
+  if (head.split(END_MARK).length !== 2) return "not one end marker";
+  const from = head.indexOf(BEGIN_MARK);
+  const to = head.indexOf(END_MARK) + END_MARK.length;
+  if (to <= from) return "markers out of order";
+  const sf = parseTs(head);
+  const inside = (n: ts.Node) => n.getStart(sf) >= from && n.end <= to;
+  const block = sf.statements.filter(inside);
+  const outside = sf.statements.filter((n) => !inside(n));
+  const baseTexts = parseTs(base).statements.map((n) => n.getText());
+  const baseSet = new Set(baseTexts);
+  const added = outside.filter(
+    (n): n is ts.ImportDeclaration =>
+      ts.isImportDeclaration(n) && !baseSet.has(n.getText(sf))
+  );
+  const kept = outside.filter(
+    (n) => !added.includes(n as ts.ImportDeclaration)
+  );
+  if (kept.map((n) => n.getText(sf)).join("\n") !== baseTexts.join("\n"))
+    return "statements outside the block differ from the base";
+
+  const consts = stringConsts(sf);
+  const titles: (string | undefined)[] = [];
+  let calls = 0;
+  const used = new Set<string>();
+  let problem: string | null = null;
+  for (const st of block) {
+    const reg = testRegistration(st);
+    if (reg) titles.push(registeredTitle(reg, consts));
+    else if (ts.isExpressionStatement(st))
+      problem = "a statement that runs in the block";
+    walk(st, (n) => {
+      if (!ts.isIdentifier(n)) return;
+      used.add(n.text);
+      if (n.text !== "test") return;
+      const parent = n.parent;
+      if (ts.isPropertyAccessExpression(parent) && parent.name === n) return;
+      if (ts.isCallExpression(parent) && parent.expression === n) {
+        calls += 1;
+        return;
+      }
+      if (
+        ts.isPropertyAccessExpression(parent) &&
+        parent.expression === n &&
+        TEST_MEMBERS.includes(parent.name.text)
+      )
+        return;
+      problem = "`test` used beyond registering a scenario";
+    });
+  }
+  if (problem) return problem;
+  if (calls !== 3 || titles.length !== 3) return "not three registrations";
+  if ([...titles].sort().join("|") !== [...NEW_TITLES].sort().join("|"))
+    return "titles are not the three scenarios";
+  for (const imp of added)
+    for (const name of boundNames(imp))
+      if (!used.has(name)) return `import ${name} is not used by the block`;
+  return null;
 }
 
 test("two-of-us alignment stays within scope", async ({}, testInfo) => {
@@ -2679,6 +2845,7 @@ test("two-of-us alignment stays within scope", async ({}, testInfo) => {
   // The deviations: only the nine rows added, nothing else touched.
   const dev = changedLines(diff(["-U0"], DEVIATIONS));
   expect(dev.removed).toEqual([]);
+  expect(dev.added.map(rawRowProblem)).toEqual(dev.added.map(() => null));
   const rowsBefore = parseDeviations(git(["show", `${fork}:${DEVIATIONS}`]));
   const rowsAfter = parseDeviations(git(["show", `${head}:${DEVIATIONS}`]));
   expect(rowsAfter.slice(0, rowsBefore.length)).toEqual(rowsBefore);
@@ -2690,10 +2857,13 @@ test("two-of-us alignment stays within scope", async ({}, testInfo) => {
   ).toEqual(STU908_ROWS.map((r) => [...r]).sort());
   expect(dev.added.length, "added lines are the rows").toBe(added.length);
   expect(new Set(added.map((d) => d.id)).size).toBe(added.length);
-  // Control: a row for a control that did not move is refused.
+  // Controls: a control that did not move, a From cell without the owner's
+  // attribution and a twelfth cell are each refused.
   expect(
     rowProblem({ ...added[0], property: "key control:1 y" })
   ).not.toBeNull();
+  expect(rowProblem({ ...added[0], from: "lines up" })).not.toBeNull();
+  expect(rawRowProblem(dev.added[0] + " extra |")).not.toBeNull();
 
   // TwoOfUs.tsx: the wrapper and its layout classes only.
   const tsx = "components/people/TwoOfUs.tsx";
@@ -2712,50 +2882,53 @@ test("two-of-us alignment stays within scope", async ({}, testInfo) => {
     wrapperProblem(before, after.replace('"mt-5 flex', '"mt-5  flex'))
   ).not.toBeNull();
 
-  // This spec: only the block between the markers is new.
-  const begin = "// STU-908 " + "begin";
-  const end = "// STU-908 " + "end";
+  // This spec: only the marked block is new.
   const specBefore = git(["show", `${fork}:${SPEC_FILE}`]);
   const specAfter = git(["show", `${head}:${SPEC_FILE}`]);
-  expect(specBefore.includes(begin)).toBe(false);
-  const from = specAfter.indexOf(begin);
-  const to = specAfter.indexOf(end);
-  expect(specAfter.split(begin).length, "one begin marker").toBe(2);
-  expect(specAfter.split(end).length, "one end marker").toBe(2);
-  expect(from).toBeGreaterThan(-1);
-  expect(to).toBeGreaterThan(from);
-  const rest = (
-    specAfter.slice(0, from) + specAfter.slice(to + end.length)
-  ).trimEnd();
-  const importRe = /^import [^;]*;\n/gm;
-  const known = new Set(specBefore.match(importRe));
-  const keptRest = rest.replace(importRe, (statement) =>
-    known.has(statement) ? statement : ""
-  );
-  expect(keptRest).toBe(specBefore.trimEnd());
-  const block = specAfter
-    .slice(from, to)
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/^\s*\/\/.*$/gm, "");
-  const titles = [...block.matchAll(/^test\(\s*"([^"]+)"/gm)].map((m) => m[1]);
-  expect(titles.sort(), "the three new scenarios").toEqual(
-    [TITLE_ALIGN, TITLE_STACKED, TITLE_SCOPE].sort()
-  );
-  const hooks = new RegExp(
-    "\\btest\\.(" +
-      [
-        "before" + "Each",
-        "after" + "Each",
-        "before" + "All",
-        "after" + "All",
-        "u" + "se",
-        "describe",
-      ].join("|") +
-      ")\\b"
-  );
+  expect(specBefore.includes(BEGIN_MARK)).toBe(false);
+  expect(specProblem(specBefore, specAfter)).toBeNull();
+  // Controls, on strings: each of these edits must be refused.
+  const into = (text: string, where: "block" | "after") =>
+    where === "block"
+      ? specAfter.replace(END_MARK, `${text}\n${END_MARK}`)
+      : `${specAfter}\n${text}\n`;
   expect(
-    block.match(hooks),
-    "no hook or setting for other scenarios"
-  ).toBeNull();
+    specProblem(specBefore, into("test . beforeEach(() => {});", "block"))
+  ).not.toBeNull();
+  expect(
+    specProblem(
+      specBefore,
+      into('const T4 = "x";\ntest(T4, async () => {});', "block")
+    )
+  ).not.toBeNull();
+  expect(
+    specProblem(
+      specBefore,
+      into('import q from "q"\ntest.use({ x: 1 })', "after")
+    )
+  ).not.toBeNull();
+  expect(
+    specProblem(specBefore, into("test.use({ x: 1 });", "after"))
+  ).not.toBeNull();
+  // Scenario detection reads the syntax, not the text.
+  const title = TITLE_SCOPE;
+  expect(
+    registersTitle(`const s = \`test("${title}", () => {})\`;`, title)
+  ).toBe(false);
+  expect(registersTitle(`// test("${title}", () => {})`, title)).toBe(false);
+  expect(registersTitle(`test('${title}', async () => {});`, title)).toBe(true);
+  expect(
+    registersTitle(`const T = "${title}";\ntest(T, () => {});`, title)
+  ).toBe(true);
+  // A panel set in a fallback face is reported.
+  expect(
+    missingFaces(
+      ["Red Hat Text"],
+      [
+        { id: "seth", used: ["Red Hat Text"] },
+        { id: "christine", used: ["Red Hat Text", "Arial"] },
+      ]
+    )
+  ).toEqual(["christine: Arial"]);
 });
 // STU-908 end
