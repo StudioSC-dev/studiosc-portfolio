@@ -14,7 +14,7 @@ PRV-20
   - [x] Coffee/Cafe Hunting
   - [x] Coron Trip
   - [x] First Halloween in-costume Run
-  - [ ] Taipei trip
+  - [x] Taipei trip
 - **Files:** may touch only per post, `content/blog/<slug>.mdx`, `public/blog/<slug>/` and that post's tick in
   `docs/tickets/PRV-20.md`.
 - **Each post** carries its backdated date and uses the `<Gallery>` and the `pages-post-life-*` template.
