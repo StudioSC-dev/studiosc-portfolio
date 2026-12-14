@@ -285,10 +285,9 @@ async function draftOnce(browser: Browser, mode: DraftMode) {
 }
 
 /**
- * PR-F's own pull request number. The placeholder keeps the gated scenario
- * skipping everywhere until the number is filled in after the PR opens.
+ * PR-F's own pull request number. The gated scenario runs only on this PR.
  */
-const PR_F_NUMBER = 0;
+const PR_F_NUMBER = 81;
 
 /**
  * Whether this run is PR-F's pull request: a pull_request event whose payload
