@@ -301,6 +301,11 @@ body {
     display: block !important;
     visibility: hidden;
   }
+
+  /* As under display:none, its motion waits, and plays afresh when picked. */
+  [aria-roledescription="slide"][hidden] * {
+    animation: none !important;
+  }
 }
 
 /*
