@@ -1932,7 +1932,8 @@ test(STU909_TITLE, async ({}, testInfo) => {
   const register = (sha: string) => git(["show", `${sha}:${DEVIATIONS}`]);
   const before = register(fork);
   const after = register(head);
-  expect(registerProblems(before, after)).toEqual([]);
+  // Soft, so the controls below still run while rows await the owner.
+  expect.soft(registerProblems(before, after)).toEqual([]);
 
   // Controls: each kind of change outside the ticket is caught.
   expect(
