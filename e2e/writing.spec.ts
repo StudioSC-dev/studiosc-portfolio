@@ -2249,7 +2249,7 @@ main();
         "-c",
         `git show "$1:${SPEC_FILE}" | grep -qF "$2"`,
         "sh",
-        base,
+        target,
         `test(COVER_SCOPE`,
       ],
       { cwd: ROOT, env: cleanEnv() }
