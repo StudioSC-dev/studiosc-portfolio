@@ -1896,6 +1896,7 @@ const STU909_FILES = [
   "app/globals.css",
   "e2e/range.spec.ts",
   "e2e/support/cards.ts",
+  "e2e/design-tokens.spec.ts",
   DEVIATIONS,
 ];
 /** The owner's request every added register row cites, as its `from` opens. */
