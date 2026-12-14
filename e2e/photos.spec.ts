@@ -1849,7 +1849,8 @@ test.describe("gallery as drawn", () => {
     // The committed marathon manifest has two widths for its first photo.
     const first = Object.values(marathonManifest().photos)[0].variants;
     const widths = first.map((v) => v.width);
-    expect(new Set(widths).size).toBe(first.length);
+    expect(first).toHaveLength(2);
+    expect(new Set(widths).size).toBe(2);
     expect(request(first[first.length - 1].src, widths, ROOT)).toEqual(
       first.map((v) => v.src)
     );
