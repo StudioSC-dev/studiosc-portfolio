@@ -4,8 +4,9 @@ import type { Page } from "@playwright/test";
  * The card detector. A card has a border on all four sides, or a background
  * unlike its parent's, and a corner radius above 0. Rows with only a top or
  * bottom border, controls (button, input, select, textarea, summary) and
- * anything inside [data-fragment] are never cards. A card grid is 3 or more
- * sibling cards with equal rendered widths and heights.
+ * anything inside [data-fragment] are never cards, nor is anything not drawn
+ * (zero size, or not visible). A card grid is 3 or more sibling cards with
+ * equal rendered widths and heights.
  */
 
 export interface CardGrid {
@@ -72,6 +73,7 @@ export async function detectCards(
       const cs = getComputedStyle(el);
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return false;
+      if (cs.visibility !== "visible") return false;
       const sides = SIDES.map(
         (side) =>
           parseFloat(cs[`border${side}Width`]) > 0 &&

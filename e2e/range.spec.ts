@@ -4,6 +4,7 @@ import path from "node:path";
 import { gzipSync } from "node:zlib";
 import {
   expect,
+  type Browser,
   type Locator,
   type Page,
   type TestInfo,
@@ -23,7 +24,17 @@ import {
   PHONE_FEED,
 } from "../components/range/fragments/central-command/fixture";
 import { checkSite } from "../scripts/boards/check";
-import { unpackSpec, type Sections } from "../scripts/boards/model";
+import {
+  isAccepted,
+  parseDeviations,
+  unpackSpec,
+  type Capture,
+  type RowMeasure,
+  type Sections,
+  type SpecFile,
+  type Theme as BoardTheme,
+  type Width as BoardWidth,
+} from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
 import { perfRunProblems } from "./fixtures/design-tokens/checks";
 import {
@@ -171,6 +182,90 @@ const peek = (page: Page, side: "left" | "right") =>
 const word = (page: Page) => page.locator("h1 [data-range-word]");
 const opener = (page: Page) =>
   page.locator('[data-board-section="home/opener"]');
+/** A lab plate's demo id, and its mounted demo inside the picked plate. */
+const demoId = (i: number) => RANGE_CATEGORIES[i].plate.fragmentId;
+const demoOf = (page: Page, i: number) =>
+  slides(page).locator(`[data-lab-demo="${demoId(i)}"]:visible`);
+
+/** All three lab demos are still mounted, each once and in its own plate. */
+async function expectDemosAttached(page: Page) {
+  for (const i of [2, 3, 4]) {
+    const demo = `[data-lab-demo="${demoId(i)}"]`;
+    await expect(page.locator(demo), `${demoId(i)} mounted`).toHaveCount(1);
+    await expect(
+      page.locator(
+        `[aria-roledescription="slide"][aria-label="${label(i)}"] ${demo}`
+      ),
+      `${demoId(i)} inside its own plate`
+    ).toHaveCount(1);
+  }
+}
+
+const SLIDE_ROLES = [
+  "link",
+  "button",
+  "checkbox",
+  "textbox",
+  "slider",
+] as const;
+
+/**
+ * Role queries reach no control inside an unpicked plate, and do reach the
+ * picked plate's: a picked lab plate exposes its demo's controls.
+ */
+async function expectOnlyPickedExposed(page: Page, i: number) {
+  const where = (els: Element[]) =>
+    els.map((el) => ({
+      slide:
+        el
+          .closest('[aria-roledescription="slide"]')
+          ?.getAttribute("aria-label") ?? null,
+      demo:
+        el.closest("[data-lab-demo]")?.getAttribute("data-lab-demo") ?? null,
+    }));
+  const found = (
+    await Promise.all(
+      SLIDE_ROLES.map((role) => page.getByRole(role).evaluateAll(where))
+    )
+  ).flat();
+  const inSlides = found.filter((f) => f.slide !== null);
+  expect(inSlides.length).toBeGreaterThan(0);
+  for (const f of inSlides) expect(f.slide).toBe(label(i));
+  if (LAB[i]) expect(inSlides.some((f) => f.demo === demoId(i))).toBe(true);
+}
+
+/**
+ * Beside the Tab traversal: nothing focusable inside an unpicked plate takes
+ * focus, and the picked plate's controls, a lab demo's included, do.
+ */
+async function expectOnlyPickedFocusable(page: Page, i: number) {
+  const result = await page.evaluate(() => {
+    const FOCUSABLE =
+      "a[href], button, input, select, textarea, [tabindex]:not([tabindex='-1'])";
+    const out = { hiddenTried: 0, hiddenTook: 0, picked: [] as string[] };
+    for (const slide of document.querySelectorAll<HTMLElement>(
+      '[aria-roledescription="slide"]'
+    ))
+      for (const el of slide.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+        if (!slide.hidden && !el.checkVisibility()) continue;
+        el.focus();
+        const took = document.activeElement === el;
+        if (slide.hidden) {
+          out.hiddenTried++;
+          if (took) out.hiddenTook++;
+        } else if (took)
+          out.picked.push(
+            el.closest("[data-lab-demo]")?.getAttribute("data-lab-demo") ?? ""
+          );
+        el.blur();
+      }
+    return out;
+  });
+  expect(result.hiddenTried).toBeGreaterThan(0);
+  expect(result.hiddenTook).toBe(0);
+  expect(result.picked.length).toBeGreaterThan(0);
+  if (LAB[i]) expect(result.picked).toContain(demoId(i));
+}
 
 /** PRV-8 links the credit's names; before it merges they are plain text. */
 const prv8Merged = () =>
@@ -499,11 +594,24 @@ test("the whole shell", async ({ page, browser }, testInfo) => {
   await context.close();
 });
 
-test("every control picks a plate", async ({ page }, testInfo) => {
-  chromiumOnly(testInfo);
+// STU-909: this runs in every project, with a real Tab traversal in each.
+// WebKit (and Mobile Safari) skip links on a plain Tab, so there Alt+Tab
+// walks every control, as Safari's option-Tab does.
+test("every control picks a plate", async ({ page, browserName }) => {
+  test.setTimeout(180_000);
+  const tab = browserName === "webkit" ? "Alt+Tab" : "Tab";
   const expectPicked = async (i: number, desktop: boolean) => {
     await expect(slides(page)).toHaveCount(1);
     await expect(slides(page)).toHaveAttribute("aria-label", label(i));
+    // STU-909: the six unpicked plates stay in layout, but out of role queries.
+    await expect(
+      page.getByRole("group", { name: label(i), exact: true })
+    ).toBeVisible();
+    for (let j = 0; j < 7; j++)
+      if (j !== i)
+        await expect(
+          page.getByRole("group", { name: label(j), exact: true })
+        ).toHaveCount(0);
     await expect(
       tabs(page).and(page.locator('[aria-pressed="true"]'))
     ).toHaveCount(1);
@@ -534,6 +642,53 @@ test("every control picks a plate", async ({ page }, testInfo) => {
     await expectPicked(1, desktop);
     await page.getByRole("button", { name: "Previous plate" }).click();
     await expectPicked(0, desktop);
+
+    // STU-909: with all three lab demos mounted, Tab from the last control
+    // before the stage to Previous plate stops only inside the picked plate,
+    // and reaches a picked lab plate's demo.
+    for (const i of [2, 3, 4]) {
+      await tabs(page).nth(i).click();
+      await expect(demoOf(page, i)).toHaveCount(1);
+    }
+    const before = desktop
+      ? tabs(page).nth(6)
+      : page.getByRole("button", { name: "Scroll the categories forward" });
+    for (let i = 0; i < 7; i++) {
+      await tabs(page).nth(i).click();
+      await expectPicked(i, desktop);
+      await expectDemosAttached(page);
+      await expectOnlyPickedExposed(page, i);
+      await expectOnlyPickedFocusable(page, i);
+      await before.focus();
+      const stops: { slide: string | null; demo: string | null }[] = [];
+      let reached = false;
+      for (let n = 0; n < 80 && !reached; n++) {
+        await page.keyboard.press(tab);
+        const at = await page.evaluate(() => {
+          const el = document.activeElement;
+          return {
+            slide:
+              el
+                ?.closest('[aria-roledescription="slide"]')
+                ?.getAttribute("aria-label") ?? null,
+            demo:
+              el?.closest("[data-lab-demo]")?.getAttribute("data-lab-demo") ??
+              null,
+            previous: el?.getAttribute("aria-label") === "Previous plate",
+          };
+        });
+        reached = at.previous;
+        if (!reached) stops.push({ slide: at.slide, demo: at.demo });
+      }
+      expect(reached, `${width}: Tab reaches Previous plate`).toBe(true);
+      expect(stops.length).toBeGreaterThan(0);
+      for (const stop of stops) expect(stop.slide).toBe(label(i));
+      if (LAB[i])
+        expect(
+          stops.some((stop) => stop.demo === demoId(i)),
+          `${width}: Tab reaches the ${demoId(i)} demo`
+        ).toBe(true);
+    }
   }
 });
 
@@ -1381,4 +1536,677 @@ test("changes stay within scope", async ({}, testInfo) => {
   expect(strip(after)).toEqual(strip(before));
   for (const id of PRV5_ROWS)
     expect(before.rows.find((r) => r.id === id)?.built).toBe(false);
+});
+
+// ===========================================================================
+// STU-909: the stage is as tall as the tallest plate, so the controls row and
+// "The two of us" below it never move when the picked plate changes.
+
+type Theme = "light" | "dark";
+const STAGE_SIZES = {
+  1440: SIZES[1440],
+  800: { width: 800, height: 900 },
+  390: SIZES[390],
+} as const;
+type StageWidth = keyof typeof STAGE_SIZES;
+
+/** What the hold probe saw since it was last read. */
+interface Hold {
+  /** The largest move of the controls row's top edge, in px. */
+  controls: number;
+  /** The largest move of the "The two of us" heading's top edge, in px. */
+  people: number;
+  /** Every stage height seen. */
+  stages: number[];
+  /** Each plate entrance that started: the plate's label and its animation. */
+  entrances: { slide: string; name: string }[];
+}
+
+/** Waits for every finite animation; a lab demo's endless turn keeps going. */
+const settleFinite = (page: Page) =>
+  page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getComputedTiming().endTime !== Infinity)
+        .map((a) => a.finished.catch(() => null))
+    ).then(() => null)
+  );
+
+/** Waits for `n` animation frames. */
+const frames = (page: Page, n = 3) =>
+  page.evaluate(
+    (n) =>
+      new Promise<void>((done) => {
+        const step = (k: number) =>
+          k ? requestAnimationFrame(() => step(k - 1)) : done();
+        step(n);
+      }),
+    n
+  );
+
+/** A fresh home at one width, theme and motion setting. */
+async function freshHome(
+  browser: Browser,
+  testInfo: TestInfo,
+  width: StageWidth,
+  theme: Theme,
+  reducedMotion: "reduce" | "no-preference"
+) {
+  const context = await browser.newContext({
+    baseURL: String(testInfo.project.use.baseURL),
+    viewport: STAGE_SIZES[width],
+    colorScheme: theme,
+    reducedMotion,
+  });
+  const page = await context.newPage();
+  await stubVercelInsights(page);
+  await page.goto(HOME_ROUTE);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await page.evaluate(() => document.fonts.ready.then(() => null));
+  await settleFinite(page);
+  return { page, close: () => context.close() };
+}
+
+/**
+ * Arms a probe that reads the top edges of the controls row and of "The two
+ * of us" heading against their positions now, and the stage's height, on
+ * every frame and right after every DOM change. Positions are document
+ * relative, or relative to the top of `home/range` when `fromRange`. It also
+ * records each plate entrance that starts. Read it with `takeHold`.
+ */
+const armHold = (page: Page, fromRange: boolean) =>
+  page.evaluate((fromRange) => {
+    const q = (s: string) => document.querySelector<HTMLElement>(s)!;
+    const range = q('[data-board-section="home/range"]');
+    const controls = q('button[aria-label="Previous plate"]').parentElement!;
+    const people = q("#people-title");
+    const stage = q('[aria-roledescription="slide"]').parentElement!;
+    const top = (el: Element) => el.getBoundingClientRect().top + scrollY;
+    const read = () => {
+      const origin = fromRange ? top(range) : 0;
+      return {
+        controls: top(controls) - origin,
+        people: top(people) - origin,
+        stage: stage.getBoundingClientRect().height,
+      };
+    };
+    const start = read();
+    const empty = () => ({
+      controls: 0,
+      people: 0,
+      stages: [] as number[],
+      entrances: [] as { slide: string; name: string }[],
+    });
+    let seen = empty();
+    const sample = () => {
+      const now = read();
+      seen.controls = Math.max(
+        seen.controls,
+        Math.abs(now.controls - start.controls)
+      );
+      seen.people = Math.max(seen.people, Math.abs(now.people - start.people));
+      if (!seen.stages.includes(now.stage)) seen.stages.push(now.stage);
+    };
+    const frame = () => {
+      sample();
+      requestAnimationFrame(frame);
+    };
+    sample();
+    requestAnimationFrame(frame);
+    new MutationObserver(sample).observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+    });
+    stage.addEventListener("animationstart", (event) => {
+      const el = event.target as HTMLElement;
+      if (el.getAttribute("aria-roledescription") === "slide")
+        seen.entrances.push({
+          slide: el.getAttribute("aria-label")!,
+          name: event.animationName,
+        });
+    });
+    (window as unknown as { __hold: () => Hold }).__hold = () => {
+      const out = seen;
+      seen = empty();
+      sample();
+      return out;
+    };
+  }, fromRange);
+
+const takeHold = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __hold: () => Hold }).__hold());
+
+/**
+ * Each plate's own height at the stage's width, with grid stretching off for
+ * the measurement. Read once every lab demo has mounted.
+ */
+const naturalHeights = (page: Page) =>
+  page.evaluate(() => {
+    const all = [
+      ...document.querySelectorAll<HTMLElement>(
+        '[aria-roledescription="slide"]'
+      ),
+    ];
+    for (const slide of all) slide.style.alignSelf = "start";
+    const heights = all.map((slide) => slide.getBoundingClientRect().height);
+    for (const slide of all) slide.style.alignSelf = "";
+    return heights;
+  });
+
+/**
+ * After a pick: plate `i` is shown, a lab plate's demo has mounted, and every
+ * finite animation has finished. Returns what the probe saw since the pick.
+ */
+async function settleSwap(page: Page, i: number): Promise<Hold> {
+  await expect(slides(page)).toHaveAttribute("aria-label", label(i));
+  if (LAB[i]) await expect(demoOf(page, i)).toHaveCount(1);
+  await settleFinite(page);
+  await frames(page);
+  return takeHold(page);
+}
+
+interface SwapRun {
+  /** What the probe saw from arming to the first swap. */
+  start: Hold;
+  swaps: { to: number; hold: Hold }[];
+  /** Each plate's natural height, every lab demo mounted. */
+  natural: number[];
+}
+
+/**
+ * AC1's measurement on a fresh page: picks every plate in turn by its tab
+ * (1440, 800) or chip (390), each lab plate's first pick waiting for its demo
+ * to mount, then measures each plate's natural height.
+ */
+async function swapEveryPlate(page: Page, width: StageWidth): Promise<SwapRun> {
+  await armHold(page, width === 800);
+  await frames(page);
+  const start = await takeHold(page);
+  const swaps: SwapRun["swaps"] = [];
+  for (const i of [1, 2, 3, 4, 5, 6, 0]) {
+    await tabs(page).nth(i).click();
+    swaps.push({ to: i, hold: await settleSwap(page, i) });
+  }
+  await expectDemosAttached(page);
+  return { start, swaps, natural: await naturalHeights(page) };
+}
+
+/** Both edges held at 0 px, and the stage always the tallest plate's height. */
+function expectHeld(run: SwapRun, at: string) {
+  const tallest = Math.max(...run.natural);
+  expect(run.start.stages, `${at}: the stage before the first swap`).toEqual([
+    tallest,
+  ]);
+  expect(run.start.controls + run.start.people, at).toBe(0);
+  for (const { to, hold } of run.swaps) {
+    const swap = `${at}: the swap to ${IDS[to]}`;
+    expect(hold.controls, `${swap} moves the controls row`).toBe(0);
+    expect(hold.people, `${swap} moves "The two of us"`).toBe(0);
+    expect(hold.stages, `${swap}: the stage height`).toEqual([tallest]);
+  }
+}
+
+test("the section below holds still across all seven plates", async ({
+  browser,
+}, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(300_000);
+  for (const width of [1440, 800, 390] as const)
+    for (const theme of ["light", "dark"] as const) {
+      const home = await freshHome(
+        browser,
+        testInfo,
+        width,
+        theme,
+        "no-preference"
+      );
+      expectHeld(await swapEveryPlate(home.page, width), `${width} ${theme}`);
+      await home.close();
+    }
+});
+
+test("the stage holds still with reduced motion", async ({
+  browser,
+}, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(300_000);
+  for (const width of [1440, 800, 390] as const)
+    for (const theme of ["light", "dark"] as const) {
+      const home = await freshHome(browser, testInfo, width, theme, "reduce");
+      const run = await swapEveryPlate(home.page, width);
+      expectHeld(run, `${width} ${theme} reduced`);
+      // No plate entrance runs.
+      for (const { to, hold } of run.swaps)
+        expect(hold.entrances, `${width} ${theme}: ${IDS[to]}`).toEqual([]);
+      await expect(slides(home.page)).toHaveCSS("animation-name", "none");
+      await home.close();
+    }
+});
+
+test("swap by tab, next and back keeps the stage height", async ({
+  browser,
+}, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(300_000);
+  for (const width of [1440, 390] as const)
+    for (const theme of ["light", "dark"] as const) {
+      const at = `${width} ${theme}`;
+      const home = await freshHome(
+        browser,
+        testInfo,
+        width,
+        theme,
+        "no-preference"
+      );
+      const page = home.page;
+      await armHold(page, false);
+      await frames(page);
+      const start = await takeHold(page);
+      const holds: { step: string; hold: Hold }[] = [];
+      const pick = (i: number) => () => tabs(page).nth(i).click();
+      const next = () =>
+        page.getByRole("button", { name: "Next plate" }).click();
+      const back = () =>
+        page.getByRole("button", { name: "Previous plate" }).click();
+      // Each click starts one new entrance, on the newly picked plate, and
+      // the next click waits for it to finish.
+      const step = async (
+        name: string,
+        to: number,
+        click: () => Promise<void>,
+        entrance: "plate-from-right" | "plate-from-left"
+      ) => {
+        await click();
+        const hold = await settleSwap(page, to);
+        holds.push({ step: `${at}: ${name}`, hold });
+        expect(hold.entrances, `${at}: ${name}`).toEqual([
+          { slide: label(to), name: entrance },
+        ]);
+      };
+      await step("pick Form helper", 3, pick(3), "plate-from-right");
+      await step("pick Tally & Trace", 1, pick(1), "plate-from-left");
+      await step("next", 2, next, "plate-from-right");
+      await step("next again", 3, next, "plate-from-right");
+      await step("back", 2, back, "plate-from-left");
+      await step("back again", 1, back, "plate-from-left");
+      await step("back to the first", 0, back, "plate-from-left");
+      await step("back wraps to the last", 6, back, "plate-from-left");
+      await step("next wraps to the first", 0, next, "plate-from-right");
+      await step("pick Turntable", 4, pick(4), "plate-from-right");
+      await step("pick Sites", 5, pick(5), "plate-from-right");
+      await expectDemosAttached(page);
+      const tallest = Math.max(...(await naturalHeights(page)));
+      expect(start.stages, `${at}: before the first swap`).toEqual([tallest]);
+      for (const { step: name, hold } of holds) {
+        expect(hold.controls, `${name} moves the controls row`).toBe(0);
+        expect(hold.people, `${name} moves "The two of us"`).toBe(0);
+        expect(hold.stages, `${name}: the stage height`).toEqual([tallest]);
+      }
+      await home.close();
+    }
+});
+
+/**
+ * The per-plate sizing this ticket replaces, for the failure control: an
+ * unpicked plate takes no space. It sits in the same layer as the fix and
+ * outranks it.
+ */
+const PER_PLATE =
+  '@layer base { [aria-roledescription="slide"][hidden][hidden] { display: none !important; } }';
+
+test("per-plate sizing fails the position check", async ({
+  browser,
+}, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(180_000);
+  for (const width of [1440, 390] as const) {
+    const home = await freshHome(
+      browser,
+      testInfo,
+      width,
+      "light",
+      "no-preference"
+    );
+    await home.page.addStyleTag({ content: PER_PLATE });
+    await expect(
+      home.page.locator('[aria-roledescription="slide"][hidden]').first()
+    ).toHaveCSS("display", "none");
+    const run = await swapEveryPlate(home.page, width);
+    const moved = run.swaps.filter(
+      ({ hold }) => hold.controls > 0 || hold.people > 0
+    );
+    expect(
+      moved.length,
+      `${width}: swaps that move the section below`
+    ).toBeGreaterThan(0);
+    expect(() => expectHeld(run, `${width} per-plate`)).toThrow();
+    await home.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// STU-909's scope, checked on the PR that adds it.
+
+const STU909_TITLE = "fixed stage stays within scope";
+const STU909_FILES = [
+  "components/range/Range.tsx",
+  "components/range/RangeSwitch.tsx",
+  "app/globals.css",
+  "e2e/range.spec.ts",
+  "e2e/support/cards.ts",
+  "e2e/design-tokens.spec.ts",
+  DEVIATIONS,
+];
+/** The owner's request every added register row cites, as its `from` opens. */
+const STU909_FROM =
+  'owner request, 2026-12-15: "On the front page, the carousel doesn\'t have a uniform size for the content, so clicking left and right on the carousel causes the layout to change. This part (the carousel div) should be fixed in place, it should not move the next div up and down(the two of us)" (STU-909)';
+/**
+ * The home rows the fixed stage changes: the range and every plate shorter
+ * than the tallest (Finance is the tallest at both board widths).
+ */
+const STAGE_ROWS =
+  /^home\/(range|plate-(dashboards|mobile|ai|3d|sites|testing))$/;
+const NUMBER = /^-?\d+(\.\d+)?$/;
+
+/** How a key edge follows the stage as it grows to the tallest plate. */
+type Follows = "still" | "peek top" | "peek bottom" | "stage bottom";
+type Edges = { top: Follows; bottom: Follows };
+
+/** The boards' measurements and the rows' sources, at the PR head. */
+interface Boards {
+  spec: SpecFile;
+  sections: Sections;
+}
+
+/**
+ * What the fixed stage changes on one row in one board capture, from the
+ * board's own numbers. The stage grows from the picked plate's height to the
+ * tallest plate's on that board; where the picked plate is the tallest, it
+ * changes nothing (null). Keys above the picked plate stay put, and keys
+ * below it move with the stage's bottom. In the range, the keys inside the
+ * plate's band are the peeks and their text, which Range.tsx places by a
+ * share of the stage's height: their tops move and the peeks grow. Inside a
+ * plate only its frame grows, its content being top-aligned. A string says
+ * why there is no answer.
+ */
+function stageEdges(
+  boards: Boards,
+  section: string,
+  state: string,
+  width: string,
+  theme: string
+): Map<string, Edges> | null | string {
+  const row = boards.sections.rows.find((r) => r.id === section);
+  const source = row?.sources[width as BoardWidth]?.[theme as BoardTheme];
+  const board = source ? boards.spec.boards[source.board] : undefined;
+  const capture = board?.captures[`${theme}/${state}`];
+  if (!board || !capture) return "no board capture";
+  const plateOf = (c: Capture) =>
+    Object.entries(c.rows).filter(
+      (e): e is [string, RowMeasure] =>
+        !!e[1] && /^home\/plate-[a-z0-9]+$/.test(e[0])
+    );
+  const picked = plateOf(capture);
+  if (picked.length !== 1) return "no single picked plate";
+  const [pickedId, plate] = picked[0];
+  const tallest = Math.max(
+    ...Object.entries(board.captures)
+      .filter(([k]) => k.startsWith(`${theme}/`) && !k.includes("+"))
+      .flatMap(([, c]) => plateOf(c).map(([, r]) => r.box[3]))
+  );
+  if (tallest - plate.box[3] <= 0) return null;
+  const edges = new Map<string, Edges>();
+  if (section === pickedId) {
+    for (const k of plate.keys)
+      edges.set(
+        k.key,
+        k.key === "frame:0"
+          ? { top: "still", bottom: "stage bottom" }
+          : { top: "still", bottom: "still" }
+      );
+    return edges;
+  }
+  const range = capture.rows[section];
+  if (section !== "home/range" || !range) return "not drawn in this state";
+  const top = plate.box[1] - range.box[1];
+  const bottom = top + plate.box[3];
+  for (const k of range.keys) {
+    const [, y, , h] = k.box;
+    if (y >= bottom)
+      edges.set(k.key, { top: "stage bottom", bottom: "stage bottom" });
+    else if (y >= top && y + h <= bottom)
+      edges.set(
+        k.key,
+        k.key.startsWith("peek-")
+          ? { top: "peek top", bottom: "peek bottom" }
+          : { top: "peek top", bottom: "peek top" }
+      );
+    else edges.set(k.key, { top: "still", bottom: "still" });
+  }
+  return edges;
+}
+
+/**
+ * Whether the fixed stage changes this property here: the row's height, a
+ * key whose two edges follow differently (its height and aspect ratio), a
+ * key whose top moves (its y), or a gap whose two ends move differently.
+ */
+function stageChanges(edges: Map<string, Edges>, property: string): boolean {
+  if (property === "box height") return true;
+  const key = /^key (\S+) (height|aspect ratio|y)$/.exec(property);
+  if (key) {
+    const e = edges.get(key[1]);
+    if (!e) return false;
+    return key[2] === "y" ? e.top !== "still" : e.top !== e.bottom;
+  }
+  const gap = /^gap (\S+) to (\S+)$/.exec(property);
+  if (gap) {
+    const [a, b] = [edges.get(gap[1]), edges.get(gap[2])];
+    return !!a && !!b && a.bottom !== b.top;
+  }
+  return false;
+}
+
+/** The lines `after` adds to `before`, or null when it drops or edits one. */
+function addedLines(before: string, after: string): string[] | null {
+  const was = before.split("\n");
+  const added: string[] = [];
+  let i = 0;
+  for (const line of after.split("\n")) {
+    if (i < was.length && line === was[i]) i++;
+    else added.push(line);
+  }
+  return i === was.length ? added : null;
+}
+
+/** What is wrong with the register's change, by STU-909's rules. */
+function registerProblems(
+  before: string,
+  after: string,
+  boards: Boards
+): string[] {
+  const added = addedLines(before, after);
+  if (!added) return [`${DEVIATIONS}: drops or edits a line`];
+  const had = new Set(parseDeviations(before).map((d) => d.id));
+  const rows = parseDeviations(after).filter((d) => !had.has(d.id));
+  const problems: string[] = [];
+  if (rows.length !== added.length)
+    problems.push(`${DEVIATIONS}: adds lines that are not new rows`);
+  for (const d of rows) {
+    if (!isAccepted(d)) problems.push(`${d.id}: not signed by the owner`);
+    if (!d.from.startsWith(STU909_FROM))
+      problems.push(`${d.id}: does not cite the owner's 2026-12-15 request`);
+    for (const [name, list] of [
+      ["section", d.section],
+      ["state", d.state],
+      ["width", d.width],
+      ["theme", d.theme],
+    ] as const)
+      if (!list.length || list.some((v) => !v))
+        problems.push(`${d.id}: no ${name}`);
+    if (!NUMBER.test(d.board) || !NUMBER.test(d.built))
+      problems.push(`${d.id}: board and built are not numbers`);
+    else if (Number(d.board) === Number(d.built))
+      problems.push(`${d.id}: board and built are the same`);
+    for (const section of d.section) {
+      if (!STAGE_ROWS.test(section)) {
+        problems.push(`${d.id}: ${section} is not a stage row`);
+        continue;
+      }
+      const wrong = d.state.flatMap((state) =>
+        d.width.flatMap((width) =>
+          d.theme.flatMap((theme) => {
+            const edges = stageEdges(boards, section, state, width, theme);
+            const at = `${section} ${state} ${width} ${theme}`;
+            if (typeof edges === "string") return [`${at}: ${edges}`];
+            if (!edges) return [`${at}: the picked plate is the tallest`];
+            return stageChanges(edges, d.property)
+              ? []
+              : [`${at}: the stage does not change ${d.property}`];
+          })
+        )
+      );
+      if (wrong.length) problems.push(`${d.id}: ${wrong[0]}`);
+    }
+    if (d.expires) problems.push(`${d.id}: expires`);
+  }
+  return problems;
+}
+
+test(STU909_TITLE, async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const range = prRange();
+  test.skip(!range, NO_PR);
+  const { base, head } = range!;
+  const fork = git(["merge-base", base, head]).trim();
+  const specAtFork = gitOk(["cat-file", "-e", `${fork}:${SPEC_FILE}`])
+    ? git(["show", `${fork}:${SPEC_FILE}`])
+    : "";
+  test.skip(
+    specAtFork.includes(STU909_TITLE),
+    `${fork} already holds "${STU909_TITLE}": STU-909's scope is checked on its own PR`
+  );
+  const outside = (files: string[]) =>
+    files.filter((f) => !STU909_FILES.includes(f));
+  expect(outside(changedFiles(fork, head))).toEqual([]);
+  const register = (sha: string) => git(["show", `${sha}:${DEVIATIONS}`]);
+  const before = register(fork);
+  const after = register(head);
+  const boards: Boards = {
+    spec: unpackSpec(git(["show", `${head}:${SPEC}`])),
+    sections: JSON.parse(git(["show", `${head}:${SECTIONS}`])) as Sections,
+  };
+  // Soft, so the controls below still run while rows await the owner.
+  expect.soft(registerProblems(before, after, boards)).toEqual([]);
+
+  // Controls: each kind of change outside the ticket is caught.
+  expect(
+    outside(["components/range/Plate.tsx", "app/globals.css", SPEC])
+  ).toEqual(["components/range/Plate.tsx", SPEC]);
+  const cells = (c: Record<string, string>) =>
+    `| ${c.id} | ${c.section} | ${c.state} | ${c.width} | light, dark | \`${c.property}\` | \`${c.board}\` | \`${c.built}\` | ${c.from} | ${c.accepted} | - |`;
+  const good = {
+    id: "STU909-control",
+    section: "home/range",
+    state: "tab-ai, tab-ai-rm",
+    width: "1440",
+    property: "box height",
+    board: "606",
+    built: "862",
+    from: `${STU909_FROM}; control`,
+    accepted: "owner, 2026-12-16",
+  };
+  const plus = (row: string) => `${before.replace(/\n$/, "")}\n${row}\n`;
+  const problemsOf = (change: Partial<typeof good>) =>
+    registerProblems(before, plus(cells({ ...good, ...change })), boards);
+  const id = good.id;
+  const unchanged = (at: string, property: string) => [
+    `${id}: ${at}: the stage does not change ${property}`,
+  ];
+  expect(problemsOf({})).toEqual([]);
+  expect(problemsOf({ property: "key control:7 y" })).toEqual([]);
+  expect(
+    problemsOf({
+      state: "tab-sites",
+      width: "390",
+      property: "key control:9 y",
+    })
+  ).toEqual([]);
+  expect(problemsOf({ property: "gap peek-left to peek-right" })).toEqual([]);
+  expect(problemsOf({ accepted: "pending" })).toEqual([
+    `${id}: not signed by the owner`,
+  ]);
+  expect(problemsOf({ from: "the stage" })).toEqual([
+    `${id}: does not cite the owner's 2026-12-15 request`,
+  ]);
+  expect(problemsOf({ section: "home/people" })).toEqual([
+    `${id}: home/people is not a stage row`,
+  ]);
+  expect(problemsOf({ section: "home/plate-finance" })).toEqual([
+    `${id}: home/plate-finance is not a stage row`,
+  ]);
+  expect(problemsOf({ section: "" })).toEqual([`${id}: no section`]);
+  expect(problemsOf({ board: "tall" })).toEqual([
+    `${id}: board and built are not numbers`,
+  ]);
+  expect(problemsOf({ built: "606" })).toEqual([
+    `${id}: board and built are the same`,
+  ]);
+  // Sol: where Finance, the tallest plate, is picked, the stage holds its
+  // height, so neither its height nor anything below it changes.
+  expect(problemsOf({ state: "tab-finance, tab-finance-rm" })).toEqual([
+    `${id}: home/range tab-finance 1440 light: the picked plate is the tallest`,
+  ]);
+  expect(
+    problemsOf({ state: "plate-next", property: "key control:7 y" })
+  ).toEqual([
+    `${id}: home/range plate-next 1440 light: the picked plate is the tallest`,
+  ]);
+  // Sol: Previous and Next (390) move together, so the gap between them holds.
+  expect(
+    problemsOf({
+      state: "tab-sites",
+      width: "390",
+      property: "gap control:9 to control:10",
+    })
+  ).toEqual(
+    unchanged("home/range tab-sites 390 light", "gap control:9 to control:10")
+  );
+  expect(problemsOf({ property: "box width" })).toEqual(
+    unchanged("home/range tab-ai 1440 light", "box width")
+  );
+  // The Dashboards tab sits above the stage, and so does a 390 chip.
+  expect(problemsOf({ property: "key control:0 y" })).toEqual(
+    unchanged("home/range tab-ai 1440 light", "key control:0 y")
+  );
+  expect(
+    problemsOf({
+      state: "tab-sites",
+      width: "390",
+      property: "key control:8 y",
+    })
+  ).toEqual(unchanged("home/range tab-sites 390 light", "key control:8 y"));
+  expect(problemsOf({ property: "gap control:0 to control:1" })).toEqual(
+    unchanged("home/range tab-ai 1440 light", "gap control:0 to control:1")
+  );
+  // Two peek texts move together; a peek text keeps its height.
+  expect(problemsOf({ property: "gap text:0 to text:1" })).toEqual(
+    unchanged("home/range tab-ai 1440 light", "gap text:0 to text:1")
+  );
+  expect(problemsOf({ property: "key text:0 height" })).toEqual(
+    unchanged("home/range tab-ai 1440 light", "key text:0 height")
+  );
+  expect(
+    problemsOf({ section: "home/plate-ai", property: "key heading:0 y" })
+  ).toEqual(unchanged("home/plate-ai tab-ai 1440 light", "key heading:0 y"));
+  // A plate's rows exist only where that plate is picked.
+  expect(problemsOf({ section: "home/plate-3d" })).toEqual([
+    `${id}: home/plate-3d tab-ai 1440 light: not drawn in this state`,
+  ]);
+  const edited = before.replace("| D35 |", "| D35b |");
+  expect(registerProblems(before, edited, boards)).toEqual([
+    `${DEVIATIONS}: drops or edits a line`,
+  ]);
 });
