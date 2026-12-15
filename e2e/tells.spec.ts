@@ -1,7 +1,16 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Locator } from "@playwright/test";
+import type { Browser, Locator, Page } from "@playwright/test";
 import { expect } from "@playwright/test";
+import ts from "typescript";
 import { test } from "./support/test";
 import { detectCards } from "./support/cards";
 import { baseSha, changedByPr, git, gitOk, prRange, ROOT } from "./support/git";
@@ -11,6 +20,10 @@ import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
 import { readJson, type Sections } from "../scripts/boards/model";
 import { STATUSES, STATUS_KEYS } from "../lib/statuses";
+import {
+  SCRIPT_A,
+  SCRIPT_B,
+} from "../components/range/fragments/form-helper/scripts";
 
 /**
  * PRV-18's site-wide checks: what the finished site must not contain, however
@@ -65,6 +78,322 @@ function ownRange(): { base: string; head: string } | null {
   return gitOk(["cat-file", "-e", `${range.base}:e2e/tells.spec.ts`])
     ? null
     : range;
+}
+
+/** The Open-to line the board prints, which carries its own middle dots. */
+const OPEN_TO = ["Full-time · Contract · Remote or relocation"];
+const ROW_SELECTOR = 'li, tr, [role="row"], [role="listitem"]';
+
+/**
+ * The row scan, run in the page: every visible row (list item, table row, ARIA
+ * row) outside prose whose text still holds a spaced middle dot once the
+ * board's own credit and Open-to lines are taken out. Returns the row's index
+ * among the scanned rows and its text.
+ */
+function scanRows(arg: {
+  openTo: string[];
+  selector: string;
+}): { index: number; text: string }[] {
+  const { openTo, selector } = arg;
+  const out: { index: number; text: string }[] = [];
+  const escape = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const BOARD_COPY = [
+    /\bBuilt by Seth · Tested by Christine\b/g,
+    /\bBeing built by Seth · Christine tests it next\b/g,
+    ...openTo.map((t) => new RegExp(`Open to ${escape(t)}`, "g")),
+  ];
+  const rows = [...document.querySelectorAll(selector)];
+  rows.forEach((row, index) => {
+    const box = row.getBoundingClientRect();
+    const seen =
+      row.checkVisibility({ checkVisibilityCSS: true }) &&
+      box.width >= 2 &&
+      box.height >= 2 &&
+      !row.closest("[hidden], script, style, noscript");
+    if (row.closest(".prose") || !seen) return;
+    let rowText = (row as HTMLElement).innerText;
+    for (const copy of BOARD_COPY) rowText = rowText.replace(copy, "");
+    if (/\s·\s/.test(rowText)) {
+      out.push({
+        index,
+        text: rowText.replace(/\s+/g, " ").trim().slice(0, 70),
+      });
+    }
+  });
+  return out;
+}
+
+/** What the gallery reader returns for one gallery. */
+interface GalleryRead {
+  at: number;
+  of: number;
+  pressed: (string | null)[];
+}
+
+/** What the form helper's draft area shows at one animation frame. */
+interface DraftSnap {
+  draft: string | null;
+  shown: boolean;
+}
+
+interface DraftFrames {
+  first: DraftSnap;
+  second: DraftSnap;
+  /** Whether the click reached the Draft button itself. */
+  reached: boolean;
+}
+
+/**
+ * How the next form-helper click behaves: as it is ("normal"), cut off before
+ * the draft update ("suppress"), or let through with the page's reaction
+ * hidden until the second post-action frame ("late").
+ */
+type DraftMode = "normal" | "suppress" | "late";
+
+/**
+ * Arms the page to capture the draft area on the first animation frame after
+ * the next click on the form helper's button, and on the one after it. The
+ * click itself is the caller's real one. Read the result with draftFrames().
+ */
+async function armDraftCapture(page: Page, mode: DraftMode): Promise<void> {
+  await page.evaluate((how) => {
+    const w = window as unknown as { __draftFrames?: Promise<DraftFrames> };
+    w.__draftFrames = undefined;
+    const demo = '[data-lab-demo="form-helper"]';
+    const snap = (): DraftSnap => {
+      const el = document.querySelector(`${demo} [data-draft]`);
+      return {
+        draft: el ? (el.textContent ?? "") : null,
+        shown: !!el && el.checkVisibility({ checkVisibilityCSS: true }),
+      };
+    };
+    const onClick = (event: Event) => {
+      const button = (event.target as Element | null)?.closest(
+        `${demo} button`
+      );
+      if (!button) return;
+      document.removeEventListener("click", onClick, true);
+      let reached = false;
+      // "suppress" stops the click on the button, so the page never reacts.
+      const note = (e: Event) => {
+        reached = true;
+        if (how === "suppress") e.stopPropagation();
+      };
+      if (how !== "normal") button.addEventListener("click", note);
+      // "late" lets the real click through and hides the page's reaction
+      // (the draft) until the second frame.
+      const hide = document.createElement("style");
+      if (how === "late") {
+        hide.textContent = `${demo} [data-draft] { visibility: hidden }`;
+        document.head.append(hide);
+      }
+      w.__draftFrames = new Promise<DraftFrames>((resolve) => {
+        requestAnimationFrame(() => {
+          const first = snap();
+          hide.remove();
+          requestAnimationFrame(() => {
+            resolve({ first, second: snap(), reached });
+          });
+        });
+      });
+    };
+    document.addEventListener("click", onClick, true);
+  }, mode);
+}
+
+/** The frames captured for the armed click, once the second has passed. */
+async function draftFrames(page: Page): Promise<DraftFrames> {
+  const frames = await page.evaluate(
+    () =>
+      (window as unknown as { __draftFrames?: Promise<DraftFrames> })
+        .__draftFrames ?? null
+  );
+  if (!frames) throw new Error("the armed click never reached the form helper");
+  return frames;
+}
+
+/** The reply the next draft click must show: the scripts alternate A, B, A. */
+async function expectedDraft(page: Page): Promise<string> {
+  const now = await page.evaluate(() => {
+    const el = document.querySelector(
+      '[data-lab-demo="form-helper"] [data-draft]'
+    );
+    return el ? (el.textContent ?? "") : null;
+  });
+  return now === SCRIPT_A ? SCRIPT_B : SCRIPT_A;
+}
+
+/**
+ * The shared destination check: what is wrong with a captured frame, or
+ * nothing when the full expected scripted reply is visible in it.
+ */
+function replyMissing(snap: DraftSnap, expected: string): string | undefined {
+  if (snap.draft === null) return "no reply is drawn";
+  if (!snap.shown) return "the reply is not visible";
+  return snap.draft === expected
+    ? undefined
+    : `the reply reads "${snap.draft.slice(0, 40)}", not the expected script`;
+}
+
+/** The form helper's Draft button, on whichever page and plate carries it. */
+async function openFormHelper(page: Page): Promise<Locator> {
+  const button = page
+    .getByRole("button", { name: /^Draft (a reply|again)$/ })
+    .filter({ visible: true });
+  for (const route of routeSet()) {
+    await page.goto(route, { waitUntil: "load" });
+    const tabs = page
+      .getByRole("group", { name: "Choose a category" })
+      .filter({ visible: true })
+      .first();
+    if ((await tabs.count()) === 0) continue;
+    const chips = tabs.getByRole("button");
+    for (let i = 0; i < (await chips.count()); i++) {
+      await chips.nth(i).click({ timeout: 5000 });
+      const shown = await button
+        .first()
+        .waitFor({ state: "visible", timeout: 1500 })
+        .then(
+          () => true,
+          () => false
+        );
+      if (shown) return button.first();
+    }
+  }
+  throw new Error("no form helper Draft button on any route");
+}
+
+/**
+ * The destination check's two controls: each uses the same reduced-motion
+ * page, the same real form-helper click, the same first-frame capture and
+ * the same shared reply check as "reduced motion everywhere".
+ */
+async function draftOnce(browser: Browser, mode: DraftMode) {
+  const context = await browser.newContext({
+    viewport: { width: VIEWPORTS[0].width, height: VIEWPORTS[0].height },
+    reducedMotion: "reduce",
+  });
+  const page = await context.newPage();
+  await stubVercelInsights(page);
+  const button = await openFormHelper(page);
+  const expected = await expectedDraft(page);
+  await armDraftCapture(page, mode);
+  await button.click({ timeout: 5000 });
+  const frames = await draftFrames(page);
+  await context.close();
+  return { frames, expected };
+}
+
+/**
+ * PR-F's own pull request number. The gated scenario runs only on this PR.
+ */
+const PR_F_NUMBER = 81;
+
+/**
+ * Whether this run is PR-F's pull request: a pull_request event whose payload
+ * (GITHUB_EVENT_PATH, set by GitHub Actions) names pull request `expected`. A
+ * push build, another pull request and an unset number are all false.
+ */
+function isPrFEvent(
+  env: Record<string, string | undefined> = process.env,
+  expected: number = PR_F_NUMBER
+): boolean {
+  if (!Number.isInteger(expected) || expected < 1) return false;
+  if (!env.GITHUB_EVENT_NAME?.startsWith("pull_request")) return false;
+  if (!env.GITHUB_EVENT_PATH) return false;
+  try {
+    const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")) as {
+      pull_request?: { number?: number };
+    };
+    return event.pull_request?.number === expected;
+  } catch {
+    return false;
+  }
+}
+
+/** The ticket's scenarios that PR-F may change, and the new ones it adds. */
+const PRF_CHANGED = ["no generated-UI tells", "reduced motion everywhere"];
+const PRF_NEW = [
+  "a stray middle dot outside the post-list date element is flagged",
+  "a no-op draft click fails the destination check",
+  "a destination that appears one frame late fails the first-frame check",
+  "follow-up changes only the tells spec",
+];
+
+/**
+ * What a spec file holds outside the places PR-F may touch: its statements by
+ * key, without imports, without the scenarios in PRF_CHANGED and PRF_NEW, and
+ * without top-level declarations named in `skip`. Also lists the scenario
+ * titles and the top-level declaration names.
+ */
+function specOutline(
+  source: string,
+  skip: Set<string> = new Set()
+): { kept: string[]; tests: string[]; names: string[] } {
+  const file = ts.createSourceFile(
+    "tells.spec.ts",
+    source,
+    ts.ScriptTarget.Latest,
+    true
+  );
+  const kept: string[] = [];
+  const tests: string[] = [];
+  const names: string[] = [];
+  const allowed = new Set([...PRF_CHANGED, ...PRF_NEW]);
+  const declared = (node: ts.Statement): string[] =>
+    ts.isVariableStatement(node)
+      ? node.declarationList.declarations.map((d) => d.name.getText())
+      : (ts.isFunctionDeclaration(node) ||
+            ts.isInterfaceDeclaration(node) ||
+            ts.isTypeAliasDeclaration(node)) &&
+          node.name
+        ? [node.name.getText()]
+        : [];
+  const title = (node: ts.Statement): string | null => {
+    if (!ts.isExpressionStatement(node)) return null;
+    const call = node.expression;
+    if (!ts.isCallExpression(call) || call.expression.getText() !== "test") {
+      return null;
+    }
+    const first = call.arguments[0];
+    return first && ts.isStringLiteralLike(first) ? first.text : null;
+  };
+  for (const node of file.statements) {
+    if (ts.isImportDeclaration(node)) continue;
+    const own = declared(node);
+    names.push(...own);
+    if (own.length && own.every((n) => skip.has(n))) continue;
+    if (
+      ts.isExpressionStatement(node) &&
+      ts.isCallExpression(node.expression) &&
+      node.expression.expression.getText() === "test.describe"
+    ) {
+      const body = node.expression.arguments[1];
+      const block =
+        body && (ts.isArrowFunction(body) || ts.isFunctionExpression(body))
+          ? body.body
+          : null;
+      if (!block || !ts.isBlock(block)) throw new Error("no describe body");
+      // The describe call's own title and other arguments must not change.
+      kept.push(
+        `describe args: ${node.expression.arguments
+          .filter((arg) => arg !== body)
+          .map((arg) => arg.getText())
+          .join(", ")}`
+      );
+      for (const inner of block.statements) {
+        const name = title(inner);
+        if (name !== null) {
+          tests.push(name);
+          if (allowed.has(name)) continue;
+        }
+        kept.push(`describe: ${inner.getFullText().trim()}`);
+      }
+      continue;
+    }
+    kept.push(node.getFullText().trim());
+  }
+  return { kept, tests, names };
 }
 
 /**
@@ -172,7 +501,7 @@ test.describe("tells", () => {
           }
         }
         const found = await page.evaluate(
-          ({ statusWords, statusPairs, openTo }) => {
+          ({ statusWords, statusPairs }) => {
             const out = {
               tracked: [] as string[],
               arrows: [] as string[],
@@ -238,31 +567,6 @@ test.describe("tells", () => {
               }
             }
 
-            // Rows: list items, table rows and ARIA rows. Only the board's own
-            // middle-dot lines are taken out before a row is read, each by its
-            // exact text: the credit lines, the Open-to lines, and a post's date
-            // with one project (or its reading time and kind).
-            const escape = (t: string) =>
-              t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            const BOARD_COPY = [
-              /\bBuilt by Seth · Tested by Christine\b/g,
-              /\bBeing built by Seth · Christine tests it next\b/g,
-              ...openTo.map((t) => new RegExp(`Open to ${escape(t)}`, "g")),
-              /\b[A-Z][a-z]{2,8}\.? \d{1,2}, \d{4}(?: · \d+ min)? · (?:Non-Technical|Technical)\b/g,
-              /\b[A-Z][a-z]{2,8}\.? \d{1,2}, \d{4} · [^\n·]+?(?=\s*(?:\n|$))/g,
-            ];
-            for (const row of document.querySelectorAll(
-              'li, tr, [role="row"], [role="listitem"]'
-            )) {
-              if (inProse(row) || !seen(row)) continue;
-              let rowText = (row as HTMLElement).innerText;
-              for (const copy of BOARD_COPY)
-                rowText = rowText.replace(copy, "");
-              if (/\s·\s/.test(rowText)) {
-                out.dots.push(rowText.replace(/\s+/g, " ").trim().slice(0, 70));
-              }
-            }
-
             // Every rendered status is one of the fixed words, and the word for
             // its own key. A status is an element that says so (data-status) or
             // the case header's "Status" fact. The label is what the element
@@ -305,9 +609,13 @@ test.describe("tells", () => {
                 [STATUSES[key].label, STATUSES[key].plateLabel],
               ])
             ),
-            openTo: ["Full-time · Contract · Remote or relocation"],
           }
         );
+        const rowDots = await page.evaluate(scanRows, {
+          openTo: OPEN_TO,
+          selector: ROW_SELECTOR,
+        });
+        for (const dot of rowDots) found.dots.push(dot.text);
 
         // Cards inside an article's prose are not scanned: take it out of layout.
         await page.addStyleTag({
@@ -367,6 +675,62 @@ test.describe("tells", () => {
     expect(problems).toEqual([]);
   });
 
+  test("a stray middle dot outside the post-list date element is flagged", async ({
+    browser,
+    browserName,
+  }) => {
+    chromiumOnly(browserName);
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+    });
+    const page = await context.newPage();
+    await stubVercelInsights(page);
+    await page.goto("/blog/work", { waitUntil: "load" });
+    const scan = () =>
+      page.evaluate(scanRows, { openTo: OPEN_TO, selector: ROW_SELECTOR });
+    // A real list row: the first visible post row on /blog/work.
+    const index = await page.evaluate((selector) => {
+      const rows = [...document.querySelectorAll(selector)];
+      return rows.findIndex(
+        (row) => row.matches("ol > li") && row.checkVisibility()
+      );
+    }, ROW_SELECTOR);
+    expect(index, "a post row on /blog/work").toBeGreaterThanOrEqual(0);
+
+    expect(await scan(), "the unmodified row is accepted").toEqual([]);
+
+    const plants = [
+      "Nov 19, 2026 · Example",
+      "Nov 19, 2026 · Technical",
+      "Nov 19, 2026 · 7 min · Technical",
+    ];
+    for (const plant of plants) {
+      // One plant at a time, as a block of its own: its own visible line.
+      const lines = await page.evaluate(
+        ({ selector, at, text }) => {
+          const row = [...document.querySelectorAll(selector)][at];
+          const line = document.createElement("p");
+          line.setAttribute("data-plant", "");
+          line.textContent = text;
+          row.append(line);
+          return (row as HTMLElement).innerText.split("\n");
+        },
+        { selector: ROW_SELECTOR, at: index, text: plant }
+      );
+      expect(lines, `${plant} is a line of its own`).toContain(plant);
+      const flagged = await scan();
+      expect(
+        flagged.map((hit) => hit.index),
+        `a middle dot is reported for the row with "${plant}"`
+      ).toContain(index);
+      await page.evaluate(() =>
+        document.querySelector("[data-plant]")?.remove()
+      );
+      expect(await scan(), `the row is accepted again`).toEqual([]);
+    }
+    await context.close();
+  });
+
   // -------------------------------------------------------------------------
   // AC3
 
@@ -375,6 +739,8 @@ test.describe("tells", () => {
     test.setTimeout(1_200_000);
     const routes = routeSet();
     const problems: string[] = [];
+    /** Real form-helper draft clicks whose first-frame reply was checked. */
+    let drafts = 0;
 
     for (const viewport of VIEWPORTS) {
       const context = await browser.newContext({
@@ -388,6 +754,8 @@ test.describe("tells", () => {
         const w = window as unknown as {
           __motion: string[];
           __snap: () => string[];
+          __arm: (name: string, arg: Record<string, number>) => void;
+          __first?: Promise<{ value: unknown }>;
         };
         w.__motion = log;
         for (const type of ["animationstart", "transitionrun"]) {
@@ -438,9 +806,147 @@ test.describe("tells", () => {
               );
             }
           );
+        // Destination readers, run in the page on the first animation frame
+        // after the next click. Each returns plain data the test judges.
+        const visibleEl = (el: Element) =>
+          el.checkVisibility({ checkVisibilityCSS: true });
+        const num = (text: string | null | undefined, re: RegExp) => {
+          const m = re.exec(text ?? "");
+          return m ? [Number(m[1]), Number(m[2])] : [0, 0];
+        };
+        const readers: Record<
+          string,
+          (arg: Record<string, number>) => unknown
+        > = {
+          theme: () => document.documentElement.getAttribute("data-theme"),
+          tab: ({ i }) => {
+            const group = [...document.querySelectorAll('[role="group"]')].find(
+              (g) =>
+                g.getAttribute("aria-label") === "Choose a category" &&
+                visibleEl(g)
+            );
+            const chips = [...(group?.querySelectorAll("button") ?? [])];
+            const counter = document.querySelector(
+              '#cabinet p[aria-live="polite"]'
+            );
+            const [at, of] = num(counter?.textContent, /(\d+) of (\d+)/);
+            const slide = document.querySelector(
+              `#cabinet [aria-roledescription="slide"][aria-label^="${i + 1} of "]`
+            ) as HTMLElement | null;
+            return {
+              pressed: chips[i]?.getAttribute("aria-pressed") ?? null,
+              at,
+              of,
+              count: chips.length,
+              shown: slide ? !slide.hidden : null,
+            };
+          },
+          strip: () => {
+            const group = [...document.querySelectorAll('[role="group"]')].find(
+              (g) =>
+                g.getAttribute("aria-label") === "Choose a category" &&
+                visibleEl(g)
+            ) as HTMLElement | undefined;
+            return {
+              scrollLeft: group?.scrollLeft ?? 0,
+              selected: [
+                ...(group?.querySelectorAll("button") ?? []),
+              ].findIndex((b) => b.getAttribute("aria-pressed") === "true"),
+            };
+          },
+          plate: () =>
+            num(
+              document.querySelector('#cabinet p[aria-live="polite"]')
+                ?.textContent,
+              /(\d+) of (\d+)/
+            ),
+          filter: ({ i }) => {
+            const group = [...document.querySelectorAll('[role="group"]')].find(
+              (g) =>
+                g.getAttribute("aria-label") === "Filter by status" &&
+                visibleEl(g)
+            );
+            const pressed =
+              group
+                ?.querySelectorAll("button")
+                [i]?.getAttribute("aria-pressed") ?? null;
+            const rows = [...document.querySelectorAll("[data-work] ol > li")]
+              .filter((li) => !(li as HTMLElement).hidden)
+              .map((li) => (li as HTMLElement).dataset.status ?? "");
+            return { pressed, rows };
+          },
+          gallery: ({ g }) => {
+            const figure = [...document.querySelectorAll("figure")].filter(
+              (f) => f.querySelector("[data-gallery-counter]")
+            )[g];
+            const [at, of] = num(
+              figure?.querySelector("[data-gallery-counter]")?.textContent,
+              /(\d+)\s*\/\s*(\d+)/
+            );
+            const pressed = [...(figure?.querySelectorAll("button") ?? [])]
+              .filter((b) =>
+                /^Photo \d+ of \d+$/.test(b.getAttribute("aria-label") ?? "")
+              )
+              .map((b) => b.getAttribute("aria-pressed"));
+            return { at, of, pressed };
+          },
+          pile: () => {
+            const live = [
+              ...document.querySelectorAll('p[aria-live="polite"]'),
+            ];
+            const counter = live.find((p) =>
+              /^\d+ \/ \d+$/.test((p.textContent ?? "").trim())
+            );
+            const treats = live.find((p) =>
+              /^Treats today: \d+$/.test((p.textContent ?? "").trim())
+            );
+            const [at, of] = num(counter?.textContent, /(\d+) \/ (\d+)/);
+            return {
+              at,
+              of,
+              fed: Number(/(\d+)$/.exec(treats?.textContent ?? "")?.[1] ?? 0),
+            };
+          },
+        };
+        w.__arm = (name, arg) => {
+          w.__first = undefined;
+          const onClick = () => {
+            document.removeEventListener("click", onClick, true);
+            w.__first = new Promise((resolve) =>
+              requestAnimationFrame(() =>
+                resolve({ value: readers[name](arg) })
+              )
+            );
+          };
+          document.addEventListener("click", onClick, true);
+        };
       });
       const page = await context.newPage();
       await stubVercelInsights(page);
+
+      /**
+       * Arms the page to read one destination on the first animation frame
+       * after the next click, and returns that capture once it has run.
+       */
+      const arm = (name: string, arg: Record<string, number> = {}) =>
+        page.evaluate(
+          ([n, a]) =>
+            (
+              window as unknown as {
+                __arm: (n: string, a: Record<string, number>) => void;
+              }
+            ).__arm(n as string, a as Record<string, number>),
+          [name, arg]
+        );
+      const captured = async <T>(): Promise<T> => {
+        const got = await page.evaluate(
+          () =>
+            (window as unknown as { __first?: Promise<{ value: unknown }> })
+              .__first ?? null
+        );
+        if (got === null) throw new Error("the armed click never happened");
+        return got.value as T;
+      };
 
       /** Two frames on, so a fallback that waits a frame or two still shows. */
       const frames = (): Promise<string[]> =>
@@ -536,12 +1042,13 @@ test.describe("tells", () => {
           if ((await visible(toggle).count()) === 0) break;
           const was = await theme();
           const now = was === "dark" ? "light" : "dark";
+          await arm("theme");
           await observe(
             `${where} (theme ${direction})`,
             800,
             () => click(toggle),
             async () => {
-              const got = await theme();
+              const got = await captured<string | null>();
               return got === now
                 ? undefined
                 : `theme is ${got} at the first frame, not ${now}`;
@@ -566,19 +1073,18 @@ test.describe("tells", () => {
           for (let i = 0; i < count; i++) {
             const chip = visible(tabs).first().getByRole("button").nth(i);
             const name = (await chip.textContent())?.trim() ?? `tab ${i}`;
+            await arm("tab", { i });
             await observe(
               `${where} (tab ${name})`,
               1000,
               () => chip.click({ timeout: 5000 }),
               async () => {
-                const [at, of] = await position();
-                const slide = page.locator(
-                  `#cabinet [aria-roledescription="slide"][aria-label^="${i + 1} of "]`
-                );
-                const shown = await slide.evaluate(
-                  (el) => !(el as HTMLElement).hidden
-                );
-                const pressed = await chip.getAttribute("aria-pressed");
+                const { pressed, at, of, shown } = await captured<{
+                  pressed: string | null;
+                  at: number;
+                  of: number;
+                  shown: boolean | null;
+                }>();
                 return pressed === "true" &&
                   at === i + 1 &&
                   of === count &&
@@ -595,8 +1101,26 @@ test.describe("tells", () => {
             for (const [label, pattern] of demos) {
               const button = page.getByRole("button", { name: pattern });
               if ((await visible(button).count()) > 0) {
-                await observe(`${where} (${name}: ${label})`, 1000, () =>
-                  click(button)
+                if (label !== "draft") {
+                  await observe(`${where} (${name}: ${label})`, 1000, () =>
+                    click(button)
+                  );
+                  continue;
+                }
+                // The reply must be drawn at the first frame after the click.
+                const expected = await expectedDraft(page);
+                await armDraftCapture(page, "normal");
+                await observe(
+                  `${where} (${name}: ${label})`,
+                  1000,
+                  () => click(button),
+                  async () => {
+                    drafts += 1;
+                    return replyMissing(
+                      (await draftFrames(page)).first,
+                      expected
+                    );
+                  }
                 );
               }
             }
@@ -622,15 +1146,20 @@ test.describe("tells", () => {
             if ((await visible(strip).count()) === 0 || !wide) continue;
             const before = await scrolled();
             const selected = await pressedChip();
+            await arm("strip");
             await observe(
               `${where} (scroll the categories ${way})`,
               800,
               () => click(strip),
               async () => {
-                const after = await scrolled();
+                const got = await captured<{
+                  scrollLeft: number;
+                  selected: number;
+                }>();
+                const after = got.scrollLeft;
                 const moved =
                   way === "forward" ? after > before : after < before;
-                const same = (await pressedChip()) === selected;
+                const same = got.selected === selected;
                 return moved && same
                   ? undefined
                   : `strip ${way}: scrollLeft ${before} to ${after}, selection kept ${same}`;
@@ -645,12 +1174,13 @@ test.describe("tells", () => {
                 label === "Next plate"
                   ? (was % of) + 1
                   : ((was + of - 2) % of) + 1;
+              await arm("plate");
               await observe(
                 `${where} (${label})`,
                 1000,
                 () => click(step),
                 async () => {
-                  const [at] = await position();
+                  const [at] = await captured<number[]>();
                   return at === want
                     ? undefined
                     : `${label}: counter is ${at}, not ${want}`;
@@ -669,19 +1199,16 @@ test.describe("tells", () => {
           for (let i = 0; i < total; i++) {
             const button = visible(filter).first().getByRole("button").nth(i);
             const label = (await button.textContent())?.trim() ?? `filter ${i}`;
+            await arm("filter", { i });
             await observe(
               `${where} (filter ${label})`,
               800,
               () => button.click({ timeout: 5000 }),
               async () => {
-                const pressed = await button.getAttribute("aria-pressed");
-                const rows = await page
-                  .locator("[data-work] ol > li")
-                  .evaluateAll((lis) =>
-                    lis
-                      .filter((li) => !(li as HTMLElement).hidden)
-                      .map((li) => (li as HTMLElement).dataset.status ?? "")
-                  );
+                const { pressed, rows } = await captured<{
+                  pressed: string | null;
+                  rows: string[];
+                }>();
                 const key = keys[i];
                 const narrowed =
                   key === "all" || rows.every((status) => status === key);
@@ -717,6 +1244,7 @@ test.describe("tells", () => {
           const step = async (label: string, delta: 1 | -1) => {
             const [was, of] = await read();
             const want = ((was - 1 + delta + of) % of) + 1;
+            await arm("gallery", { g });
             await observe(
               `${where} (gallery ${g + 1}: ${label})`,
               800,
@@ -725,10 +1253,9 @@ test.describe("tells", () => {
                   .getByRole("button", { name: label, exact: true })
                   .click(),
               async () => {
-                const [at] = await read();
-                const pressed = await thumbs
-                  .nth(want - 1)
-                  .getAttribute("aria-pressed");
+                const got = await captured<GalleryRead>();
+                const at = got.at;
+                const pressed = got.pressed[want - 1];
                 return at === want && pressed === "true"
                   ? undefined
                   : `${label}: counter ${at}, wanted ${want}, thumbnail pressed ${pressed}`;
@@ -740,15 +1267,14 @@ test.describe("tells", () => {
           await step("Previous photo", -1);
           for (let i = 0; i < photos; i++) await step("Next photo", 1);
           for (let i = 0; i < photos; i++) {
+            await arm("gallery", { g });
             await observe(
               `${where} (gallery ${g + 1}: photo ${i + 1})`,
               800,
               () => thumbs.nth(i).click(),
               async () => {
-                const [at, of] = await read();
-                const pressed = await thumbs
-                  .nth(i)
-                  .getAttribute("aria-pressed");
+                const { at, of, pressed: all } = await captured<GalleryRead>();
+                const pressed = all[i];
                 return at === i + 1 && of === photos && pressed === "true"
                   ? undefined
                   : `photo ${i + 1}: counter ${at} of ${of}, pressed ${pressed}`;
@@ -785,12 +1311,15 @@ test.describe("tells", () => {
             const control = page.getByRole("button", { name, exact: true });
             if ((await visible(control).count()) === 0) continue;
             const [was, of, fed] = await pileAt();
+            await arm("pile");
             await observe(
               `${where} (${name})`,
               1000,
               () => click(control),
               async () => {
-                const [at, , fedNow] = await pileAt();
+                const got = await captured<{ at: number; fed: number }>();
+                const at = got.at;
+                const fedNow = got.fed;
                 const ok =
                   name === "Next photo of Holly"
                     ? at === (was % of) + 1
@@ -807,7 +1336,109 @@ test.describe("tells", () => {
       }
       await context.close();
     }
+    expect(
+      drafts,
+      "a real form-helper draft click was checked at its first frame"
+    ).toBeGreaterThan(0);
     expect(problems).toEqual([]);
+  });
+
+  test("a no-op draft click fails the destination check", async ({
+    browser,
+    browserName,
+  }) => {
+    chromiumOnly(browserName);
+    const { frames, expected } = await draftOnce(browser, "suppress");
+    expect(frames.reached, "the click reached the Draft button").toBe(true);
+    expect(frames.first.draft, "the draft update was suppressed").toBeNull();
+    expect(
+      replyMissing(frames.first, expected),
+      "the shared check reports the expected reply missing"
+    ).toBe("no reply is drawn");
+  });
+
+  test("a destination that appears one frame late fails the first-frame check", async ({
+    browser,
+    browserName,
+  }) => {
+    chromiumOnly(browserName);
+    const { frames, expected } = await draftOnce(browser, "late");
+    expect(frames.reached, "the click reached the Draft button").toBe(true);
+    expect(
+      replyMissing(frames.first, expected),
+      "the first frame lacks the reply"
+    ).toBe("the reply is not visible");
+    expect(
+      replyMissing(frames.second, expected),
+      "the second frame holds the full expected reply"
+    ).toBeUndefined();
+  });
+
+  // -------------------------------------------------------------------------
+  // STU-887 AC5
+
+  test("follow-up changes only the tells spec", async ({ browserName }) => {
+    chromiumOnly(browserName);
+    // The gate: only a pull_request event for PR-F's number enables this.
+    const dir = mkdtempSync(path.join(tmpdir(), "tells-event-"));
+    try {
+      const event = (number: number) => {
+        const file = path.join(dir, `event-${number}.json`);
+        writeFileSync(file, JSON.stringify({ pull_request: { number } }));
+        return file;
+      };
+      const pr = (number: number, name = "pull_request") => ({
+        GITHUB_EVENT_NAME: name,
+        GITHUB_EVENT_PATH: event(number),
+      });
+      expect(isPrFEvent(pr(4242), 4242), "PR-F's own event").toBe(true);
+      expect(isPrFEvent(pr(4243), 4242), "another PR number").toBe(false);
+      expect(
+        isPrFEvent(
+          { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: event(4242) },
+          4242
+        ),
+        "a push event"
+      ).toBe(false);
+      expect(isPrFEvent({}, 4242), "no event at all").toBe(false);
+      expect(isPrFEvent(pr(4242), 0), "PR-F's number not yet set").toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    test.skip(!isPrFEvent(), "not PR-F's pull request");
+    const range = prRange();
+    expect(range, "PR-F carries its base and head").not.toBeNull();
+    const { base, head } = range as { base: string; head: string };
+    const fork = git(["merge-base", base, head]).trim();
+    const file = "e2e/tells.spec.ts";
+
+    const paths = git(["diff", "--name-only", "--no-renames", fork, head])
+      .split("\n")
+      .filter(Boolean);
+    expect(paths, "the PR's changed paths").toEqual([file]);
+
+    const before = specOutline(git(["show", `${fork}:${file}`]));
+    const after = specOutline(
+      git(["show", `${head}:${file}`]),
+      new Set(
+        specOutline(git(["show", `${head}:${file}`])).names.filter(
+          (n) => !before.names.includes(n)
+        )
+      )
+    );
+    expect(
+      after.tests.filter((t) => !before.tests.includes(t)).sort(),
+      "the scenarios PR-F adds"
+    ).toEqual([...PRF_NEW].sort());
+    expect(
+      before.tests.filter((t) => !after.tests.includes(t)),
+      "no scenario is removed or renamed"
+    ).toEqual([]);
+    expect(
+      after.kept,
+      "everything outside the changed scenarios, new scenarios and new helpers"
+    ).toEqual(before.kept);
   });
 
   // -------------------------------------------------------------------------

@@ -18,9 +18,12 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Browser, type TestInfo } from "@playwright/test";
+import remarkMdx from "remark-mdx";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 import { test } from "./support/test";
 import { checkImage } from "../scripts/image-metadata";
-import { findAmounts } from "../scripts/post-preflight";
+import { findAmounts, imagesOf } from "../scripts/post-preflight";
 import { DENYLIST, rulesFor } from "./support/denylist";
 import { DENYLIST_FIXTURES } from "./support/denylist.fixtures";
 import {
@@ -1974,4 +1977,1180 @@ test("documented screenshot builds", async ({}, testInfo) => {
   } finally {
     served.stop();
   }
+});
+
+// ---------------------------------------------------------------------------
+// STU-883: the preflight image list parses MDX as the site does (remark-gfm).
+
+const BLOG_AT_BASE = "91bb4ac";
+
+/** The images each blog post had at 91bb4ac, from the parser as it was then. */
+const EXPECTED_BLOG_IMAGES: Record<string, unknown> = {
+  "central-command-alerts.mdx": [],
+  "central-command-homelab-integration.mdx": [],
+  "central-command-security-hardening.mdx": [],
+  "central-command.mdx": [
+    {
+      line: 94,
+      src: "https://res.cloudinary.com/dg0t8ipwi/image/upload/v1781158931/Screenshot_2026-06-11_141905_coaujr.png",
+      alt: "Central Command welcome page — One dashboard for everything you track, with Sign in with Google and a read-only demo",
+      unclear: false,
+      kind: "img",
+    },
+    {
+      line: 103,
+      src: "https://res.cloudinary.com/dg0t8ipwi/image/upload/v1781158931/Screenshot_2026-06-11_141927_cgbyln.png",
+      alt: "Central Command read-only demo — weather, today's schedule, and a performance score",
+      unclear: false,
+      kind: "img",
+    },
+    {
+      line: 112,
+      src: "https://res.cloudinary.com/dg0t8ipwi/image/upload/v1781158932/Screenshot_2026-06-11_141936_jpop87.png",
+      alt: "Central Command demo grid — calendar, tasks, health, gaming, rule-based insights, and news",
+      unclear: false,
+      kind: "img",
+    },
+  ],
+  "coffee-and-cafes.mdx": [
+    {
+      line: 19,
+      src: "/blog/coffee-and-cafes/coffee-01-1600.webp",
+      alt: "Two iced lattes in bubble-shaped glasses printed UNIT 605 COFFEE on clay coasters",
+      caption: "Unit 605 Coffee - San Juan, La Union",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 26,
+      src: "/blog/coffee-and-cafes/coffee-02-1600.webp",
+      alt: "My wife smiling at a round wooden table with iced coffee, curly fries and a sandwich, plants and etched glass behind her",
+      caption: "A Slow Life Coffee - Rosario, La Union",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 33,
+      src: "/blog/coffee-and-cafes/coffee-03-1600.webp",
+      alt: "Me at the same cafe, sunglasses on my head, leaning on the table by the etched glass",
+      caption: "A Slow Life Coffee - Rosario, La Union",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 40,
+      src: "/blog/coffee-and-cafes/coffee-04-1600.webp",
+      alt: "The two of us sitting on the concrete steps outside the cafe with our iced coffees",
+      caption: "tnb coffee - Legazpi Village, Makati",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 47,
+      src: "/blog/coffee-and-cafes/coffee-05-1600.webp",
+      alt: "My wife in a cap with iced coffees, a burger, a katsu sandwich and pasta",
+      caption: "Yardstick - Legazpi Village, Makati",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 54,
+      src: "/blog/coffee-and-cafes/coffee-06-1600.webp",
+      alt: "My wife with an iced matcha and a latte with latte art in front of her",
+      caption: "Moai - Legazpi Village, Makati",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 61,
+      src: "/blog/coffee-and-cafes/coffee-07-1600.webp",
+      alt: "My wife with an iced latte and a small pastry on a wooden tray",
+      caption: "Key Coffee - Glorietta, Makati",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 68,
+      src: "/blog/coffee-and-cafes/coffee-08-1600.webp",
+      alt: "Me at the same cafe, chin on my hand, with an espresso and a small chocolate cake on the wooden tray",
+      caption: "Key Coffee - Glorietta, Makati",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 75,
+      src: "/blog/coffee-and-cafes/coffee-09-1600.webp",
+      alt: "My wife reading a book, with two iced lattes in front of her, one on a bubble coaster",
+      caption: "Cafe Dalisay - Legazpi Village, Makati",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 82,
+      src: "/blog/coffee-and-cafes/coffee-10-1600.webp",
+      alt: "A selfie of the two of us in a cafe with old stone walls and an arched ceiling",
+      caption: "Papakape - Fort Santiago, Intramuros",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 89,
+      src: "/blog/coffee-and-cafes/coffee-11-1600.webp",
+      alt: "My wife with two layered iced coffees, a croissant and an ensaymada",
+      caption: "Anthology Coffee - Madrigal, Alabang",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 96,
+      src: "/blog/coffee-and-cafes/coffee-12-1600.webp",
+      alt: "Me holding a small cup, with an iced latte and a carafe on a red polka-dot tray",
+      caption: "Couch Club - Kapitolyo, Pasig",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 103,
+      src: "/blog/coffee-and-cafes/coffee-13-1600.webp",
+      alt: "Me smiling with two iced lattes and toast under the Habagat Coffee signs",
+      caption: "Habagat Coffee - Kapitolyo, Pasig",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 110,
+      src: "/blog/coffee-and-cafes/coffee-14-1600.webp",
+      alt: "My wife at an outdoor table with two iced coffees and a pepperoni pastry, the Grouphug sign behind her",
+      caption: "Grouphug - Westgate, Alabang",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 117,
+      src: "/blog/coffee-and-cafes/coffee-15-1600.webp",
+      alt: "My wife sitting outside under the Muni Nook Cafe sign",
+      caption: "Muni Nook Cafe - San Juan, La Union",
+      unclear: false,
+      kind: "Photo",
+    },
+  ],
+  "coron-third-anniversary.mdx": [
+    {
+      line: 31,
+      src: "/blog/coron-third-anniversary/37-1600.webp",
+      alt: "An airport gate sign reading 5A beside a departure screen, with an airport bus outside the window",
+      caption: "At the gate, Clark airport",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 38,
+      src: "/blog/coron-third-anniversary/26-1600.webp",
+      alt: "A pool deck with grey umbrellas and loungers beside a floating pier, with boats on a bay and green hills beyond",
+      caption: "The pool deck and the floating pier",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 45,
+      src: "/blog/coron-third-anniversary/34-1600.webp",
+      alt: "My wife and I standing on a red mat on a wooden platform beside a turquoise lake with steep green cliffs, and a swimmer in a life vest at the left",
+      caption: "At one of the lakes",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 52,
+      src: "/blog/coron-third-anniversary/30-1600.webp",
+      alt: "Two outrigger boats pulled up at the edge of a white sand beach, with a green island across the water",
+      caption: "Boats at the beach",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 59,
+      src: "/blog/coron-third-anniversary/31-1600.webp",
+      alt: "A tall coconut palm leaning over a grassy shore, with a bamboo swing and a thatched hut at the left and a white sand beach beyond",
+      caption: "Palms and a swing by the beach",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 66,
+      src: "/blog/coron-third-anniversary/32-1600.webp",
+      alt: "My wife and I on two bamboo swings under a red heart sign reading I Love Banana Island Resort, against a blue sky",
+      caption: "On the Banana Island Resort swings",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 73,
+      src: "/blog/coron-third-anniversary/35-1600.webp",
+      alt: "A selfie of my wife and me at a wooden table under a thatched roof, with a white sand beach and blue water behind us",
+      caption: "In a beach hut",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 80,
+      src: "/blog/coron-third-anniversary/33-1600.webp",
+      alt: "Four plates on a blue and white painted table, holding a grilled fish, a vegetable dish, shrimp and grilled meat, each with a cucumber garnish",
+      caption: "The food on the table",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 87,
+      src: "/blog/coron-third-anniversary/36-1600.webp",
+      alt: "Two iced coffee drinks in tall glasses on a glass table, in front of a round wall sign reading Dayo",
+      caption: "Iced coffees at Dayo",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 94,
+      src: "/blog/coron-third-anniversary/27-1600.webp",
+      alt: "The round yellow Epic Cafe sign on a wood-panelled wall above the counter, with takeaway cups in front",
+      caption: "Epic Cafe",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 101,
+      src: "/blog/coron-third-anniversary/28-1600.webp",
+      alt: "A chalkboard reading Only in Coron and Tagbanua Coffee, above two glasses of iced black coffee",
+      caption: "The Tagbanua coffee chalkboard at Epic",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 108,
+      src: "/blog/coron-third-anniversary/29-1600.webp",
+      alt: "Me smiling at a table in front of the Epic Cafe sign, with my hand on a glass with a straw",
+      caption: "Me at Epic",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 115,
+      src: "/blog/coron-third-anniversary/38-1600.webp",
+      alt: "My wife smiling at a wooden cafe table and holding a camera, with trees and parked motorcycles outside the open front",
+      caption: "My wife at Epic",
+      unclear: false,
+      kind: "Photo",
+    },
+  ],
+  "first-marathon.mdx": [
+    {
+      line: 68,
+      src: "/blog/first-marathon/img-7748-1600.webp",
+      alt: "The Dream Village start arch at night, with runners gathering underneath it",
+      caption: "The start line at night, runners already gathering",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 75,
+      src: "/blog/first-marathon/img-6909-1600.webp",
+      alt: "Selfie at night before the race: me and my wife smiling, with her personal trainer between us, and a crowd of runners behind",
+      caption:
+        "Me, my wife and my wife's personal trainer at the start. First marathon for all three of us",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 82,
+      src: "/blog/first-marathon/img-6910-1600.webp",
+      alt: "My wife and me posing before the start, her giving a thumbs up and me with my arm around her",
+      caption: "Before the start, still fresh",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 89,
+      src: "/blog/first-marathon/img-6912-1600.webp",
+      alt: "My wife and me posing before the start, both giving a thumbs up",
+      caption: "Thumbs up for the long night ahead",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 96,
+      src: "/blog/first-marathon/img-7764-1600.webp",
+      alt: "My wife and me running side by side along the road at night",
+      caption: "Running side by side, in the dark",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 103,
+      src: "/blog/first-marathon/img-7765-1600.webp",
+      alt: "My wife and me running side by side in the rain at night, the road wet and shining",
+      caption: "Then the rain showed up",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 110,
+      src: "/blog/first-marathon/img-7766-1600.webp",
+      alt: "My wife and me running side by side along a dark road, other runners behind us",
+      caption: "Still side by side, one more stretch",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 117,
+      src: "/blog/first-marathon/img-7839-1600.webp",
+      alt: "My wife and me crossing the finish line hand in hand on the blue carpet, under a Garmin race clock reading 08:00:37",
+      caption: "Crossing the finish line hand in hand",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 124,
+      src: "/blog/first-marathon/img-7840-1600.webp",
+      alt: "My wife bent over just after the finish, one hand braced on her leg and the other holding my hand, with me beside her and an out-of-focus runner in the foreground",
+      caption: "Just after the finish, my wife catching her breath",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 131,
+      src: "/blog/first-marathon/img-7752-1600.webp",
+      alt: "Selfie in the rain after the finish, with my wife holding up her medal",
+      caption: "Finisher selfie in the rain, my wife showing off her medal",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 138,
+      src: "/blog/first-marathon/img-7759-1600.webp",
+      alt: "Our two 42.2K finisher medals held side by side",
+      caption: "Our two 42.2K finisher medals",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 145,
+      src: "/blog/first-marathon/img-6914-1600.webp",
+      alt: "My wife smiling as she sits in a cold-plunge tub",
+      caption: "My wife enjoying the cold plunge afterwards",
+      unclear: false,
+      kind: "Photo",
+    },
+  ],
+  "jev-audit-autonomy.mdx": [],
+  "mamaw-run.mdx": [
+    {
+      line: 27,
+      src: "/blog/mamaw-run/mamaw-1-1600.webp",
+      alt: "A selfie of my wife and me in our Potato Head costumes in front of a blue arch reading BE at your BEST",
+      caption: "Fresh potatoes, before the race",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 34,
+      src: "/blog/mamaw-run/mamaw-2-1600.webp",
+      alt: "My wife and me inside the Mamaw Run photo booth, with cartoon monsters around the frame",
+      caption: "The photo booth got its two potatoes",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 41,
+      src: "/blog/mamaw-run/mamaw-3-1600.webp",
+      alt: "My wife and me holding hands on the grass before the start, with me giving a thumbs up",
+      caption: "Holding hands before the start",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 48,
+      src: "/blog/mamaw-run/mamaw-4-1600.webp",
+      alt: "My wife and me running toward the camera with thumbs up, with towers behind us",
+      caption: "Still smiling, thumbs up",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 55,
+      src: "/blog/mamaw-run/mamaw-5-1600.webp",
+      alt: "My wife running with her arms out wide and me beside her",
+      caption: "My wife, arms out, flying",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 62,
+      src: "/blog/mamaw-run/mamaw-6-1600.webp",
+      alt: "My wife making peace signs with both hands and me giving a thumbs up, mid-race",
+      caption: "Peace signs, mid-race",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 69,
+      src: "/blog/mamaw-run/mamaw-7-1600.webp",
+      alt: "My wife giving a thumbs up and me waving with both hands, in our Potato Head costumes on the road during the race",
+      caption: "A thumbs up and a wave on the road",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 76,
+      src: "/blog/mamaw-run/mamaw-8-1600.webp",
+      alt: "Me bent over against a railing after the finish while a medical staffer helps with my cramp",
+      caption: "The cramp caught up with me at the finish",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 83,
+      src: "/blog/mamaw-run/mamaw-9-1600.webp",
+      alt: "Me sitting in the medical aid tent with my medal, smiling",
+      caption: "Medal on, in the medical aid tent",
+      unclear: false,
+      kind: "Photo",
+    },
+  ],
+  "portfolio-qa-verified.mdx": [],
+  "portfolio-security-hardening.mdx": [],
+  "portfolio-site.mdx": [],
+  "sea-to-summit-trail-series.mdx": [
+    {
+      line: 27,
+      src: "/blog/sea-to-summit-trail-series/lian-1-1600.webp",
+      alt: "My wife and I in a selfie on the trail beside a small stream, me in red sunglasses and my wife in a yellow bucket hat sticking her tongue out",
+      caption: "Selfie by the stream, tongue out",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 34,
+      src: "/blog/sea-to-summit-trail-series/lian-2-1600.webp",
+      alt: "A black carabao with curved horns standing on the dry, straw-covered trail, with a calf lying down behind it",
+      caption: "A carabao on the trail, looking right at us",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 41,
+      src: "/blog/sea-to-summit-trail-series/lian-3-1600.webp",
+      alt: "My wife and I at the summit beside two white crosses, with dry grass around us and the coast far below",
+      caption: "Two crosses and a long way down to the sea",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 48,
+      src: "/blog/sea-to-summit-trail-series/lian-4-1600.webp",
+      alt: "My wife and I standing in dry golden grass under a hazy white sky",
+      caption: "Dry grass and a very white sky",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 55,
+      src: "/blog/sea-to-summit-trail-series/lian-5-1600.webp",
+      alt: "My wife climbing down a rope on a rock face, with a race marshal reaching out to help her",
+      caption: "My wife on the rope, with a marshal ready to help",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 62,
+      src: "/blog/sea-to-summit-trail-series/lian-6-1600.webp",
+      alt: "Me climbing a rocky section with both hands on the same orange rope",
+      caption: "My turn on the rope",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 69,
+      src: "/blog/sea-to-summit-trail-series/lian-7-1600.webp",
+      alt: "My wife and I with our medals in front of the Sea-to-Summit Lian Trail Run banner, my wife holding up her 13 km medal",
+      caption: "Medals, banner, 13 km done",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 76,
+      src: "/blog/sea-to-summit-trail-series/lian-8-1600.webp",
+      alt: "My wife and I at a table at the beach house after the race, each holding up a medal, with water bottles and glasses in front of us",
+      caption: "Medals on the table at the beach house",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 93,
+      src: "/blog/sea-to-summit-trail-series/calatagan-1-1600.webp",
+      alt: "My wife and I in a selfie on a dirt road with our trekking poles raised in an X over our heads, with green hills behind us",
+      caption: "Poles up on the dirt road",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 100,
+      src: "/blog/sea-to-summit-trail-series/calatagan-2-1600.webp",
+      alt: "My wife running toward the camera and making a peace sign, with me smiling behind her, both of us carrying trekking poles",
+      caption: "My wife with a peace sign, me with the poles",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 107,
+      src: "/blog/sea-to-summit-trail-series/calatagan-3-1600.webp",
+      alt: "My wife holding a cup at the aid station table while a runner in a black cap with blue sunglasses reaches for food beside her, with watermelon and spring rolls on the table",
+      caption: "Snack stop, with Nomad Terra Crawlers right beside us",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 114,
+      src: "/blog/sea-to-summit-trail-series/calatagan-4-1600.webp",
+      alt: "My wife and I kissing under the pink Calatagan Trail Run arch, with the finish arch behind us",
+      caption: "A kiss under the arch, with the finish behind us",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 121,
+      src: "/blog/sea-to-summit-trail-series/calatagan-5-1600.webp",
+      alt: "My wife and I smiling in a selfie by the arch, my wife holding up her silver shell-shaped medal",
+      caption: "Silver shell medal, same arch",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 128,
+      src: "/blog/sea-to-summit-trail-series/calatagan-6-1600.webp",
+      alt: "My wife and I holding up our medals in front of the Calatagan Trail Run 2026 backdrop, trekking poles in our hands",
+      caption: "Backdrop photo, poles still in hand",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 135,
+      src: "/blog/sea-to-summit-trail-series/calatagan-7-1600.webp",
+      alt: "A film-style selfie of my wife and me smiling in front of the Calatagan Trail Run arch, with other runners behind us",
+      caption: "A film-style selfie, because why not",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 142,
+      src: "/blog/sea-to-summit-trail-series/calatagan-8-1600.webp",
+      alt: "A selfie in the car after the race, my wife making a surprised face and me flexing my arm in sunglasses",
+      caption: "Flexing in the car afterwards",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 157,
+      src: "/blog/sea-to-summit-trail-series/lobo-1-1600.webp",
+      alt: "My wife and I in a selfie by the black Salomon arch on the day before the race, my wife holding up her bib, with palm trees behind us",
+      caption: "Kit pickup on October 10, with the Salomon arch behind us",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 164,
+      src: "/blog/sea-to-summit-trail-series/lobo-2-1600.webp",
+      alt: "My wife and me at the kit-pickup registration table, me making a peace sign, with volunteers checking runners in",
+      caption: "Getting checked in",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 171,
+      src: "/blog/sea-to-summit-trail-series/lobo-3-1600.webp",
+      alt: "My wife and I running along a rocky beach trail, me with trekking poles, with a runner behind us",
+      caption: "Poles out on the rocky beach",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 178,
+      src: "/blog/sea-to-summit-trail-series/lobo-4-1600.webp",
+      alt: "My wife and me walking on a white pebble beach with poles, with a large rock beside us, blue water and a mountain across the sea",
+      caption: "Beach, rock, sea and a mountain",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 185,
+      src: "/blog/sea-to-summit-trail-series/lobo-5-1600.webp",
+      alt: "My wife walking up the pebble beach with a trekking pole, with turquoise water, an island and boats behind her",
+      caption: "My wife on the pebbles",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 192,
+      src: "/blog/sea-to-summit-trail-series/lobo-6-1600.webp",
+      alt: "Me walking along the water's edge with a trekking pole, next to a large rock, with bright turquoise sea behind me",
+      caption: "Me, and a lot of turquoise",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 199,
+      src: "/blog/sea-to-summit-trail-series/lobo-7-1600.webp",
+      alt: "My wife and me moving along a pebble beach with our poles, with turquoise sea behind us and driftwood in front",
+      caption: "Both of us, poles in hand, sea behind",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 206,
+      src: "/blog/sea-to-summit-trail-series/lobo-8-1600.webp",
+      alt: "My wife and I holding up our white lighthouses in front of the pink Lobo Trail Run backdrop, trekking poles in hand",
+      caption: "Lighthouses up at the Lobo backdrop",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 213,
+      src: "/blog/sea-to-summit-trail-series/lobo-9-1600.webp",
+      alt: "Two white 3D-printed lighthouses on a table, one labelled Sea-to-Summit Trail Run Series and one labelled Lobo, with my arm and its Salomon temporary tattoo beside them",
+      caption: "The two lighthouses, and my Salomon tattoo",
+      unclear: false,
+      kind: "Photo",
+    },
+  ],
+  "studiosc-revamp.mdx": [],
+  "taipei-birthday-trip.mdx": [
+    {
+      line: 23,
+      src: "/blog/taipei-birthday-trip/taipei-01-1600.webp",
+      alt: "A seat-back screen on a plane showing Snoopy and the words Welcome Onboard Taipei",
+      caption: "On the way to Taipei",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 30,
+      src: "/blog/taipei-birthday-trip/taipei-02-1600.webp",
+      alt: "My wife at Coffee Dumbo",
+      caption: "Coffee Dumbo, near our hotel in Zhongshan",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 46,
+      src: "/blog/taipei-birthday-trip/taipei-03-1600.webp",
+      alt: "Me from behind, walking down a tree-lined sidewalk, with Taipei 101 far off under big clouds",
+      caption: "Taipei 101 in the distance, near Daan Park",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 53,
+      src: "/blog/taipei-birthday-trip/taipei-26-1600.webp",
+      alt: "A latte with heart latte art",
+      caption: "Noon Cafe, after the run",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 60,
+      src: "/blog/taipei-birthday-trip/taipei-04-1600.webp",
+      alt: "Me at the National Theater on the CKS plaza",
+      caption: "National Theater, CKS Memorial Hall grounds",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 67,
+      src: "/blog/taipei-birthday-trip/taipei-05-1600.webp",
+      alt: "A selfie of my wife and me on the CKS Memorial Hall steps",
+      caption: "On the CKS Memorial Hall steps",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 74,
+      src: "/blog/taipei-birthday-trip/taipei-06-1600.webp",
+      alt: "CKS Memorial Hall",
+      caption: "CKS Memorial Hall",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 81,
+      src: "/blog/taipei-birthday-trip/taipei-07-1600.webp",
+      alt: "My wife at the Liberty Square gate",
+      caption: "Liberty Square gate",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 88,
+      src: "/blog/taipei-birthday-trip/taipei-08-1600.webp",
+      alt: "A bartender at work in a dark bar",
+      caption: "Warmflow, Banqiao",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 102,
+      src: "/blog/taipei-birthday-trip/taipei-09-1600.webp",
+      alt: "A breakfast spread of two flaky flatbreads, purple and yellow balls, two tall drinks, dipping sauces and a plate reading Tough life? Soft Omelet",
+      caption: "Breakfast at Soft Power",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 109,
+      src: "/blog/taipei-birthday-trip/taipei-10-1600.webp",
+      alt: "Me at Simple Kaffa with a pour-over and a laptop",
+      caption: "Simple Kaffa",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 116,
+      src: "/blog/taipei-birthday-trip/taipei-11-1600.webp",
+      alt: "My wife in front of the Christmas village's red screen at Huashan 1914",
+      caption: "Huashan 1914 Creative Park",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 123,
+      src: "/blog/taipei-birthday-trip/taipei-25-1600.webp",
+      alt: "A mirror selfie of my wife and me, with Warhol and Picasso quotes on the mirror",
+      caption: "Huashan",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 130,
+      src: "/blog/taipei-birthday-trip/taipei-12-1600.webp",
+      alt: "My wife hiding behind the book Taiwan Travelogue at a cafe table, with a camera beside her",
+      caption: "The cozy cafe and bookstore at Huashan",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 137,
+      src: "/blog/taipei-birthday-trip/taipei-24-1600.webp",
+      alt: "A SERENDIPIC photo-booth strip of my wife and me",
+      caption: "A photo-booth strip",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 159,
+      src: "/blog/taipei-birthday-trip/taipei-23-1600.webp",
+      alt: "My wife eating a flaky egg roll",
+      caption: "Breakfast at Weiding",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 166,
+      src: "/blog/taipei-birthday-trip/taipei-27-1600.webp",
+      alt: "A latte and a foamy drink with a flower garnish on a Fika Fika Cafe coaster",
+      caption: "Fika Fika Cafe",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 173,
+      src: "/blog/taipei-birthday-trip/taipei-13-1600.webp",
+      alt: "Me on a misty ridge trail with stone steps",
+      caption: "Zero visibility from the start",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 180,
+      src: "/blog/taipei-birthday-trip/taipei-14-1600.webp",
+      alt: "My wife on a foggy grass trail",
+      caption: "Fog all around",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 187,
+      src: "/blog/taipei-birthday-trip/taipei-15-1600.webp",
+      alt: "My wife on a stone path in a misty forest",
+      caption: "Pushing on in the fog",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 194,
+      src: "/blog/taipei-birthday-trip/taipei-16-1600.webp",
+      alt: "A selfie of my wife and me in the fog",
+      caption: "The two of us in the fog",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 201,
+      src: "/blog/taipei-birthday-trip/taipei-17-1600.webp",
+      alt: "My wife sitting in a forest bus shelter signed Boy Scouts Stop, beside a wet road",
+      caption: "My wife loves the cold",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 208,
+      src: "/blog/taipei-birthday-trip/taipei-18-1600.webp",
+      alt: "A hot spring tub in a blue-tiled room",
+      caption: "Our private hot spring bath at Marshal Zen Garden",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 215,
+      src: "/blog/taipei-birthday-trip/taipei-28-1600.webp",
+      alt: "My wife smiling in a booth at a restaurant with gnome figurines and garland",
+      caption: "The bathhouse's tea shop at Marshal Zen Garden",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 222,
+      src: "/blog/taipei-birthday-trip/taipei-19-1600.webp",
+      alt: "My wife at Beitou Library",
+      caption: "Beitou Library",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 229,
+      src: "/blog/taipei-birthday-trip/taipei-20-1600.webp",
+      alt: "My wife by the hot spring stream in Beitou",
+      caption: "Exploring Beitou",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 245,
+      src: "/blog/taipei-birthday-trip/taipei-21-1600.webp",
+      alt: "My wife in a Catbus at a Ghibli shop",
+      caption: "A Ghibli shop in Xinyi",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 252,
+      src: "/blog/taipei-birthday-trip/taipei-22-1600.webp",
+      alt: "Taipei 101 in fog",
+      caption: "Taipei 101",
+      unclear: false,
+      kind: "Photo",
+    },
+  ],
+  "tallyandtrace-columnar-pad-redesign.mdx": [],
+  "tallyandtrace-per-account-solvency.mdx": [],
+  "tallyandtrace-performance.mdx": [],
+  "tallyandtrace-rework.mdx": [],
+  "tallyandtrace-sentry.mdx": [],
+  "tallyandtrace-sheet-cutover.mdx": [],
+  "tallyandtrace-statement-reconciliation.mdx": [],
+  "tallyandtrace-update.mdx": [
+    {
+      line: 117,
+      src: "https://res.cloudinary.com/dg0t8ipwi/image/upload/v1783951977/Screenshot_1_xggxrp.png",
+      alt: "Tally & Trace dashboard hero card: a Cash-Flow Timeline with the trough marked and an 'On track — lowest projected balance is ₱16,105.00 on Aug 2, 2026' banner",
+      unclear: false,
+      kind: "img",
+    },
+    {
+      line: 124,
+      src: "https://res.cloudinary.com/dg0t8ipwi/image/upload/v1783951976/Screenshot_2_bs9bjl.png",
+      alt: "Tally & Trace forecast page: the running balance walked in date order with a 30/60/90-day toggle, the low point flagged at ₱16,105.00 on Aug 2, and Opening / Lowest / Close / Net Change tiles",
+      unclear: false,
+      kind: "img",
+    },
+  ],
+  "tallyandtrace-wishlist-free-flow.mdx": [],
+  "tallyandtrace.mdx": [],
+  "trailhead-v2-rewrite.mdx": [],
+  "trailhead-workstation-dispatcher.mdx": [],
+  "triple-audit.mdx": [],
+  "violet-hill-to-repulse-bay.mdx": [
+    {
+      line: 35,
+      src: "/blog/violet-hill-to-repulse-bay/6-1600.webp",
+      alt: "My wife and I on the bus, smiling in a selfie, with city buildings in the window",
+      caption: "On the bus from Hong Kong Station",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 42,
+      src: "/blog/violet-hill-to-repulse-bay/7-1600.webp",
+      alt: "A selfie of my wife and me beside the wooden Violet Hill signpost, under a large tree",
+      caption: "At the Violet Hill signpost",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 49,
+      src: "/blog/violet-hill-to-repulse-bay/8-1600.webp",
+      alt: "A selfie of my wife and me on a narrow dirt trail between trees",
+      caption: "On the trail",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 56,
+      src: "/blog/violet-hill-to-repulse-bay/9-1600.webp",
+      alt: "A green reservoir with a stone dam wall at the right, below forested hills",
+      caption: "The reservoir and its stone dam wall",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 63,
+      src: "/blog/violet-hill-to-repulse-bay/10-1600.webp",
+      alt: "Me standing on a path along the stone dam, with a tall apartment block behind the trees",
+      caption: "On the dam path",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 70,
+      src: "/blog/violet-hill-to-repulse-bay/11-1600.webp",
+      alt: "A dark wooden signpost reading Violet Hill in Chinese and English, beside a dirt path",
+      caption: "The Violet Hill signpost",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 77,
+      src: "/blog/violet-hill-to-repulse-bay/12-1600.webp",
+      alt: "My wife and I at the top of the hill, both making peace signs, with hazy hills behind us",
+      caption: "At the top",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 84,
+      src: "/blog/violet-hill-to-repulse-bay/13-1600.webp",
+      alt: "Me smiling with my hands on my hips, with a bay and green hills behind me",
+      caption: "Me, with the bay behind",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 91,
+      src: "/blog/violet-hill-to-repulse-bay/14-1600.webp",
+      alt: "My wife smiling with her hands on her hips, with the reservoir and hills behind her",
+      caption: "My wife, with the reservoir behind",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 98,
+      src: "/blog/violet-hill-to-repulse-bay/15-1600.webp",
+      alt: "Me walking up a flight of stone steps, with a valley and a reservoir below",
+      caption: "On the stone steps",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 105,
+      src: "/blog/violet-hill-to-repulse-bay/16-1600.webp",
+      alt: "My wife on the stone steps with her hands raised to her forehead against the light, with a reservoir in the valley behind",
+      caption: "My wife on the steps, shading her eyes",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 112,
+      src: "/blog/violet-hill-to-repulse-bay/17-1600.webp",
+      alt: "A small signpost for Repulse Bay at the edge of a dirt path into the trees",
+      caption: "The Repulse Bay signpost",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 119,
+      src: "/blog/violet-hill-to-repulse-bay/18-1600.webp",
+      alt: "Me on the sand giving a thumbs up, with a lifeguard tower and apartment buildings on the hillside behind",
+      caption: "Me on the beach at Repulse Bay",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 126,
+      src: "/blog/violet-hill-to-repulse-bay/19-1600.webp",
+      alt: "My wife on the sand with one arm raised, standing in front of the lifeguard tower",
+      caption: "My wife on the beach",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 133,
+      src: "/blog/violet-hill-to-repulse-bay/20-1600.webp",
+      alt: "A line of people standing at the water's edge on a wide beach, with small boats and hills beyond",
+      caption: "People at the water's edge",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 140,
+      src: "/blog/violet-hill-to-repulse-bay/21-1600.webp",
+      alt: "The wide sandy beach with a lifeguard tower, tall trees and buildings against a green hill",
+      caption: "The whole beach",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 147,
+      src: "/blog/violet-hill-to-repulse-bay/22-1600.webp",
+      alt: "Me at a cafe table in front of a concrete wall hung with small framed paintings, with part of another person at the left edge",
+      caption: "Me at the cafe",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 154,
+      src: "/blog/violet-hill-to-repulse-bay/23-1600.webp",
+      alt: "My wife smiling at the cafe table and making a peace sign, with framed paintings on the wall behind her",
+      caption: "My wife at the cafe",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 161,
+      src: "/blog/violet-hill-to-repulse-bay/24-1600.webp",
+      alt: "A golden retriever standing in the shallow surf on the sand",
+      caption: "A golden retriever in the surf",
+      unclear: false,
+      kind: "Photo",
+    },
+    {
+      line: 168,
+      src: "/blog/violet-hill-to-repulse-bay/25-1600.webp",
+      alt: "My wife and I with our arms spread wide in front of colourful temple statues, with the sea behind",
+      caption: "At Tin Hau Temple",
+      unclear: false,
+      kind: "Photo",
+    },
+  ],
+  "welcome.mdx": [],
+};
+
+/** The parser as it was at 91bb4ac: no remark-gfm. */
+function imagesWithoutGfm(body: string): string[] {
+  const found: string[] = [];
+  const walk = (node: { type: string; url?: string; children?: unknown[] }) => {
+    if (node.type === "image" && node.url) found.push(node.url);
+    for (const child of node.children ?? []) walk(child as typeof node);
+  };
+  walk(
+    unified()
+      .use(remarkParse)
+      .use(remarkMdx)
+      .parse(body) as unknown as Parameters<typeof walk>[0]
+  );
+  return found;
+}
+
+const TABLE_BODY = [
+  "[label]: ![table](/table.png)|Summary",
+  "---|---",
+  "Text|Description",
+  "",
+].join("\n");
+
+const FOOTNOTE_BODY = [
+  "See the note[^note].",
+  "",
+  "[^note]: ![footnote](/footnote.png)",
+  "",
+].join("\n");
+
+test("an image in a table cell is found by the preflight image list", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const found = imagesOf(TABLE_BODY);
+  expect(found).not.toBeNull();
+  expect(found).toHaveLength(1);
+  expect(found?.[0].src).toBe("/table.png");
+  // Without remark-gfm the header is a link definition and no image is seen.
+  expect(imagesWithoutGfm(TABLE_BODY)).toEqual([]);
+});
+
+test("an image in a footnote definition is found by the preflight image list", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const found = imagesOf(FOOTNOTE_BODY);
+  expect(found).not.toBeNull();
+  expect(found).toHaveLength(1);
+  expect(found?.[0].src).toBe("/footnote.png");
+  // The parser at 91bb4ac finds nothing here.
+  expect(imagesWithoutGfm(FOOTNOTE_BODY)).toEqual([]);
+});
+
+test("committed blog posts keep the same preflight image lists", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const files = git(["ls-tree", "--name-only", BLOG_AT_BASE, "content/blog/"])
+    .split("\n")
+    .filter(Boolean);
+  expect(files.length).toBeGreaterThan(0);
+  // Every post at the base is covered, and no expected entry is stale.
+  expect(files.map((f) => path.basename(f)).sort()).toEqual(
+    Object.keys(EXPECTED_BLOG_IMAGES).sort()
+  );
+  for (const file of files) {
+    const lines = git(["show", `${BLOG_AT_BASE}:${file}`]).split("\n");
+    // The body is read as the script reads it: frontmatter lines blanked.
+    const closing = lines.findIndex((l, i) => i > 0 && l.startsWith("---"));
+    const start = closing > 0 ? closing + 1 : 0;
+    const body = lines.map((l, i) => (i < start ? "" : l)).join("\n");
+    expect(imagesOf(body), file).toEqual(
+      EXPECTED_BLOG_IMAGES[path.basename(file)]
+    );
+  }
+});
+
+test("a malformed post body still gives no image list", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  expect(imagesOf('<Photo src="/x.jpg"')).toBeNull();
+  expect(imagesOf("{unclosed")).toBeNull();
+});
+
+/** The one scenario that introduces this PR's footnote test owns its scope. */
+const FOOTNOTE_TEST =
+  "an image in a footnote definition is found by the preflight image list";
+const PARSER_PR_FILES = [
+  "scripts/post-preflight.ts",
+  SPEC_FILE,
+  // The sibling dependency ticket in the same PR.
+  "package.json",
+  "package-lock.json",
+];
+
+test("preflight parser changes stay within the shared PR file list", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const range = prRange();
+  test.skip(!range, NO_PR);
+  const { base: tip, head } = range as PrRange;
+  const baseSpec = spawnSync("git", ["show", `${tip}:${SPEC_FILE}`], {
+    cwd: ROOT,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  test.skip(
+    baseSpec.status === 0 && baseSpec.stdout.includes(FOOTNOTE_TEST),
+    `${tip} already holds the footnote scenario: its scope is checked on its own PR.`
+  );
+  const base = git(["merge-base", tip, head]).trim();
+  const files = changesOf(base, head).map((c) => c.file);
+  expect(files).toContain("scripts/post-preflight.ts");
+  expect(files).toContain(SPEC_FILE);
+  expect(files.filter((f) => !PARSER_PR_FILES.includes(f))).toEqual([]);
+  // Control: the list catches what it should.
+  expect(
+    ["scripts/post-preflight.ts", "app/globals.css", "package.json"].filter(
+      (f) => !PARSER_PR_FILES.includes(f)
+    )
+  ).toEqual(["app/globals.css"]);
 });
