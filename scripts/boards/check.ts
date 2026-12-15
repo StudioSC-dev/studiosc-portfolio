@@ -551,7 +551,8 @@ export type FontPinSend = (
 /** What the font pin saw, in order: its waits, its samples and its outcomes. */
 export type FontPinEvent =
   | { kind: "font-wait"; route: string; deadline: number }
-  | { kind: "font-ready" | "font-deadline"; route: string; ms: number }
+  | { kind: "font-ready"; route: string; ms: number }
+  | { kind: "font-deadline"; route: string; ms: number; problem: string }
   | { kind: "probe-ready"; sha256: string; family: string; ms: number }
   | { kind: "probe-deadline"; sha256: string; ms: number; problem: string }
   | {
@@ -605,6 +606,43 @@ export type FontOutcome =
   | "query-threw"
   | "empty-sample"
   | "fallback";
+
+/** What `within` gives for work that was not done by its deadline. */
+const LATE = Symbol("late");
+
+/**
+ * `work`'s result, or LATE once `performance.now()` reaches `deadline`: a
+ * result that comes later is dropped, so nothing the font pin waits for can
+ * hold it longer (STU-873).
+ */
+async function within<T>(
+  work: Promise<T>,
+  deadline: number
+): Promise<T | typeof LATE> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<typeof LATE>((r) => {
+    timer = setTimeout(r, Math.max(0, deadline - performance.now()), LATE);
+  });
+  // Left behind at the deadline, it may still fail once the page closes.
+  work.catch(() => {});
+  try {
+    const got = await Promise.race([work, late]);
+    return performance.now() < deadline ? got : LATE;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const msSince = (start: number) => Math.ceil(performance.now() - start);
+
+/** Resolves once the page has drawn two frames. */
+const twoFrames = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((r) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => r()))
+      )
+  );
 
 /** The signed file's probe: the family it paints, or why it named none. */
 type ProbeResult = { family: string } | { problem: string };
@@ -715,7 +753,8 @@ async function paintedRuns(
     // Each probe line paints in its face before any run is sampled, frame by
     // frame until PROBE_WAIT_MS.
     for (const sha of Object.keys(probes)) {
-      const start = Date.now();
+      const start = performance.now();
+      const deadline = start + PROBE_WAIT_MS;
       const nodes = nodesOf.get(`probe:${sha}`) ?? [];
       let result: ProbeResult | null =
         loads[sha] !== "loaded"
@@ -723,26 +762,35 @@ async function paintedRuns(
           : nodes.length
             ? null
             : { problem: "no probe text node to query" };
+      let last: FontQuery[] | null = null;
+      let drawn = false;
       while (!result) {
-        const got = await queryFonts(send, nodes);
-        const family = got
-          .flatMap((q) => ("fonts" in q ? q.fonts : []))
-          .find((f) => f.isCustomFont)?.familyName;
-        const threw = got.find((q) => "error" in q);
-        if (family) result = { family };
-        else if (Date.now() - start >= PROBE_WAIT_MS)
-          result = {
-            problem: threw
-              ? `its query threw: ${"error" in threw ? threw.error : ""}`
-              : `no custom font painted it within ${PROBE_WAIT_MS} ms`,
-          };
-        else
-          await page.evaluate(
-            () =>
-              new Promise((r) =>
-                requestAnimationFrame(() => requestAnimationFrame(r))
-              )
-          );
+        const got = await within(queryFonts(send, nodes), deadline);
+        if (got !== LATE) {
+          last = got;
+          const family = got
+            .flatMap((q) => ("fonts" in q ? q.fonts : []))
+            .find((f) => f.isCustomFont)?.familyName;
+          if (family) {
+            result = { family };
+            break;
+          }
+          if ((await within(twoFrames(page), deadline)) !== LATE) {
+            drawn = true;
+            continue;
+          }
+        }
+        // The deadline: the probe's last answer, or what never came.
+        const threw = last?.find((q) => "error" in q);
+        result = {
+          problem: !last
+            ? `its query got no answer within ${PROBE_WAIT_MS} ms`
+            : threw && "error" in threw
+              ? `its query threw: ${threw.error}`
+              : !drawn
+                ? `the page drew no frame within ${PROBE_WAIT_MS} ms`
+                : `no custom font painted it within ${PROBE_WAIT_MS} ms`,
+        };
       }
       probed.set(sha, result);
       pinTrace(
@@ -752,12 +800,12 @@ async function paintedRuns(
               kind: "probe-ready",
               sha256: sha,
               family: result.family,
-              ms: Date.now() - start,
+              ms: msSince(start),
             }
           : {
               kind: "probe-deadline",
               sha256: sha,
-              ms: Date.now() - start,
+              ms: msSince(start),
               problem: result.problem,
             }
       );
@@ -971,7 +1019,7 @@ function watchFonts(ctx: BrowserContext) {
 
 /**
  * Waits, at most FONT_WAIT_MS, for the faces the page is still loading when
- * the font pin starts (STU-873), then for a frame laid out in them. At the
+ * the font pin starts (STU-873) and for a frame laid out in them. At the
  * deadline the pin samples the text as it is painted, and `giveUp` marks the
  * font requests it stopped waiting for.
  */
@@ -981,22 +1029,32 @@ async function fontPinWait(
   giveUp: () => void,
   pin?: FontPin
 ) {
-  const loading = () =>
-    page.evaluate(() => document.fonts.status === "loading");
-  if (!(await loading())) return;
+  const start = performance.now();
+  const deadline = start + FONT_WAIT_MS;
+  const isLoading = () =>
+    within(
+      page.evaluate(() => document.fonts.status === "loading"),
+      deadline
+    );
+  let loading = await isLoading();
+  if (loading === false) return;
   pinTrace(pin, { kind: "font-wait", route, deadline: FONT_WAIT_MS });
-  const start = Date.now();
-  while ((await loading()) && Date.now() - start < FONT_WAIT_MS)
+  while (loading === true) {
     await new Promise((r) => setTimeout(r, 100));
-  if (await loading()) {
-    pinTrace(pin, { kind: "font-deadline", route, ms: Date.now() - start });
-    giveUp();
-    return;
+    loading = await isLoading();
   }
-  pinTrace(pin, { kind: "font-ready", route, ms: Date.now() - start });
-  await page.evaluate(
-    () =>
-      new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+  let problem: string | null = null;
+  if (loading === LATE) {
+    problem = "the page was still loading a font";
+    giveUp();
+  } else if ((await within(twoFrames(page), deadline)) === LATE)
+    problem = "the page drew no frame after its fonts loaded";
+  const ms = msSince(start);
+  pinTrace(
+    pin,
+    problem
+      ? { kind: "font-deadline", route, ms, problem }
+      : { kind: "font-ready", route, ms }
   );
 }
 

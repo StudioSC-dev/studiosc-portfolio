@@ -4308,6 +4308,9 @@ test.describe("fidelity harness", () => {
         expect((waits[1] as { ms: number }).ms).toBeGreaterThanOrEqual(
           FONT_WAIT_MS
         );
+        expect(waits[1]).toMatchObject({
+          problem: "the page was still loading a font",
+        });
         expect(result.checked).toEqual(["fx/opener default 1440 light"]);
         expectFailure(
           result.failures,
@@ -4404,6 +4407,151 @@ test.describe("fidelity harness", () => {
         stuck.release();
         await gate.close();
         await stuck.close();
+        await proxy.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("a held reply or frame ends the wait at its deadline", async ({
+      browser,
+    }) => {
+      chromiumOnly();
+      test.setTimeout(10 * 60_000);
+      const cut = readFileSync(path.join(ROOT, PLEX_CUT));
+      const proxy = await withFiles(server.url, { [CUT_URL]: cut });
+      const rows = ["fx/opener"];
+      const dir = await plexCanvas(
+        browser,
+        server,
+        proxy.url,
+        inCut(rows),
+        rows
+      );
+      // Past a deadline by this much, a wait is not bounded by it.
+      const SLACK = 2_000;
+      const check = async (
+        url: string,
+        drift: Drift,
+        cdp?: FontPin["cdp"],
+        trace?: (e: FontPinEvent) => void
+      ) => {
+        const events: FontPinEvent[] = [];
+        let timer: NodeJS.Timeout | undefined;
+        const result = await Promise.race([
+          plexRun(browser, server, url, dir, drift, rows, [fixtureD16()], [], {
+            trace: (e) => {
+              events.push(e);
+              trace?.(e);
+            },
+            cdp,
+          }),
+          new Promise<null>((r) => {
+            timer = setTimeout(r, 60_000, null);
+          }),
+        ]);
+        clearTimeout(timer);
+        expect(result, "the check ended within 60 s").not.toBeNull();
+        return { events, failures: plexFailures(result!.failures) };
+      };
+      /** The probe ran out of time for `problem`, and every run says so. */
+      const expectNoProbe = (
+        got: { events: FontPinEvent[]; failures: Failure[] },
+        problem: string
+      ) => {
+        const ended = got.events.filter((e) => e.kind.startsWith("probe-"));
+        expect(ended).toEqual([
+          expect.objectContaining({ kind: "probe-deadline", problem }),
+        ]);
+        const { ms } = ended[0] as { ms: number };
+        expect(ms).toBeGreaterThanOrEqual(PROBE_WAIT_MS);
+        expect(ms).toBeLessThan(PROBE_WAIT_MS + SLACK);
+        const at = `the signed file's probe named no face: ${problem}`;
+        expect(
+          got.failures.map((f) => ({ expected: f.expected, actual: f.actual }))
+        ).toEqual(
+          ["We build fixtures.", "A page made to be measured, with one of"].map(
+            (text) => ({
+              expected: "painted by the signed file",
+              actual: `${at}: "${text}"`,
+            })
+          )
+        );
+      };
+      // The page draws no frame once what `method` starts is done, though it
+      // still holds the callbacks.
+      const noFramesAfter = (method: string, done = "out") => `(() => {
+        const f = window.__fidelity;
+        const own = f.${method};
+        const waiting = (window.framesHeld = []);
+        f.${method} = function (spec) {
+          const out = own.call(this, spec);
+          void Promise.resolve(${done}).then(() => {
+            window.requestAnimationFrame = (frame) => waiting.push(frame);
+          });
+          return out;
+        };
+      })();`;
+      const gate = await heldFont(proxy.url, LATE_URL, cut);
+      try {
+        // The probe's reply comes after the deadline, naming the signed file:
+        // it is not taken.
+        let held = 0;
+        const reply = await check(
+          proxy.url,
+          inCut(rows),
+          async (method, params, send) => {
+            const got = await send(method, params);
+            if (method === "CSS.getPlatformFontsForNode" && !held++)
+              await new Promise((r) => setTimeout(r, PROBE_WAIT_MS + SLACK));
+            return got;
+          }
+        );
+        expectNoProbe(
+          reply,
+          `its query got no answer within ${PROBE_WAIT_MS} ms`
+        );
+
+        // The probe answers empty and the page then draws no frame.
+        const frame = await check(
+          proxy.url,
+          { ...inCut(rows), js: noFramesAfter("fontRuns") },
+          fontFault((id, ids) =>
+            ids.probe.includes(id) ? { fonts: [] } : undefined
+          )
+        );
+        expectNoProbe(
+          frame,
+          `the page drew no frame within ${PROBE_WAIT_MS} ms`
+        );
+
+        // The page's late font loads and the page then draws no frame.
+        const late = lateHeading(rows);
+        const drawn = await check(
+          gate.url,
+          {
+            ...late,
+            js: `${late.js}\n${noFramesAfter("measure", `document.fonts.load('700 16px ${PLEX_BUILT}')`)}`,
+          },
+          undefined,
+          (e) => {
+            if (e.kind === "font-wait")
+              void gate.held(1).then(() => gate.release());
+          }
+        );
+        const waits = drawn.events.filter((e) => e.kind.startsWith("font-"));
+        expect(waits).toEqual([
+          expect.objectContaining({ kind: "font-wait" }),
+          expect.objectContaining({
+            kind: "font-deadline",
+            problem: "the page drew no frame after its fonts loaded",
+          }),
+        ]);
+        const { ms } = waits[1] as { ms: number };
+        expect(ms).toBeGreaterThanOrEqual(FONT_WAIT_MS);
+        expect(ms).toBeLessThan(FONT_WAIT_MS + SLACK);
+      } finally {
+        gate.release();
+        await gate.close();
         await proxy.close();
         rmSync(dir, { recursive: true, force: true });
       }
@@ -12068,6 +12216,10 @@ const STU873_OWNERS: Record<string, { own: string[]; shared: string[] }> = {
       "FontQuery",
       "RunSample",
       "FontOutcome",
+      "LATE",
+      "within",
+      "msSince",
+      "twoFrames",
       "ProbeResult",
       "queryFonts",
       "paintedRuns",
@@ -12091,6 +12243,7 @@ const STU873_OWNERS: Record<string, { own: string[]; shared: string[] }> = {
       "test: a font that answers late is waited for and passes",
       "test: a font that never loads still fails as a fallback",
       "test: only the font given up on may be cancelled at close",
+      "test: a held reply or frame ends the wait at its deadline",
       "test: a missing glyph still fails the font check",
       "test: wrong font bytes still fail the font check",
       "test: font probe failures are reported as five separate outcomes",
