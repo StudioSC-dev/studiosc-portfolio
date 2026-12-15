@@ -1773,7 +1773,12 @@
         }
         return out;
       };
-      const textOf = (el) => norm(shown(el).map((n) => n.data).join(""));
+      const textOf = (el) =>
+        norm(
+          shown(el)
+            .map((n) => n.data)
+            .join("")
+        );
       for (const entry of spec.entries) {
         const want = norm(entry.text);
         const roots = [...document.querySelectorAll(entry.selector)];
@@ -1986,7 +1991,9 @@
      * (keys named as measure names them), its font-family list, weight and
      * style. Each of `spec.probes` (id to URL) paints a line in a face loaded
      * from that URL alone, tagged `probe:<id>`, so the caller can name the
-     * font that file paints.
+     * font that file paints. A probe face loads within `spec.deadline` ms or
+     * is left out; `probes` says how each load went, and the lines are laid
+     * out before this returns.
      */
     async fontRuns(spec) {
       const categories = Object.entries(spec.keys);
@@ -2056,13 +2063,27 @@
             if (own.trim()) tag(el, cs, own);
           }
       }
+      const loads = {};
       for (const [id, url] of Object.entries(spec.probes || {})) {
         const family = `__fidelity_probe_${fontProbes.length}`;
         const face = new FontFace(family, `url("${url}")`);
+        let timer;
         try {
-          await face.load();
-        } catch {
+          await Promise.race([
+            face.load(),
+            new Promise((_, no) => {
+              timer = setTimeout(
+                () => no(new Error(`not loaded in ${spec.deadline} ms`)),
+                spec.deadline
+              );
+            }),
+          ]);
+          loads[id] = "loaded";
+        } catch (e) {
+          loads[id] = String(e && e.message ? e.message : e);
           continue;
+        } finally {
+          clearTimeout(timer);
         }
         document.fonts.add(face);
         const el = document.createElement("span");
@@ -2072,7 +2093,9 @@
         document.body.append(el);
         fontProbes.push({ face, el });
       }
-      return runs;
+      // Laid out now: a line Chromium has not laid out reports no font.
+      for (const { el } of fontProbes) el.getBoundingClientRect();
+      return { runs, probes: loads };
     },
 
     /** Removes fontRuns' tags, probe lines and probe faces. */
