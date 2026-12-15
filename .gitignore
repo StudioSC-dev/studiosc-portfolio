@@ -49,3 +49,5 @@ HANDOFF.md
 
 # board runtime cache (boards:regen)
 .cache/
+/playwright-report/
+/test-results/

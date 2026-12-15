@@ -12,3 +12,5 @@ docs/boards
 e2e/fixtures/fidelity/canvas
 e2e/fixtures/fidelity/site
 e2e/fixtures/fidelity/runtime
+/playwright-report/
+/test-results/

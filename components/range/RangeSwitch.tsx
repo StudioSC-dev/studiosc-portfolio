@@ -169,7 +169,12 @@ export function RangeTab({
   );
 }
 
-/** One plate. Every plate is server HTML; the unpicked ones are `hidden`. */
+/**
+ * One plate. Every plate is server HTML; the unpicked ones are `hidden` and
+ * `inert`. globals.css keeps a hidden plate in layout, unseen, so the stage
+ * holds the tallest plate's height. Only the picked plate plays the entrance,
+ * so each pick starts it afresh.
+ */
 export function RangeSlide({
   index,
   label,
@@ -185,17 +190,19 @@ export function RangeSlide({
   children: ReactNode;
 }) {
   const { index: picked, moved } = useRange();
+  const shown = picked === index;
   return (
     <div
       role="group"
       aria-roledescription="slide"
       aria-label={label}
       data-board-section={section}
-      hidden={picked !== index}
+      hidden={!shown}
+      inert={!shown}
       data-motion=""
       className={className}
       style={after(
-        moved,
+        shown ? moved : null,
         `${moved === "prev" ? "plate-from-left" : "plate-from-right"} 240ms ease-out both`
       )}
     >

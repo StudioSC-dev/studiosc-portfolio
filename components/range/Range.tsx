@@ -217,14 +217,15 @@ export async function Range() {
         className={`mt-4 px-4 md:mt-0 md:px-0 md:animate-[stage-in_640ms_cubic-bezier(0.2,0.7,0.2,1)_220ms_both] ${STAGE_COLUMNS}`}
       >
         <Peek side="prev" shown={shown} />
-        <div className="min-w-0">
+        {/* Every plate shares one cell, so the stage is as tall as the tallest. */}
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)]">
           {shown.map((item, i) => (
             <RangeSlide
               key={item.category.id}
               index={i}
               section={`home/plate-${item.category.id}`}
               label={`${i + 1} of ${count}: ${item.category.tab}, ${item.name}${item.category.plate.kind === "lab" ? " [Lab demo]" : ""}`}
-              className={PLATE}
+              className={`col-start-1 row-start-1 ${PLATE}`}
             >
               <Plate
                 category={item.category}

@@ -441,6 +441,129 @@ async function leftEdges(page: Page, phone: boolean) {
   }, phone);
 }
 
+/** How long the geometry wait may take, font loading and sampling together. */
+const GEOMETRY_DEADLINE_MS = 10_000;
+
+/**
+ * Waits until the boxes leftEdges measures (header anchor, first visible
+ * heading, footer line) hold still: after document.fonts.ready, all three
+ * match on two consecutive animation frames. Any movement starts the count
+ * again. One deadline, started when the wait begins, covers fonts and
+ * sampling; past it the wait rejects and says what it was waiting on.
+ * Resolves with the page's clock at the frame the boxes settled.
+ */
+async function waitForStableGeometry(
+  page: Page,
+  phone: boolean,
+  deadlineMs = GEOMETRY_DEADLINE_MS
+): Promise<number> {
+  return page.evaluate(
+    async ({ isPhone, deadline }) => {
+      const visible = (el: Element) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const boxes = () => {
+        const header = document.querySelector(
+          '[data-board-section="chrome/header"]'
+        );
+        const anchor = !header
+          ? null
+          : isPhone
+            ? [...header.querySelectorAll("button")].find(
+                (b) =>
+                  visible(b) &&
+                  /theme$/.test(b.getAttribute("aria-label") ?? "")
+              )
+            : header.querySelector('a[aria-label="StudioSC, home"]');
+        const found: [string, Element | null | undefined][] = [
+          ["header", anchor],
+          [
+            "heading",
+            [
+              ...document.querySelectorAll(
+                "main h1, main h2, main h3, main h4"
+              ),
+            ].find(visible),
+          ],
+          [
+            "footer",
+            document.querySelector('[data-board-section="chrome/footer"] p'),
+          ],
+        ];
+        const missing = found.filter(([, el]) => !el).map(([name]) => name);
+        if (missing.length) return { missing, key: "" };
+        return {
+          missing,
+          key: JSON.stringify(
+            found.map(([, el]) => {
+              const r = el!.getBoundingClientRect();
+              return [r.left, r.top, r.width, r.height];
+            })
+          ),
+        };
+      };
+      let waitingOn = "fonts still loading";
+      let timer = 0;
+      const late = new Promise<never>((_, reject) => {
+        timer = window.setTimeout(
+          () =>
+            reject(
+              new Error(`geometry not ready after ${deadline}ms: ${waitingOn}`)
+            ),
+          deadline
+        );
+      });
+      const frame = () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      try {
+        await Promise.race([document.fonts.ready, late]);
+        waitingOn = "no frame sampled yet";
+        let last: string | null = null;
+        for (;;) {
+          await Promise.race([frame(), late]);
+          const now = boxes();
+          if (now.missing.length) {
+            last = null;
+            waitingOn = `missing: ${now.missing.join(", ")}`;
+            continue;
+          }
+          if (now.key === last) return performance.now();
+          last = now.key;
+          waitingOn = "still moving";
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    { isPhone: phone, deadline: deadlineMs }
+  );
+}
+
+/** Opens a route for "one left edge": no networkidle, then the geometry wait. */
+async function openStill(page: Page, route: string, phone: boolean) {
+  await stubVercelInsights(page);
+  const response = await page.goto(route);
+  await waitForStableGeometry(page, phone);
+  return response;
+}
+
+/** The "one left edge" check: heading and footer within 1px of the header. */
+function expectOneLeftEdge(
+  edges: Awaited<ReturnType<typeof leftEdges>>,
+  at: string
+) {
+  expect(Number.isFinite(edges.header), `${at}: header`).toBe(true);
+  expect(
+    Math.abs(edges.heading - edges.header),
+    `${at}: heading`
+  ).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(edges.footer - edges.header),
+    `${at}: footer`
+  ).toBeLessThanOrEqual(1);
+}
+
 /** Every file under `dir`, repo-relative. */
 function filesUnder(dir: string): string[] {
   const out: string[] = [];
@@ -1424,18 +1547,10 @@ test.describe("chrome", () => {
     for (const route of ["/", "/work"]) {
       for (const viewport of [DESKTOP, PHONE]) {
         await page.setViewportSize(viewport);
-        await open(page, route);
+        await openStill(page, route, viewport === PHONE);
         const edges = await leftEdges(page, viewport === PHONE);
         const at = `${route} at ${viewport.width}`;
-        expect(Number.isFinite(edges.header), `${at}: header`).toBe(true);
-        expect(
-          Math.abs(edges.heading - edges.header),
-          `${at}: heading`
-        ).toBeLessThanOrEqual(1);
-        expect(
-          Math.abs(edges.footer - edges.header),
-          `${at}: footer`
-        ).toBeLessThanOrEqual(1);
+        expectOneLeftEdge(edges, at);
       }
     }
   });
@@ -2130,6 +2245,521 @@ test.describe("chrome", () => {
           git(["diff", "-U0", fork, head, "--", file])
         )
       );
+    expect(stray).toEqual([]);
+  });
+});
+
+/** The commit STU-886 starts from: its "one left edge" is the reference. */
+const LEFT_EDGE_BASE = "91bb4ac";
+
+const parseSpec = (source: string) =>
+  ts.createSourceFile(
+    SPEC_FILE,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS
+  );
+
+/** A node as its tokens, so layout and trailing commas do not count. */
+function shape(node: ts.Node, sf: ts.SourceFile): string {
+  const kids = node.getChildren(sf);
+  if (!kids.length) return node.getText(sf);
+  return kids
+    .filter(
+      (kid, i) =>
+        !(
+          node.kind === ts.SyntaxKind.SyntaxList &&
+          kid.kind === ts.SyntaxKind.CommaToken &&
+          i === kids.length - 1
+        )
+    )
+    .map((kid) => shape(kid, sf))
+    .join(" ");
+}
+
+/** Every `test("<title>", ...)` call under `root`. */
+function testCalls(root: ts.Node, title: string): ts.CallExpression[] {
+  const out: ts.CallExpression[] = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "test" &&
+      node.arguments.length >= 2 &&
+      ts.isStringLiteral(node.arguments[0]) &&
+      node.arguments[0].text === title
+    ) {
+      out.push(node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+  return out;
+}
+
+/** The body of the one test named `title`. */
+function testBody(sf: ts.SourceFile, title: string): ts.Block {
+  const calls = testCalls(sf, title);
+  expect(calls, `one test named "${title}"`).toHaveLength(1);
+  const fn = calls[0].arguments[calls[0].arguments.length - 1];
+  if (
+    !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) ||
+    !ts.isBlock(fn.body)
+  ) {
+    throw new Error(`"${title}" has no function body`);
+  }
+  return fn.body;
+}
+
+/** Whether an expression is an `expect(...)` chain, awaited or not. */
+function isAssertion(expression: ts.Expression): boolean {
+  let e: ts.Expression = expression;
+  if (ts.isAwaitExpression(e)) e = e.expression;
+  while (ts.isCallExpression(e) || ts.isPropertyAccessExpression(e)) {
+    e = e.expression;
+  }
+  return ts.isIdentifier(e) && e.text === "expect";
+}
+
+/**
+ * The assertions a test makes, in source order: its own `expect(...)`
+ * statements and those of the file's functions it calls.
+ */
+function assertionsOf(source: string, title: string): string[] {
+  const sf = parseSpec(source);
+  const functions = new Map<string, ts.Block>();
+  for (const s of sf.statements) {
+    if (ts.isFunctionDeclaration(s) && s.name && s.body) {
+      functions.set(s.name.text, s.body);
+    }
+  }
+  const out: string[] = [];
+  const entered = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isExpressionStatement(node) && isAssertion(node.expression)) {
+      out.push(shape(node.expression, sf));
+      return;
+    }
+    ts.forEachChild(node, visit);
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+      const name = node.expression.text;
+      const body = functions.get(name);
+      if (body && !entered.has(name)) {
+        entered.add(name);
+        visit(body);
+      }
+    }
+  };
+  visit(testBody(sf, title));
+  return out;
+}
+
+test.describe("chrome", () => {
+  test("a planted left-edge misalignment still fails the one left edge check", async ({
+    page,
+  }, testInfo) => {
+    chromiumOnly(testInfo.project.name);
+    await page.setViewportSize(DESKTOP);
+    const at = `/ at ${DESKTOP.width}`;
+    await openStill(page, "/", false);
+    expectOneLeftEdge(await leftEdges(page, false), at);
+
+    for (const target of ["heading", "footer"] as const) {
+      await openStill(page, "/", false);
+      // Shift the element leftEdges reads by 3px, then let it settle.
+      await page.evaluate((which) => {
+        const el =
+          which === "heading"
+            ? [
+                ...document.querySelectorAll(
+                  "main h1, main h2, main h3, main h4"
+                ),
+              ].find((h) => {
+                const r = h.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+              })
+            : document.querySelector('[data-board-section="chrome/footer"] p');
+        (el as HTMLElement).style.translate = "3px 0";
+      }, target);
+      await waitForStableGeometry(page, false);
+      const edges = await leftEdges(page, false);
+      expect(
+        Math.abs(edges[target] - edges.header),
+        `${target}: planted`
+      ).toBeGreaterThan(1);
+      let failure = "";
+      try {
+        expectOneLeftEdge(edges, at);
+      } catch (e) {
+        failure = e instanceof Error ? e.message : String(e);
+      }
+      expect(failure, `${target}: the check fails`).toContain(
+        `${at}: ${target}`
+      );
+    }
+  });
+
+  test("the geometry wait only returns once the header, heading and footer boxes hold still for two frames", async ({
+    page,
+  }, testInfo) => {
+    chromiumOnly(testInfo.project.name);
+    await page.setViewportSize(DESKTOP);
+
+    interface Rig {
+      __releaseFonts: () => void;
+      __releasedAt: number;
+      __mover: number;
+      __lastMove: number;
+    }
+    /** Replaces document.fonts.ready with a promise the test releases. */
+    const holdFonts = (releaseAfterMs: number | null) =>
+      page.evaluate((after) => {
+        const w = window as unknown as Rig;
+        let release = () => {};
+        const held = new Promise<FontFaceSet>((resolve) => {
+          release = () => resolve(document.fonts);
+        });
+        Object.defineProperty(document.fonts, "ready", {
+          configurable: true,
+          get: () => held,
+        });
+        w.__releaseFonts = () => {
+          w.__releasedAt = performance.now();
+          release();
+        };
+        if (after !== null) setTimeout(w.__releaseFonts, after);
+      }, releaseAfterMs);
+    const releaseFonts = () =>
+      page.evaluate(() => (window as unknown as Rig).__releaseFonts());
+    /** Moves the measured heading by 1px on every frame until stopped. */
+    const startMoving = () =>
+      page.evaluate(() => {
+        const w = window as unknown as Rig;
+        const heading = [
+          ...document.querySelectorAll("main h1, main h2, main h3, main h4"),
+        ].find((h) => {
+          const r = h.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        }) as HTMLElement;
+        let step = 0;
+        const move = () => {
+          step += 1;
+          heading.style.translate = `${step % 2}px 0`;
+          w.__lastMove = performance.now();
+          w.__mover = requestAnimationFrame(move);
+        };
+        w.__mover = requestAnimationFrame(move);
+      });
+    const stopMoving = () =>
+      page.evaluate(() => {
+        const w = window as unknown as Rig;
+        cancelAnimationFrame(w.__mover);
+        return w.__lastMove;
+      });
+    /** Some frames of page time, so a wait that should be pending is. */
+    const frames = (n: number) =>
+      page.evaluate(async (count) => {
+        for (let i = 0; i < count; i += 1) {
+          await new Promise((r) => requestAnimationFrame(r));
+        }
+      }, n);
+    const rejection = async (deadline: number) => {
+      const started = Date.now();
+      const message = await waitForStableGeometry(page, false, deadline).then(
+        () => "resolved",
+        (e: unknown) => (e instanceof Error ? e.message : String(e))
+      );
+      return { message, elapsed: Date.now() - started };
+    };
+
+    // Pending while fonts load, though the boxes are still; settles after.
+    await openStill(page, "/", false);
+    await holdFonts(null);
+    const afterFonts = waitForStableGeometry(page, false, 20_000);
+    await frames(20);
+    await releaseFonts();
+    const fontsSettled = await afterFonts;
+    const releasedAt = await page.evaluate(
+      () => (window as unknown as Rig).__releasedAt
+    );
+    expect(fontsSettled, "settles only after fonts are ready").toBeGreaterThan(
+      releasedAt
+    );
+
+    // Pending while the heading moves every frame; each move restarts the
+    // count, so it settles only after the last move.
+    await openStill(page, "/", false);
+    await startMoving();
+    const afterMoves = waitForStableGeometry(page, false, 20_000);
+    await frames(20);
+    const lastMove = await stopMoving();
+    expect(
+      await afterMoves,
+      "settles only after the last move"
+    ).toBeGreaterThan(lastMove);
+
+    // A controlled deadline: each way of never settling rejects at it.
+    const deadline = 1_500;
+    await openStill(page, "/", false);
+    await holdFonts(null);
+    const fonts = await rejection(deadline);
+    expect(fonts.message).toContain(
+      `geometry not ready after ${deadline}ms: fonts still loading`
+    );
+    expect(fonts.elapsed).toBeGreaterThanOrEqual(deadline - 20);
+
+    await openStill(page, "/", false);
+    await page.evaluate(() =>
+      document
+        .querySelectorAll('[data-board-section="chrome/footer"] p')
+        .forEach((p) => p.remove())
+    );
+    const missing = await rejection(deadline);
+    expect(missing.message).toContain(
+      `geometry not ready after ${deadline}ms: missing: footer`
+    );
+    expect(missing.elapsed).toBeGreaterThanOrEqual(deadline - 20);
+
+    await openStill(page, "/", false);
+    await startMoving();
+    const moving = await rejection(deadline);
+    expect(moving.message).toContain(
+      `geometry not ready after ${deadline}ms: still moving`
+    );
+    expect(moving.elapsed).toBeGreaterThanOrEqual(deadline - 20);
+    await stopMoving();
+
+    // One deadline from the start covers fonts and sampling together: fonts
+    // that take 1s leave only the rest of the deadline for the boxes.
+    await openStill(page, "/", false);
+    await holdFonts(1_000);
+    await startMoving();
+    const both = await rejection(deadline);
+    expect(both.message).toContain(
+      `geometry not ready after ${deadline}ms: still moving`
+    );
+    expect(both.elapsed).toBeGreaterThanOrEqual(deadline - 20);
+    expect(both.elapsed, "no second deadline after fonts").toBeLessThan(
+      1_000 + deadline
+    );
+    await stopMoving();
+  });
+
+  test("left-edge assertions match the base", async ({}, testInfo) => {
+    chromiumOnly(testInfo.project.name);
+
+    // The comparison ignores layout and catches a changed tolerance.
+    const one = [
+      'test("t", () => {',
+      "  expect(Math.abs(a - b), `${at}: x`).toBeLessThanOrEqual(1);",
+      "});",
+    ].join("\n");
+    const rewrapped = [
+      'test("t", () => {',
+      "  expect(",
+      "    Math.abs(a - b),",
+      "    `${at}: x`,",
+      "  ).toBeLessThanOrEqual(1);",
+      "});",
+    ].join("\n");
+    expect(assertionsOf(rewrapped, "t")).toEqual(assertionsOf(one, "t"));
+    expect(assertionsOf(one.replace("(1)", "(2)"), "t")).not.toEqual(
+      assertionsOf(one, "t")
+    );
+
+    const base = assertionsOf(
+      git(["show", `${LEFT_EDGE_BASE}:${SPEC_FILE}`]),
+      "one left edge"
+    );
+    expect(base).toHaveLength(3);
+    expect(
+      assertionsOf(
+        readFileSync(path.join(ROOT, SPEC_FILE), "utf8"),
+        "one left edge"
+      )
+    ).toEqual(base);
+  });
+
+  test("left-edge readiness changes stay within scope", async ({}, testInfo) => {
+    chromiumOnly(testInfo.project.name);
+    test.skip(
+      !process.env.LEFT_EDGE_SCOPE_AUDIT,
+      "set LEFT_EDGE_SCOPE_AUDIT=1 to judge STU-886's own patch"
+    );
+    const head = git(["rev-parse", "HEAD"]).trim();
+    testInfo.annotations.push({ type: "audited commit", description: head });
+    // The spec under test is the checked-out commit's, and it is the only
+    // file the patch changes.
+    expect(git(["diff", "--name-only", "HEAD", "--", SPEC_FILE])).toBe("");
+    expect(
+      git(["diff", "--name-only", LEFT_EDGE_BASE, head])
+        .split("\n")
+        .filter(Boolean)
+    ).toEqual([SPEC_FILE]);
+
+    const baseSource = git(["show", `${LEFT_EDGE_BASE}:${SPEC_FILE}`]);
+    const headSource = git(["show", `${head}:${SPEC_FILE}`]);
+    const base = parseSpec(baseSource);
+    const mine = parseSpec(headSource);
+    const stmt = (code: string) => {
+      const sf = parseSpec(code);
+      return shape(sf.statements[0], sf);
+    };
+
+    // "one left edge": the same test, routes and viewports, with the
+    // networkidle navigation swapped for openStill and the three assertions
+    // for the shared check that holds them.
+    const [baseTest] = testCalls(base, "one left edge");
+    const [headTest] = testCalls(mine, "one left edge");
+    const innerLoop = (sf: ts.SourceFile) => {
+      const outer = testBody(sf, "one left edge").statements.find(
+        ts.isForOfStatement
+      );
+      const outerBody = outer?.statement;
+      const inner =
+        outerBody && ts.isBlock(outerBody)
+          ? outerBody.statements.find(ts.isForOfStatement)
+          : undefined;
+      if (!inner || !ts.isBlock(inner.statement)) {
+        throw new Error("one left edge: no route and viewport loops");
+      }
+      return inner.statement;
+    };
+    const baseInner = innerLoop(base);
+    const navigation = stmt("await open(page, route);");
+    const swapped: string[] = [];
+    let checkPlaced = false;
+    for (const s of baseInner.statements) {
+      if (shape(s, base) === navigation) {
+        swapped.push(stmt("await openStill(page, route, viewport === PHONE);"));
+      } else if (ts.isExpressionStatement(s) && isAssertion(s.expression)) {
+        if (!checkPlaced) swapped.push(stmt("expectOneLeftEdge(edges, at);"));
+        checkPlaced = true;
+      } else {
+        swapped.push(shape(s, base));
+      }
+    }
+    expect(swapped, "base navigates with open()").toContain(
+      stmt("await openStill(page, route, viewport === PHONE);")
+    );
+    const expectedTest = shape(baseTest, base).replace(
+      shape(baseInner, base),
+      `{ ${swapped.join(" ")} }`
+    );
+    expect(shape(headTest, mine)).toBe(expectedTest);
+    expect(assertionsOf(headSource, "one left edge")).toEqual(
+      assertionsOf(baseSource, "one left edge")
+    );
+
+    // Its navigation awaits the geometry wait after loading, never
+    // networkidle, and that wait is the one the geometry test exercises.
+    const declared = (sf: ts.SourceFile, name: string) =>
+      sf.statements.find(
+        (s): s is ts.FunctionDeclaration =>
+          ts.isFunctionDeclaration(s) && s.name?.text === name
+      );
+    const openStillBody = declared(mine, "openStill")?.body;
+    if (!openStillBody) throw new Error("no openStill");
+    const steps = openStillBody.statements.map((s) => shape(s, mine));
+    const loads = steps.indexOf(
+      stmt("const response = await page.goto(route);")
+    );
+    const waits = steps.indexOf(
+      stmt("await waitForStableGeometry(page, phone);")
+    );
+    expect(loads).toBeGreaterThanOrEqual(0);
+    expect(waits).toBeGreaterThan(loads);
+    for (const name of ["openStill", "waitForStableGeometry"]) {
+      const text = declared(mine, name)?.getText(mine) ?? "";
+      expect(text, name).not.toMatch(/networkidle|waitForLoadState/);
+    }
+    expect(
+      testBody(
+        mine,
+        "the geometry wait only returns once the header, heading and footer boxes hold still for two frames"
+      ).getText(mine),
+      "the geometry test exercises the same wait"
+    ).toContain("waitForStableGeometry(");
+
+    // Everything else in the base is still there, unchanged: open() for
+    // other callers, leftEdges' targets, the viewports and every other test.
+    const holder = (sf: ts.SourceFile) =>
+      sf.statements.find((s) => testCalls(s, "one left edge").length > 0);
+    const baseHolder = holder(base)!;
+    const headHolder = holder(mine)!;
+    expect(shape(headHolder, mine)).toBe(
+      shape(baseHolder, base).replace(shape(baseTest, base), expectedTest)
+    );
+    const rest = mine.statements.filter((s) => s !== headHolder);
+    const restShapes = rest.map((s) => shape(s, mine));
+    const kept = new Set<number>();
+    for (const s of base.statements) {
+      if (s === baseHolder) continue;
+      const want = shape(s, base);
+      const i = restShapes.findIndex((h, at) => h === want && !kept.has(at));
+      expect(i, `kept: ${s.getText(base).slice(0, 80)}`).toBeGreaterThanOrEqual(
+        0
+      );
+      kept.add(i);
+    }
+
+    // What is new: the readiness helpers and this ticket's checks only.
+    const helpers = [
+      "GEOMETRY_DEADLINE_MS",
+      "waitForStableGeometry",
+      "openStill",
+      "expectOneLeftEdge",
+      "LEFT_EDGE_BASE",
+      "parseSpec",
+      "shape",
+      "testCalls",
+      "testBody",
+      "isAssertion",
+      "assertionsOf",
+    ];
+    const checks = [
+      "a planted left-edge misalignment still fails the one left edge check",
+      "the geometry wait only returns once the header, heading and footer boxes hold still for two frames",
+      "left-edge assertions match the base",
+      "left-edge readiness changes stay within scope",
+    ];
+    const stray: string[] = [];
+    for (const s of rest.filter((_, i) => !kept.has(i))) {
+      if (ts.isFunctionDeclaration(s) && helpers.includes(s.name?.text ?? "")) {
+        continue;
+      }
+      if (
+        ts.isVariableStatement(s) &&
+        s.declarationList.declarations.every(
+          (d) => ts.isIdentifier(d.name) && helpers.includes(d.name.text)
+        )
+      ) {
+        continue;
+      }
+      const call = ts.isExpressionStatement(s) ? s.expression : undefined;
+      const fn =
+        call &&
+        ts.isCallExpression(call) &&
+        shape(call.expression, mine) === "test . describe"
+          ? call.arguments[1]
+          : undefined;
+      if (
+        fn &&
+        (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) &&
+        ts.isBlock(fn.body) &&
+        fn.body.statements.every((t) => {
+          const c = ts.isExpressionStatement(t) ? t.expression : undefined;
+          if (!c || !ts.isCallExpression(c)) return false;
+          if (shape(c.expression, mine) !== "test") return false;
+          const [title] = c.arguments;
+          return ts.isStringLiteral(title) && checks.includes(title.text);
+        })
+      ) {
+        continue;
+      }
+      stray.push(s.getText(mine).slice(0, 80));
+    }
     expect(stray).toEqual([]);
   });
 });
