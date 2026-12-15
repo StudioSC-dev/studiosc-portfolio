@@ -28,6 +28,11 @@ import { RANGE_CATEGORIES } from "../content/range";
 import { checkSite } from "../scripts/boards/check";
 import { describe as describeFailure } from "../scripts/boards/compare";
 import type { Sections } from "../scripts/boards/model";
+import {
+  isAccepted,
+  parseDeviations,
+  type Deviation,
+} from "../scripts/boards/model";
 import { rowStates } from "../scripts/boards/plan";
 import { checkImage } from "../scripts/image-metadata";
 import { buildVariants, type ManifestEntry } from "../scripts/image-variants";
@@ -3209,3 +3214,833 @@ test("oversized keeps its checks for ordinary and unmatched requests", async ({}
     )
   ).toEqual(over);
 });
+
+// STU-908 begin
+// ---------------------------------------------------------------------------
+// STU-908: the two panels' action rows and link rows share one top edge.
+
+/** Every number below is one panel's, read in the page (CSS px). */
+interface PanelRows {
+  id: string;
+  top: number;
+  bottom: number;
+  actionTop: number;
+  actionBottom: number;
+  linkTop: number;
+  linkBottom: number;
+  /** The buttons sit on more than one line. */
+  wraps: boolean;
+  /** Between the first two buttons: down when wrapped, across when not. */
+  buttonGap: number;
+}
+
+interface PeopleRows {
+  panels: [PanelRows, PanelRows];
+  rule: { top: number; bottom: number; insetLeft: number; insetRight: number };
+  frameHeight: number;
+  sectionHeight: number;
+  /** The next section's top, from the document's top. */
+  nextTop: number;
+}
+
+/** Reads the people section. The rows are found by their links, so the same read serves any markup. */
+async function readPeople(page: Page): Promise<PeopleRows> {
+  await page.evaluate(() => document.fonts.ready);
+  return page.evaluate(() => {
+    const section = document.querySelector<HTMLElement>("section#people")!;
+    const frame = section.querySelector<HTMLElement>(
+      ":scope > div:has(> article)"
+    )!;
+    const rect = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return {
+        top: r.top + scrollY,
+        bottom: r.bottom + scrollY,
+        left: r.left,
+        right: r.right,
+      };
+    };
+    const panel = (article: Element): PanelRows => {
+      const mail = article.querySelector('a[href^="mailto:"]')!;
+      const actions = mail.parentElement!;
+      const buttons = [...actions.children].map(rect);
+      const links = article.querySelector(
+        'a[href*="linkedin.com"]'
+      )!.parentElement!;
+      const a = rect(article);
+      const wraps = buttons.some((b) => b.top !== buttons[0].top);
+      const gap =
+        buttons.length < 2
+          ? 0
+          : wraps
+            ? buttons[1].top - buttons[0].bottom
+            : buttons[1].left - buttons[0].right;
+      return {
+        id: article.id,
+        top: a.top,
+        bottom: a.bottom,
+        actionTop: rect(actions).top,
+        actionBottom: rect(actions).bottom,
+        linkTop: rect(links).top,
+        linkBottom: rect(links).bottom,
+        wraps,
+        buttonGap: gap,
+      };
+    };
+    const [one, two] = [...frame.querySelectorAll(":scope > article")];
+    const rule = rect(frame.children[1]);
+    const box = frame.getBoundingClientRect();
+    const ruleBox = frame.children[1].getBoundingClientRect();
+    return {
+      panels: [panel(one), panel(two)] as [PanelRows, PanelRows],
+      rule: {
+        top: rule.top,
+        bottom: rule.bottom,
+        insetLeft: ruleBox.left - box.left,
+        insetRight: box.right - ruleBox.right,
+      },
+      frameHeight: rect(frame).bottom - rect(frame).top,
+      sectionHeight: rect(section).bottom - rect(section).top,
+      nextTop: rect(section.nextElementSibling!).top,
+    };
+  });
+}
+
+type Theme = "light" | "dark";
+const THEMES: Theme[] = ["light", "dark"];
+
+/** The faces a panel's text asks for that the page has not loaded. */
+function missingFaces(
+  loaded: string[],
+  panels: { id: string; used: string[] }[]
+): string[] {
+  return panels.flatMap((p) =>
+    p.used.filter((f) => !loaded.includes(f)).map((f) => `${p.id}: ${f}`)
+  );
+}
+
+/** A settled page in its own context, so the theme and motion setting are the same on every build. */
+async function openPeople(
+  browser: Browser,
+  origin: string,
+  route: string,
+  width: number,
+  theme: Theme
+) {
+  const context = await browser.newContext({
+    viewport: { width, height: 900 },
+    baseURL: origin,
+    colorScheme: theme,
+    reducedMotion: "reduce",
+  });
+  const page = await context.newPage();
+  await stubVercelInsights(page);
+  await page.goto(route);
+  await page.waitForLoadState("networkidle");
+  // The theme asked for is the theme applied, and the faces that set the
+  // panels' wrapping (the name, the pitch and the buttons) are loaded.
+  const state = await page.evaluate(async () => {
+    await document.fonts.ready;
+    const loaded = [...document.fonts]
+      .filter((f) => f.status === "loaded")
+      .map((f) => f.family.replace(/["']/g, ""));
+    const first = (el: Element) =>
+      getComputedStyle(el).fontFamily.split(",")[0].trim().replace(/["']/g, "");
+    const panels = [...document.querySelectorAll("section#people article")].map(
+      (article) => ({
+        id: article.id,
+        used: [
+          article.querySelector("h3")!,
+          article.querySelector(":scope > p")!,
+          ...article.querySelector('a[href^="mailto:"]')!.parentElement!
+            .children,
+        ].map(first),
+      })
+    );
+    return { theme: document.documentElement.dataset.theme, loaded, panels };
+  });
+  const at = `${route} at ${width} in ${theme}`;
+  expect(state.theme, `${at}: applied theme`).toBe(theme);
+  expect(state.panels.length, `${at}: both panels`).toBe(2);
+  expect(missingFaces(state.loaded, state.panels), `${at}: faces`).toEqual([]);
+  return { page, close: () => context.close() };
+}
+
+/** What a panel's rows show that the move must not change. */
+const shape = (p: PanelRows) => ({
+  wraps: p.wraps,
+  buttonGap: p.buttonGap,
+  actionToLink: p.linkTop - p.actionBottom,
+  linkToBottom: p.bottom - p.linkBottom,
+});
+
+const withinOne = (a: number, b: number) => Math.abs(a - b) <= 1;
+
+/**
+ * What 91bb4ac drew, before the rows were pinned to the panels' bottoms. Read
+ * with readPeople on a build of that commit (git archive, npm run build,
+ * next start) in Chromium, reduced motion, web fonts loaded, a 900 px tall
+ * viewport. `/` and `/about`, light and dark, gave the same numbers, so one
+ * table serves all four. Panels are [Seth, Christine].
+ */
+const AT_91BB4AC = {
+  1440: {
+    panels: [
+      { wraps: false, buttonGap: 12, actionToLink: 16, linkToBottom: 90 },
+      { wraps: false, buttonGap: 12, actionToLink: 16, linkToBottom: 40 },
+    ],
+    frameHeight: 648,
+    sectionHeight: 840,
+  },
+  920: {
+    panels: [
+      { wraps: false, buttonGap: 12, actionToLink: 16, linkToBottom: 208 },
+      { wraps: true, buttonGap: 12, actionToLink: 16, linkToBottom: 40 },
+    ],
+    frameHeight: 900,
+    sectionHeight: 1092,
+  },
+  820: {
+    panels: [
+      { wraps: true, buttonGap: 12, actionToLink: 16, linkToBottom: 84 },
+      { wraps: true, buttonGap: 12, actionToLink: 16, linkToBottom: 40 },
+    ],
+    frameHeight: 900,
+    sectionHeight: 1092,
+  },
+} as const;
+/** The distance of the lower link row to its panel's bottom, at every desktop width. */
+const LOWER_LINK_TO_BOTTOM = 40;
+
+/** The phone layout at 91bb4ac, from the same read. */
+const PHONE_91BB4AC = {
+  order: ["seth", "christine"],
+  /** Action and link rows' tops from their panel's top. */
+  actionFromTop: [666, 690],
+  linkFromTop: [778, 802],
+  panelHeight: [826, 850],
+  /** Gaps from the first panel to the rule and from the rule to the second. */
+  ruleAbove: 0,
+  ruleBelow: 0,
+  ruleHeight: 1,
+  ruleInset: [17, 17],
+  frameHeight: 1679,
+  sectionHeight: 1823,
+};
+
+const TITLE_ALIGN = "action and link rows share one top edge";
+const TITLE_STACKED = "stacked panel order and spacing stay unchanged";
+const TITLE_SCOPE = "two-of-us alignment stays within scope";
+
+test("action and link rows share one top edge", async ({
+  browser,
+}, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(900_000);
+  const origin = String(testInfo.project.use.baseURL);
+  for (const route of ROUTES)
+    for (const theme of THEMES)
+      for (const width of [1440, 920, 820] as const) {
+        const at = `${route} at ${width} in ${theme}`;
+        const was = AT_91BB4AC[width];
+        const { page, close } = await openPeople(
+          browser,
+          origin,
+          route,
+          width,
+          theme
+        );
+        const now = await readPeople(page);
+        const byId = (id: string) => now.panels.find((p) => p.id === id)!;
+        const seth = byId("seth");
+        const christine = byId("christine");
+        expect(
+          now.panels.map((p) => p.id).sort(),
+          `${at}: the two panels`
+        ).toEqual(["christine", "seth"]);
+        // Both rows, side by side, share a top edge. At 920 px only one
+        // action row wraps, so only the link rows have to meet.
+        expect(withinOne(seth.linkTop, christine.linkTop), `${at}: links`).toBe(
+          true
+        );
+        if (width !== 920)
+          expect(
+            withinOne(seth.actionTop, christine.actionTop),
+            `${at}: actions`
+          ).toBe(true);
+        // Wrapping, the gaps and the bottom edge as 91bb4ac drew them.
+        BOARD_PANELS.forEach((person, i) => {
+          const p = byId(person.id);
+          const was_ = was.panels[i];
+          const s = shape(p);
+          const who = `${at}: ${person.id}`;
+          expect(s.wraps, `${who} wraps`).toBe(was_.wraps);
+          expect(s.buttonGap, `${who} gap between buttons`).toBeCloseTo(
+            was_.buttonGap,
+            0
+          );
+          expect(s.actionToLink, `${who} gap to links`).toBeCloseTo(
+            was_.actionToLink,
+            0
+          );
+          expect(
+            withinOne(s.linkToBottom, LOWER_LINK_TO_BOTTOM),
+            `${who} links to panel bottom (${s.linkToBottom})`
+          ).toBe(true);
+        });
+        // At 920 px the same panel wraps and the other does not.
+        if (width === 920)
+          expect([seth.wraps, christine.wraps], `${at}: who wraps`).toEqual([
+            false,
+            true,
+          ]);
+        if (width === 820)
+          expect([seth.wraps, christine.wraps], `${at}: both wrap`).toEqual([
+            true,
+            true,
+          ]);
+        // The frame and the section keep their height.
+        expect(now.frameHeight, `${at}: frame`).toBeCloseTo(was.frameHeight, 0);
+        expect(now.sectionHeight, `${at}: section`).toBeCloseTo(
+          was.sectionHeight,
+          0
+        );
+
+        // Failure control (1440 px): lift the shorter panel's wrapper off the
+        // bottom, inner margins intact, and the same measures must fail.
+        if (width === 1440) {
+          const moved = await page.evaluate(() => {
+            const wrappers = [
+              ...document.querySelectorAll<HTMLElement>(
+                "section#people > div > article"
+              ),
+            ].map((article) => {
+              const wrapper =
+                article.querySelector('a[href^="mailto:"]')!.parentElement!
+                  .parentElement!;
+              const above =
+                wrapper.previousElementSibling!.getBoundingClientRect();
+              return {
+                article,
+                wrapper,
+                free: wrapper.getBoundingClientRect().top - above.bottom,
+              };
+            });
+            wrappers.sort((a, b) => b.free - a.free);
+            const [shorter] = wrappers;
+            const direct = shorter.wrapper.parentElement === shorter.article;
+            shorter.wrapper.style.marginTop = "0";
+            return { direct, free: shorter.free };
+          });
+          expect(moved.direct, `${at}: the wrapper is the panel's child`).toBe(
+            true
+          );
+          expect(
+            moved.free,
+            `${at}: the shorter panel has room`
+          ).toBeGreaterThan(1);
+          const lifted = await readPeople(page);
+          const [a, b] = lifted.panels;
+          expect(
+            Math.abs(a.actionTop - b.actionTop),
+            `${at}: control, action rows`
+          ).toBeGreaterThan(1);
+          expect(
+            Math.abs(a.linkTop - b.linkTop),
+            `${at}: control, link rows`
+          ).toBeGreaterThan(1);
+        }
+        await close();
+      }
+
+  // On the PR that adds this scenario: the next section starts where it did
+  // before the change, in builds of the merge base and of the committed head.
+  const own = ownStu908Pr();
+  if ("skip" in own) {
+    testInfo.annotations.push({ type: "next section", description: own.skip });
+    return;
+  }
+  const before = await serveCommit(own.fork);
+  const after = await serveCommit(own.head);
+  try {
+    for (const route of ROUTES)
+      for (const theme of THEMES) {
+        const tops: number[] = [];
+        for (const url of [before.url, after.url]) {
+          const { page, close } = await openPeople(
+            browser,
+            url,
+            route,
+            1440,
+            theme
+          );
+          tops.push((await readPeople(page)).nextTop);
+          await close();
+        }
+        expect(tops[1], `${route} in ${theme}: next section top`).toBe(tops[0]);
+      }
+  } finally {
+    before.stop();
+    after.stop();
+  }
+});
+
+test("stacked panel order and spacing stay unchanged", async ({
+  browser,
+}, testInfo) => {
+  chromiumOnly(testInfo);
+  const origin = String(testInfo.project.use.baseURL);
+  const was = PHONE_91BB4AC;
+  for (const route of ROUTES)
+    for (const theme of THEMES) {
+      const at = `${route} at 390 in ${theme}`;
+      const { page, close } = await openPeople(
+        browser,
+        origin,
+        route,
+        390,
+        theme
+      );
+      const now = await readPeople(page);
+      const [first, second] = now.panels;
+      expect(
+        now.panels.map((p) => p.id),
+        `${at}: order`
+      ).toEqual(was.order);
+      expect(first.bottom, `${at}: first above the second`).toBeLessThanOrEqual(
+        second.top
+      );
+      expect(now.rule.top - first.bottom, `${at}: above the rule`).toBeCloseTo(
+        was.ruleAbove,
+        0
+      );
+      expect(second.top - now.rule.bottom, `${at}: below the rule`).toBeCloseTo(
+        was.ruleBelow,
+        0
+      );
+      expect(now.rule.bottom - now.rule.top, `${at}: rule`).toBeCloseTo(
+        was.ruleHeight,
+        0
+      );
+      expect(
+        [now.rule.insetLeft, now.rule.insetRight],
+        `${at}: rule insets`
+      ).toEqual(was.ruleInset);
+      now.panels.forEach((p, i) => {
+        const who = `${at}: ${p.id}`;
+        expect(p.actionTop - p.top, `${who} actions`).toBeCloseTo(
+          was.actionFromTop[i],
+          0
+        );
+        expect(p.linkTop - p.top, `${who} links`).toBeCloseTo(
+          was.linkFromTop[i],
+          0
+        );
+        expect(p.bottom - p.top, `${who} height`).toBeCloseTo(
+          was.panelHeight[i],
+          0
+        );
+      });
+      expect(now.frameHeight, `${at}: frame`).toBeCloseTo(was.frameHeight, 0);
+      expect(now.sectionHeight, `${at}: section`).toBeCloseTo(
+        was.sectionHeight,
+        0
+      );
+      await close();
+    }
+});
+
+/**
+ * The PR that adds TITLE_ALIGN: its head holds the scenario and the target
+ * branch's tip does not. The tip is checked, not the merge base, so a branch
+ * cut before this merges, run against a target that has it, skips. `fork` is
+ * the merge base of the target and the head.
+ */
+const parseTs = (src: string) =>
+  ts.createSourceFile("spec.ts", src, ts.ScriptTarget.Latest, true);
+
+/** Top-level `const NAME = "text"` bindings. */
+function stringConsts(sf: ts.SourceFile): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const st of sf.statements)
+    if (ts.isVariableStatement(st))
+      for (const d of st.declarationList.declarations)
+        if (
+          ts.isIdentifier(d.name) &&
+          d.initializer &&
+          (ts.isStringLiteral(d.initializer) ||
+            ts.isNoSubstitutionTemplateLiteral(d.initializer))
+        )
+          out.set(d.name.text, d.initializer.text);
+  return out;
+}
+
+/** A call `test(...)` written as a statement, or undefined. */
+function testRegistration(st: ts.Statement): ts.CallExpression | undefined {
+  if (!ts.isExpressionStatement(st)) return undefined;
+  const call = st.expression;
+  return ts.isCallExpression(call) &&
+    ts.isIdentifier(call.expression) &&
+    call.expression.text === "test"
+    ? call
+    : undefined;
+}
+
+/** The title a registration names: a literal, or a const that holds one. */
+function registeredTitle(
+  call: ts.CallExpression,
+  consts: Map<string, string>
+): string | undefined {
+  const [first] = call.arguments;
+  if (!first) return undefined;
+  if (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first))
+    return first.text;
+  if (ts.isIdentifier(first)) return consts.get(first.text);
+  return undefined;
+}
+
+/** Whether a spec's top-level statements register a scenario with this title. */
+function registersTitle(source: string, title: string): boolean {
+  const sf = parseTs(source);
+  const consts = stringConsts(sf);
+  return sf.statements.some((st) => {
+    const call = testRegistration(st);
+    return call !== undefined && registeredTitle(call, consts) === title;
+  });
+}
+
+const registersScope = (source: string) => registersTitle(source, TITLE_SCOPE);
+
+function ownStu908Pr(): { fork: string; head: string } | { skip: string } {
+  const range = prRange();
+  if (!range) return { skip: NO_PR };
+  const fromEnv = process.env.PR_BASE_SHA?.trim();
+  const tip =
+    fromEnv ||
+    (spawnSync("git", ["rev-parse", "-q", "--verify", "origin/main"], {
+      cwd: ROOT,
+    }).status === 0
+      ? "origin/main"
+      : range.base);
+  const holds = (sha: string) => {
+    const listed = spawnSync("git", ["ls-tree", sha, "--", SPEC_FILE], {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    if (listed.status !== 0)
+      throw new Error(`git ls-tree ${sha} failed: ${listed.stderr}`);
+    if (!listed.stdout.trim()) return false;
+    const shown = spawnSync("git", ["show", `${sha}:${SPEC_FILE}`], {
+      cwd: ROOT,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (shown.status !== 0)
+      throw new Error(`git show ${sha}:${SPEC_FILE} failed: ${shown.stderr}`);
+    return registersScope(shown.stdout);
+  };
+  if (holds(tip)) return { skip: `${tip} already holds the scenario` };
+  if (!holds(range.head))
+    return { skip: `${range.head} does not hold the scenario` };
+  const fork = git(["merge-base", tip, range.head]).trim();
+  return { fork, head: range.head };
+}
+
+const STU908_FILES = [
+  "components/people/TwoOfUs.tsx",
+  "docs/boards/deviations.md",
+  "e2e/people.spec.ts",
+];
+const DEVIATIONS = "docs/boards/deviations.md";
+
+/**
+ * Why `head` is not `base` plus the action-and-link wrapper and the layout
+ * classes that pin it down, or null. Only those edits and the indentation they
+ * add are undone; what is left has to equal `base` character for character,
+ * so every class string and control attribute, the home-only data-count
+ * values included, is the same.
+ */
+function wrapperProblem(base: string, head: string): string | null {
+  const classes = [
+    'className="flex min-w-0 flex-col px-4',
+    'className="min-w-0 px-4',
+  ];
+  if (head.split(classes[0]).length !== 2) return "the panel's flex classes";
+  const lines = head.replace(classes[0], classes[1]).split("\n");
+  const open = lines.findIndex((l) => l.trim() === '<div className="mt-auto">');
+  if (open < 0) return "no wrapper";
+  if (lines.filter((l) => l.includes("mt-auto")).length !== 1)
+    return "mt-auto more than once";
+  const close = lines.findIndex(
+    (l, i) => i > open && l.trim() === "</article>"
+  );
+  if (lines[close - 1]?.trim() !== "</div>") return "the wrapper's close";
+  const inner = lines.slice(open + 1, close - 1).map((l) => {
+    if (l === "") return l;
+    return l.startsWith("  ") ? l.slice(2) : `?${l}`;
+  });
+  const undone = [...lines.slice(0, open), ...inner, ...lines.slice(close)];
+  return undone.join("\n") === base
+    ? null
+    : "the file differs beyond the wrapper";
+}
+
+/** The added and removed lines of a zero-context diff. */
+function changedLines(diff: string) {
+  const lines = diff.split("\n");
+  const pick = (mark: string) =>
+    lines
+      .filter((l) => l.startsWith(mark) && !l.startsWith(mark.repeat(3)))
+      .map((l) => l.slice(1));
+  return { added: pick("+"), removed: pick("-") };
+}
+
+/** The nine rows this ticket adds: property, board value, built value. */
+const STU908_ROWS = [
+  ["key control:3 y", "613", "663"],
+  ["key control:4 y", "613", "663"],
+  ["key control:5 y", "673", "723"],
+  ["key control:6 y", "673", "723"],
+  ["key text:4 y", "673", "723"],
+  ["gap control:9 to control:3", "-17", "33"],
+  ["gap control:4 to control:10", "6", "-44"],
+  ["gap control:11 to control:5", "-34", "16"],
+  ["gap control:6 to control:12", "26", "-24"],
+] as const;
+const OWNER_WORDS =
+  "For the two of us, can we make it symmetric also? I hate the the buttons and the links are not aligned";
+
+/** The register's cells in a raw table line, or null when it is not a row. */
+function rawCells(line: string): string[] | null {
+  const t = line.trim();
+  if (!t.startsWith("|") || !t.endsWith("|")) return null;
+  return t.slice(1, -1).split(/(?<!\\)\|/);
+}
+
+/** Why a raw added line is not a register row of eleven cells, or null. */
+function rawRowProblem(line: string): string | null {
+  const cells = rawCells(line);
+  if (!cells) return "not a table row";
+  return cells.length === 11 ? null : `${cells.length} cells, not 11`;
+}
+
+/** Why a row is not one of the nine, or null. Signed rows go by the register's own check. */
+function rowProblem(d: Deviation): string | null {
+  const fail = (what: string) => `${d.id}: ${what}`;
+  if (!/^STU908-\d+$/.test(d.id)) return fail("id");
+  if (d.section.join(", ") !== "home/people, about/people")
+    return fail("section");
+  if (d.state.join(", ") !== "default, default-rm") return fail("state");
+  if (d.width.join(", ") !== "1440") return fail("width");
+  if (d.theme.join(", ") !== "light, dark") return fail("theme");
+  if (!d.from.includes(`(owner, 2026-12-15: "${OWNER_WORDS}")`))
+    return fail("the owner's attribution");
+  if (d.accepted !== "pending" && !isAccepted(d)) return fail("accepted");
+  if (d.expires !== null) return fail("expires");
+  return STU908_ROWS.some(
+    ([p, b, v]) => p === d.property && b === d.board && v === d.built
+  )
+    ? null
+    : fail("property, board and built");
+}
+
+const BEGIN_MARK = "// STU-908 " + "begin";
+const END_MARK = "// STU-908 " + "end";
+const NEW_TITLES = [TITLE_ALIGN, TITLE_STACKED, TITLE_SCOPE];
+/** The only members of `test` the new scenarios may touch. */
+const TEST_MEMBERS = ["skip", "setTimeout"];
+
+/** Every node under `node`, itself included. */
+function walk(node: ts.Node, visit: (n: ts.Node) => void) {
+  visit(node);
+  ts.forEachChild(node, (c) => walk(c, visit));
+}
+
+/** The names an import declaration binds. */
+function boundNames(imp: ts.ImportDeclaration): string[] {
+  const c = imp.importClause;
+  if (!c) return [];
+  const out: string[] = [];
+  if (c.name) out.push(c.name.text);
+  const nb = c.namedBindings;
+  if (nb && ts.isNamespaceImport(nb)) out.push(nb.name.text);
+  if (nb && ts.isNamedImports(nb))
+    for (const e of nb.elements) out.push(e.name.text);
+  return out;
+}
+
+/**
+ * Why `head` is not `base` plus the marked block, or null. Outside the
+ * markers the statements are the base's, text for text, bar added imports of
+ * names the block uses. Inside, exactly three top-level registrations with
+ * the three titles, no other use of `test`, and nothing else at the top level
+ * that runs.
+ */
+function specProblem(base: string, head: string): string | null {
+  if (head.split(BEGIN_MARK).length !== 2) return "not one begin marker";
+  if (head.split(END_MARK).length !== 2) return "not one end marker";
+  const from = head.indexOf(BEGIN_MARK);
+  const to = head.indexOf(END_MARK) + END_MARK.length;
+  if (to <= from) return "markers out of order";
+  const sf = parseTs(head);
+  const inside = (n: ts.Node) => n.getStart(sf) >= from && n.end <= to;
+  const block = sf.statements.filter(inside);
+  const outside = sf.statements.filter((n) => !inside(n));
+  const baseTexts = parseTs(base).statements.map((n) => n.getText());
+  const baseSet = new Set(baseTexts);
+  const added = outside.filter(
+    (n): n is ts.ImportDeclaration =>
+      ts.isImportDeclaration(n) && !baseSet.has(n.getText(sf))
+  );
+  const kept = outside.filter(
+    (n) => !added.includes(n as ts.ImportDeclaration)
+  );
+  if (kept.map((n) => n.getText(sf)).join("\n") !== baseTexts.join("\n"))
+    return "statements outside the block differ from the base";
+
+  const consts = stringConsts(sf);
+  const titles: (string | undefined)[] = [];
+  let calls = 0;
+  const used = new Set<string>();
+  let problem: string | null = null;
+  for (const st of block) {
+    const reg = testRegistration(st);
+    if (reg) titles.push(registeredTitle(reg, consts));
+    else if (ts.isExpressionStatement(st))
+      problem = "a statement that runs in the block";
+    walk(st, (n) => {
+      if (!ts.isIdentifier(n)) return;
+      used.add(n.text);
+      if (n.text !== "test") return;
+      const parent = n.parent;
+      if (ts.isPropertyAccessExpression(parent) && parent.name === n) return;
+      if (ts.isCallExpression(parent) && parent.expression === n) {
+        calls += 1;
+        return;
+      }
+      if (
+        ts.isPropertyAccessExpression(parent) &&
+        parent.expression === n &&
+        TEST_MEMBERS.includes(parent.name.text)
+      )
+        return;
+      problem = "`test` used beyond registering a scenario";
+    });
+  }
+  if (problem) return problem;
+  if (calls !== 3 || titles.length !== 3) return "not three registrations";
+  if ([...titles].sort().join("|") !== [...NEW_TITLES].sort().join("|"))
+    return "titles are not the three scenarios";
+  for (const imp of added)
+    for (const name of boundNames(imp))
+      if (!used.has(name)) return `import ${name} is not used by the block`;
+  return null;
+}
+
+test("two-of-us alignment stays within scope", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const own = ownStu908Pr();
+  test.skip("skip" in own, "skip" in own ? own.skip : "");
+  const { fork, head } = own as { fork: string; head: string };
+  const diff = (args: string[], file?: string) =>
+    git([
+      "diff",
+      "--no-renames",
+      ...args,
+      fork,
+      head,
+      ...(file ? ["--", file] : []),
+    ]);
+  const files = diff(["--name-only"]).split("\n").filter(Boolean).sort();
+  expect(files).toEqual(STU908_FILES);
+
+  // The deviations: only the nine rows added, nothing else touched.
+  const dev = changedLines(diff(["-U0"], DEVIATIONS));
+  expect(dev.removed).toEqual([]);
+  expect(dev.added.map(rawRowProblem)).toEqual(dev.added.map(() => null));
+  const rowsBefore = parseDeviations(git(["show", `${fork}:${DEVIATIONS}`]));
+  const rowsAfter = parseDeviations(git(["show", `${head}:${DEVIATIONS}`]));
+  expect(rowsAfter.slice(0, rowsBefore.length)).toEqual(rowsBefore);
+  const added = rowsAfter.slice(rowsBefore.length);
+  expect(added.map(rowProblem)).toEqual(added.map(() => null));
+  expect(
+    added.map((d) => [d.property, d.board, d.built]).sort(),
+    "exactly the nine rows"
+  ).toEqual(STU908_ROWS.map((r) => [...r]).sort());
+  expect(dev.added.length, "added lines are the rows").toBe(added.length);
+  expect(new Set(added.map((d) => d.id)).size).toBe(added.length);
+  // Controls: a control that did not move, a From cell without the owner's
+  // attribution and a twelfth cell are each refused.
+  expect(
+    rowProblem({ ...added[0], property: "key control:1 y" })
+  ).not.toBeNull();
+  expect(rowProblem({ ...added[0], from: "lines up" })).not.toBeNull();
+  expect(rawRowProblem(dev.added[0] + " extra |")).not.toBeNull();
+
+  // TwoOfUs.tsx: the wrapper and its layout classes only.
+  const tsx = "components/people/TwoOfUs.tsx";
+  const before = git(["show", `${fork}:${tsx}`]);
+  const after = git(["show", `${head}:${tsx}`]);
+  expect(wrapperProblem(before, after)).toBeNull();
+  const homeCounts = (src: string) =>
+    src.match(/data-count=\{home \? `[^`]+` : undefined\}/g) ?? [];
+  expect(homeCounts(after)).toEqual(homeCounts(before));
+  expect(homeCounts(after)).toHaveLength(2);
+  // Control: a changed attribute is caught.
+  expect(
+    wrapperProblem(before, after.replace("-home`", "-here`"))
+  ).not.toBeNull();
+  expect(
+    wrapperProblem(before, after.replace('"mt-5 flex', '"mt-5  flex'))
+  ).not.toBeNull();
+
+  // This spec: only the marked block is new.
+  const specBefore = git(["show", `${fork}:${SPEC_FILE}`]);
+  const specAfter = git(["show", `${head}:${SPEC_FILE}`]);
+  expect(specBefore.includes(BEGIN_MARK)).toBe(false);
+  expect(specProblem(specBefore, specAfter)).toBeNull();
+  // Controls, on strings: each of these edits must be refused.
+  const into = (text: string, where: "block" | "after") =>
+    where === "block"
+      ? specAfter.replace(END_MARK, `${text}\n${END_MARK}`)
+      : `${specAfter}\n${text}\n`;
+  expect(
+    specProblem(specBefore, into("test . beforeEach(() => {});", "block"))
+  ).not.toBeNull();
+  expect(
+    specProblem(
+      specBefore,
+      into('const T4 = "x";\ntest(T4, async () => {});', "block")
+    )
+  ).not.toBeNull();
+  expect(
+    specProblem(
+      specBefore,
+      into('import q from "q"\ntest.use({ x: 1 })', "after")
+    )
+  ).not.toBeNull();
+  expect(
+    specProblem(specBefore, into("test.use({ x: 1 });", "after"))
+  ).not.toBeNull();
+  // Scenario detection reads the syntax, not the text.
+  const title = TITLE_SCOPE;
+  expect(
+    registersTitle(`const s = \`test("${title}", () => {})\`;`, title)
+  ).toBe(false);
+  expect(registersTitle(`// test("${title}", () => {})`, title)).toBe(false);
+  expect(registersTitle(`test('${title}', async () => {});`, title)).toBe(true);
+  expect(
+    registersTitle(`const T = "${title}";\ntest(T, () => {});`, title)
+  ).toBe(true);
+  // A panel set in a fallback face is reported.
+  expect(
+    missingFaces(
+      ["Red Hat Text"],
+      [
+        { id: "seth", used: ["Red Hat Text"] },
+        { id: "christine", used: ["Red Hat Text", "Arial"] },
+      ]
+    )
+  ).toEqual(["christine: Arial"]);
+});
+// STU-908 end
