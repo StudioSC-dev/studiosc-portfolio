@@ -70,15 +70,29 @@ function Photo({ person }: { person: Person }) {
   );
 }
 
-function Panel({ person, home }: { person: Person; home: boolean }) {
+/** Rows the panels share from md up: photo, pitch, "Open to", heading, the work rows, buttons, links. */
+const SHARED_ROWS = 6;
+
+function Panel({
+  person,
+  home,
+  workRows,
+  column,
+}: {
+  person: Person;
+  home: boolean;
+  workRows: number;
+  column: string;
+}) {
   const nameId = `${person.id}-name`;
   return (
     <article
       id={person.id}
       aria-labelledby={nameId}
-      className="flex min-w-0 flex-col px-4 py-6 text-center md:p-10 md:text-left"
+      style={{ gridRow: `span ${SHARED_ROWS + workRows}` }}
+      className={`flex min-w-0 flex-col px-4 py-6 text-center md:grid md:grid-cols-1 md:grid-rows-subgrid md:p-10 md:text-left ${column}`}
     >
-      <div className="flex flex-col items-center gap-5 md:flex-row md:items-end">
+      <div className="flex flex-col items-center gap-5 md:flex-row md:items-end md:self-start">
         <Photo person={person} />
         <div>
           <h3
@@ -101,7 +115,10 @@ function Panel({ person, home }: { person: Person; home: boolean }) {
       <h4 className="mt-6 text-[0.875rem] leading-5 font-semibold text-muted">
         What I did here
       </h4>
-      <ul className="mt-2 border-b border-rule text-left text-small">
+      <ul
+        style={{ gridRow: `span ${workRows}` }}
+        className="mt-2 border-b border-rule text-left text-small md:grid md:grid-cols-1 md:grid-rows-subgrid"
+      >
         {person.work.map((work) => (
           <li key={work.href} className="border-t border-rule py-2.5">
             <a href={work.href} className={`${LINK} font-semibold`}>
@@ -111,35 +128,33 @@ function Panel({ person, home }: { person: Person; home: boolean }) {
           </li>
         ))}
       </ul>
-      <div className="mt-auto">
-        <div className="mt-5 flex flex-col gap-2 text-small font-semibold md:flex-row md:flex-wrap md:items-center md:gap-3">
-          {person.cv.ready && (
-            <a
-              href={person.cv.path}
-              data-count={home ? `cv-${person.id}-home` : undefined}
-              className={`${BUTTON} bg-ink text-gallery`}
-            >
-              <DownloadIcon />
-              Download CV (PDF)
-            </a>
-          )}
+      <div className="mt-5 flex flex-col gap-2 text-small font-semibold md:flex-row md:flex-wrap md:items-center md:gap-3 md:self-start">
+        {person.cv.ready && (
           <a
-            href={`mailto:${person.email}`}
-            data-count={home ? `email-${person.id}-home` : undefined}
-            className={`${BUTTON} border border-ink text-ink`}
+            href={person.cv.path}
+            data-count={home ? `cv-${person.id}-home` : undefined}
+            className={`${BUTTON} bg-ink text-gallery`}
           >
-            Email {person.firstName}
+            <DownloadIcon />
+            Download CV (PDF)
           </a>
-        </div>
-        <p className="mt-4 flex flex-wrap justify-center gap-x-6 gap-y-2 text-small font-semibold md:justify-start">
-          <a href={person.linkedIn} className={LINK}>
-            LinkedIn
-          </a>
-          <a href={person.gitHub} className={LINK}>
-            GitHub
-          </a>
-        </p>
+        )}
+        <a
+          href={`mailto:${person.email}`}
+          data-count={home ? `email-${person.id}-home` : undefined}
+          className={`${BUTTON} border border-ink text-ink`}
+        >
+          Email {person.firstName}
+        </a>
       </div>
+      <p className="mt-4 flex flex-wrap justify-center gap-x-6 gap-y-2 text-small font-semibold md:justify-start">
+        <a href={person.linkedIn} className={LINK}>
+          LinkedIn
+        </a>
+        <a href={person.gitHub} className={LINK}>
+          GitHub
+        </a>
+      </p>
     </article>
   );
 }
@@ -152,6 +167,8 @@ export function TwoOfUs({
 }) {
   const [first, second] = PEOPLE;
   const home = boardSection === "home/people";
+  const workRows = Math.max(first.work.length, second.work.length);
+  const rows = SHARED_ROWS + workRows;
   return (
     <section
       id="people"
@@ -170,12 +187,23 @@ export function TwoOfUs({
         The two of us
       </h2>
       <div className="mt-4 rounded-person border border-ink bg-plate md:mt-5 md:grid md:grid-cols-[minmax(0,1fr)_1px_minmax(0,1fr)]">
-        <Panel person={first} home={home} />
+        <Panel
+          person={first}
+          home={home}
+          workRows={workRows}
+          column="md:col-start-1"
+        />
         <div
           aria-hidden="true"
-          className="mx-4 h-px bg-ink md:mx-0 md:my-10 md:h-auto"
+          style={{ gridRow: `1 / span ${rows}` }}
+          className="mx-4 h-px bg-ink md:col-start-2 md:mx-0 md:my-10 md:h-auto"
         />
-        <Panel person={second} home={home} />
+        <Panel
+          person={second}
+          home={home}
+          workRows={workRows}
+          column="md:col-start-3"
+        />
       </div>
       <p className="mt-6 text-center font-display text-[1.125rem] leading-6 font-semibold md:text-title md:leading-7">
         <a href="/contact" className={LINK}>

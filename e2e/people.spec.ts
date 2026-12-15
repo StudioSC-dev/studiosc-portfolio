@@ -3409,6 +3409,13 @@ const AT_91BB4AC = {
     sectionHeight: 1092,
   },
 } as const;
+/**
+ * STU-911: at 920 px only Christine's buttons wrap, so Seth's single button
+ * row now sits in a row as tall as hers and his link row stays level with
+ * hers: his gap is the old 16 plus the 56 px the row has over his buttons.
+ * Measured on the STU-911 build, `/` and `/about`, light and dark.
+ */
+const ACTION_TO_LINK_AT_920_NOW = [72, 16] as const;
 /** The distance of the lower link row to its panel's bottom, at every desktop width. */
 const LOWER_LINK_TO_BOTTOM = 40;
 
@@ -3480,7 +3487,7 @@ test("action and link rows share one top edge", async ({
             0
           );
           expect(s.actionToLink, `${who} gap to links`).toBeCloseTo(
-            was_.actionToLink,
+            width === 920 ? ACTION_TO_LINK_AT_920_NOW[i] : was_.actionToLink,
             0
           );
           expect(
@@ -3506,39 +3513,14 @@ test("action and link rows share one top edge", async ({
           0
         );
 
-        // Failure control (1440 px): lift the shorter panel's wrapper off the
-        // bottom, inner margins intact, and the same measures must fail.
+        // Failure control (1440 px): take the panels off the shared rows, so
+        // nothing pins either row to the taller side, and the same measures
+        // must fail.
         if (width === 1440) {
-          const moved = await page.evaluate(() => {
-            const wrappers = [
-              ...document.querySelectorAll<HTMLElement>(
-                "section#people > div > article"
-              ),
-            ].map((article) => {
-              const wrapper =
-                article.querySelector('a[href^="mailto:"]')!.parentElement!
-                  .parentElement!;
-              const above =
-                wrapper.previousElementSibling!.getBoundingClientRect();
-              return {
-                article,
-                wrapper,
-                free: wrapper.getBoundingClientRect().top - above.bottom,
-              };
-            });
-            wrappers.sort((a, b) => b.free - a.free);
-            const [shorter] = wrappers;
-            const direct = shorter.wrapper.parentElement === shorter.article;
-            shorter.wrapper.style.marginTop = "0";
-            return { direct, free: shorter.free };
+          await page.addStyleTag({
+            content:
+              "@media (min-width: 768px) { section#people > div > article { display: flex; flex-direction: column; } section#people > div > article > ul { display: block; } }",
           });
-          expect(moved.direct, `${at}: the wrapper is the panel's child`).toBe(
-            true
-          );
-          expect(
-            moved.free,
-            `${at}: the shorter panel has room`
-          ).toBeGreaterThan(1);
           const lifted = await readPeople(page);
           const [a, b] = lifted.panels;
           expect(
@@ -4044,3 +4026,109 @@ test("two-of-us alignment stays within scope", async ({}, testInfo) => {
   ).toEqual(["christine: Arial"]);
 });
 // STU-908 end
+
+// ---------------------------------------------------------------------------
+// STU-911: every matching row of the two panels, from "Open to" down, shares
+// one top edge at 768 px and wider.
+
+/** The tops of one panel's rows, read in the page (CSS px, from the document's top). */
+interface RowTops {
+  openTo: number;
+  heading: number;
+  /** Each work row's top divider and its first text line. */
+  work: { divider: number; text: number }[];
+  listBottom: number;
+  actions: number;
+  links: number;
+}
+
+async function readRowTops(page: Page): Promise<RowTops[]> {
+  await page.evaluate(() => document.fonts.ready);
+  return page.evaluate(() => {
+    const top = (el: Element) => el.getBoundingClientRect().top + scrollY;
+    return [...document.querySelectorAll("section#people > div > article")].map(
+      (article) => {
+        const list = article.querySelector("ul")!;
+        return {
+          openTo: top(article.querySelector("strong")!.parentElement!),
+          heading: top(article.querySelector("h4")!),
+          work: [...list.children].map((li) => ({
+            divider: top(li),
+            text: top(li.querySelector("a")!),
+          })),
+          listBottom: list.getBoundingClientRect().bottom + scrollY,
+          actions: top(
+            article.querySelector('a[href^="mailto:"]')!.parentElement!
+          ),
+          links: top(
+            article.querySelector('a[href*="linkedin.com"]')!.parentElement!
+          ),
+        };
+      }
+    );
+  });
+}
+
+/** The 1440 px frame height on the merge base f55a8d4, light and dark, `/` and `/about`. */
+const FRAME_HEIGHT_1440_AT_MERGE_BASE = 648;
+
+test("matching rows share one top edge", async ({ browser }, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(300_000);
+  const origin = String(testInfo.project.use.baseURL);
+  for (const route of ROUTES)
+    for (const theme of THEMES)
+      for (const width of [1440, 1024, 820, 768] as const) {
+        const at = `${route} at ${width} in ${theme}`;
+        const { page, close } = await openPeople(
+          browser,
+          origin,
+          route,
+          width,
+          theme
+        );
+        const [a, b] = await readRowTops(page);
+        const same = (what: string, x: number, y: number) =>
+          expect(withinOne(x, y), `${at}: ${what} (${x} and ${y})`).toBe(true);
+        same("Open to", a.openTo, b.openTo);
+        same("What I did here", a.heading, b.heading);
+        expect(a.work.length, `${at}: work rows`).toBe(3);
+        expect(b.work.length, `${at}: work rows`).toBe(3);
+        a.work.forEach((row, i) => {
+          same(`work ${i + 1} divider`, row.divider, b.work[i].divider);
+          same(`work ${i + 1} text`, row.text, b.work[i].text);
+        });
+        same("list bottom divider", a.listBottom, b.listBottom);
+        same("buttons", a.actions, b.actions);
+        same("links", a.links, b.links);
+
+        if (width === 1440) {
+          const frame = await page.evaluate(
+            () =>
+              document
+                .querySelector("section#people > div:has(> article)")!
+                .getBoundingClientRect().height
+          );
+          expect(frame, `${at}: frame height`).toBeCloseTo(
+            FRAME_HEIGHT_1440_AT_MERGE_BASE,
+            0
+          );
+          // Failure control: take the panels off the shared rows, and the
+          // same rows must drift apart.
+          await page.addStyleTag({
+            content:
+              "@media (min-width: 768px) { section#people > div > article { display: flex; flex-direction: column; } section#people > div > article > ul { display: block; } }",
+          });
+          const [c, d] = await readRowTops(page);
+          expect(
+            Math.abs(c.openTo - d.openTo),
+            `${at}: control, Open to`
+          ).toBeGreaterThan(1);
+          expect(
+            Math.abs(c.work[1].divider - d.work[1].divider),
+            `${at}: control, second work row`
+          ).toBeGreaterThan(1);
+        }
+        await close();
+      }
+});
