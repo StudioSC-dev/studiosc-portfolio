@@ -16,6 +16,8 @@ import net from "node:net";
 import os from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
+import * as prettier from "prettier";
+import ts from "typescript";
 import {
   chromium,
   expect,
@@ -25,11 +27,15 @@ import {
 } from "@playwright/test";
 import { test } from "./support/test";
 import {
+  FONT_WAIT_MS,
+  PROBE_WAIT_MS,
   checkSite,
   pairName,
   stillRow,
   renderedKey,
   usesKey,
+  type FontPin,
+  type FontPinEvent,
   type Only,
 } from "../scripts/boards/check";
 import {
@@ -3873,8 +3879,28 @@ test.describe("fidelity harness", () => {
         rows
       );
       try {
-        const run = (drift: Drift, deviations: Deviation[]) =>
-          plexRun(browser, server, proxy.url, dir, drift, rows, deviations);
+        // STU-873: each run with D16 whose signed face loads sends its first
+        // font query after the probe line painted in the cut.
+        let probed = 0;
+        const run = async (drift: Drift, deviations: Deviation[]) => {
+          const events: FontPinEvent[] = [];
+          const result = await plexRun(
+            browser,
+            server,
+            proxy.url,
+            dir,
+            drift,
+            rows,
+            deviations,
+            [],
+            { trace: (e) => events.push(e) }
+          );
+          if (events.some((e) => e.kind.startsWith("probe-"))) {
+            probed++;
+            expectProbeFirst(events, PLEX_NAME, `run ${probed} with D16`);
+          }
+          return result;
+        };
         const row = fixtureD16();
 
         // The board draws the row in IBM Plex Sans and the site serves the cut
@@ -4118,10 +4144,922 @@ test.describe("fidelity harness", () => {
             .filter((f) => f.property.startsWith(`font ${PLEX} `))
             .map(describeFailure)
         ).toEqual([]);
+        expect(probed, "runs whose signed face loaded").toBe(8);
       } finally {
         rmSync(dir, { recursive: true, force: true });
         await proxy.close();
       }
+    });
+
+    // STU-873: the font pin waits, bounded, for what it samples, and real
+    // failures still fail.
+    test("a font that answers late is waited for and passes", async ({
+      browser,
+    }) => {
+      chromiumOnly();
+      test.setTimeout(5 * 60_000);
+      const cut = readFileSync(path.join(ROOT, PLEX_CUT));
+      const proxy = await withFiles(server.url, { [CUT_URL]: cut });
+      const rows = ["fx/opener"];
+      const dir = await plexCanvas(
+        browser,
+        server,
+        proxy.url,
+        inCut(rows),
+        rows
+      );
+      // The gate is up before the check starts. The heading asks for the
+      // signed file's 700 face once the capture has settled.
+      const gate = await heldFont(proxy.url, LATE_URL, cut);
+      try {
+        const events: FontPinEvent[] = [];
+        let heldInWait: Promise<number> | null = null;
+        const result = await plexRun(
+          browser,
+          server,
+          gate.url,
+          dir,
+          lateHeading(rows),
+          rows,
+          [fixtureD16()],
+          [],
+          {
+            trace: (e) => {
+              events.push(e);
+              if (e.kind === "font-wait")
+                heldInWait = gate.held(1).then((n) => {
+                  gate.release();
+                  return n;
+                });
+            },
+          }
+        );
+        expect(
+          await heldInWait,
+          "the face's request was held while the pin waited"
+        ).toBe(1);
+        expect(gate.asked(), "the face was asked for once").toBe(1);
+        const waits = events.filter((e) => e.kind.startsWith("font-"));
+        expect(waits.map((e) => e.kind)).toEqual(["font-wait", "font-ready"]);
+        expect(
+          (waits[1] as { ms: number }).ms,
+          "released before the deadline"
+        ).toBeLessThan(FONT_WAIT_MS);
+        expect(events.indexOf(waits[1])).toBeLessThan(
+          events.findIndex((e) => e.kind === "sample")
+        );
+        expect(result.checked).toEqual(["fx/opener default 1440 light"]);
+        expect(result.failures.map(describeFailure)).toEqual([]);
+        // Chromium reports the signed file painting the heading.
+        expectProbeFirst(events, PLEX_NAME, "a late font");
+        const sample = events.find((e) => e.kind === "sample");
+        const heading =
+          sample?.kind === "sample"
+            ? sample.runs.find((r) => r.text === "We build fixtures.")
+            : undefined;
+        expect(heading?.sample.queries.length).toBeGreaterThan(0);
+        for (const q of heading!.sample.queries)
+          expect(q).toEqual({
+            nodeId: expect.any(Number),
+            fonts: [{ familyName: PLEX_NAME, isCustomFont: true }],
+          });
+      } finally {
+        gate.release();
+        await gate.close();
+        await proxy.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("a font that never loads still fails as a fallback", async ({
+      browser,
+    }) => {
+      chromiumOnly();
+      test.setTimeout(5 * 60_000);
+      const cut = readFileSync(path.join(ROOT, PLEX_CUT));
+      const alt = readFileSync(path.join(FIXTURE_SITE, "alt-font.woff2"));
+      const proxy = await withFiles(server.url, {
+        [CUT_URL]: cut,
+        "/cut/other.woff2": alt,
+      });
+      const rows = ["fx/opener"];
+      const dir = await plexCanvas(
+        browser,
+        server,
+        proxy.url,
+        inCut(rows),
+        rows
+      );
+      const gate = await heldFont(proxy.url, LATE_URL, cut);
+      // Another origin, which would answer any request that reached it.
+      let reached = 0;
+      const elsewhere = http.createServer((_, res) => {
+        reached++;
+        res.writeHead(200, { "access-control-allow-origin": "*" });
+        res.end("answered");
+      });
+      const port = await freePort();
+      await new Promise<void>((r) => elsewhere.listen(port, "127.0.0.1", r));
+      // After the deadline the page asks for that origin and, only once it is
+      // refused, for another font of the built family.
+      const late = lateHeading(rows);
+      const drift: Drift = {
+        css: `${late.css}\n${plexFace("/cut/other.woff2", "900")}`,
+        js: `${late.js}\n${afterFontWait(`
+          const refused = await fetch("http://127.0.0.1:${port}/").then(
+            () => false,
+            () => true
+          );
+          if (refused) await document.fonts.load('900 16px ${PLEX_BUILT}');
+        `)}`,
+      };
+      try {
+        const events: FontPinEvent[] = [];
+        let heldInWait: Promise<number> | null = null;
+        let heldAtDeadline = 0;
+        let askedAtSample = 0;
+        const result = await plexRun(
+          browser,
+          server,
+          gate.url,
+          dir,
+          drift,
+          rows,
+          [fixtureD16()],
+          [],
+          {
+            trace: (e) => {
+              events.push(e);
+              if (e.kind === "font-wait") heldInWait = gate.held(1);
+              if (e.kind === "font-deadline") heldAtDeadline = gate.waiting();
+              if (e.kind === "sample") askedAtSample = gate.asked();
+            },
+          }
+        );
+        // The face never answered: the pin waited out its deadline and
+        // reported the heading that fell back.
+        expect(await heldInWait, "held while the pin waited").toBe(1);
+        expect(heldAtDeadline, "still pending at the deadline").toBe(1);
+        expect(askedAtSample, "asked for once, up to the sample").toBe(1);
+        // Closing the page frees the held request, so the site may see it
+        // once more. It is never answered.
+        expect(gate.waiting(), "still pending after the check").toBe(
+          gate.asked()
+        );
+        const waits = events.filter((e) => e.kind.startsWith("font-"));
+        expect(waits.map((e) => e.kind)).toEqual([
+          "font-wait",
+          "font-deadline",
+        ]);
+        expect((waits[1] as { ms: number }).ms).toBeGreaterThanOrEqual(
+          FONT_WAIT_MS
+        );
+        expect(waits[1]).toMatchObject({
+          problem: "the page was still loading a font",
+        });
+        expect(result.checked).toEqual(["fx/opener default 1440 light"]);
+        expectFailure(
+          result.failures,
+          {
+            section: "fx/opener",
+            property: `font ${PLEX} 700`,
+            expected: "a loaded face of the signed file at 700 normal",
+            actual: `no loaded face: the text falls back: "We build fixtures."`,
+          },
+          "a font that never loads"
+        );
+        // Requests made after the deadline still went through the route: the
+        // other origin was refused, and the other font's bytes were digested.
+        expect(reached, "requests that reached the other origin").toBe(0);
+        expectFailure(
+          result.failures,
+          {
+            section: "fx/opener",
+            property: `font ${PLEX} 900`,
+            expected: `loaded from the signed file alone, sha256 ${sha256(cut)}`,
+            actual: `other.woff2 with sha256 ${sha256(alt)}`,
+          },
+          "a font asked for after the deadline"
+        );
+      } finally {
+        gate.release();
+        await gate.close();
+        await new Promise((r) => elsewhere.close(r));
+        await proxy.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("only the font given up on may be cancelled at close", async ({
+      browser,
+    }) => {
+      chromiumOnly();
+      test.setTimeout(5 * 60_000);
+      const cut = readFileSync(path.join(ROOT, PLEX_CUT));
+      const proxy = await withFiles(server.url, { [CUT_URL]: cut });
+      const rows = ["fx/opener"];
+      const dir = await plexCanvas(
+        browser,
+        server,
+        proxy.url,
+        inCut(rows),
+        rows
+      );
+      // After the deadline the page asks for a font whose connection drops
+      // and for one that is never answered. Neither was given up on.
+      const DROPPED = "/cut/dropped.woff2";
+      const STUCK = "/cut/stuck.woff2";
+      const stuck = await heldFont(proxy.url, STUCK, cut, DROPPED);
+      const gate = await heldFont(stuck.url, LATE_URL, cut);
+      const late = lateHeading(rows);
+      const drift: Drift = {
+        ...late,
+        js: `${late.js}\n${afterFontWait(`
+          for (const url of ${JSON.stringify([DROPPED, STUCK])})
+            void fetch(url).catch(() => {});
+        `)}`,
+      };
+      // A route that throws rejects unhandled, which fails the test that runs
+      // the check. Here those errors are collected instead.
+      const thrown: string[] = [];
+      const collect = (e: unknown) => void thrown.push(String(e));
+      const listeners = process.listeners("unhandledRejection");
+      process.removeAllListeners("unhandledRejection");
+      process.on("unhandledRejection", collect);
+      try {
+        await plexRun(
+          browser,
+          server,
+          gate.url,
+          dir,
+          drift,
+          rows,
+          [fixtureD16()],
+          []
+        );
+        await new Promise((r) => setTimeout(r, 500));
+        expect(
+          thrown.filter((e) => e.includes(DROPPED)),
+          "a dropped connection still throws"
+        ).toHaveLength(1);
+        expect(
+          thrown.filter((e) => e.includes(STUCK)),
+          "another request cancelled at close still throws"
+        ).toHaveLength(1);
+      } finally {
+        process.removeListener("unhandledRejection", collect);
+        for (const l of listeners) process.on("unhandledRejection", l);
+        gate.release();
+        stuck.release();
+        await gate.close();
+        await stuck.close();
+        await proxy.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("an empty probe answer is asked again before any text", async ({
+      browser,
+    }) => {
+      chromiumOnly();
+      test.setTimeout(5 * 60_000);
+      const proxy = await withFiles(server.url, {
+        [CUT_URL]: readFileSync(path.join(ROOT, PLEX_CUT)),
+      });
+      const rows = ["fx/opener"];
+      const dir = await plexCanvas(
+        browser,
+        server,
+        proxy.url,
+        inCut(rows),
+        rows
+      );
+      try {
+        // Chromium names no font for the probe line once, then answers.
+        const events: FontPinEvent[] = [];
+        const sent: string[] = [];
+        const result = await plexRun(
+          browser,
+          server,
+          proxy.url,
+          dir,
+          inCut(rows),
+          rows,
+          [fixtureD16()],
+          [],
+          {
+            trace: (e) => events.push(e),
+            cdp: fontFault((id, ids) => {
+              const probe = ids.probe.includes(id);
+              const empty = probe && !sent.length;
+              sent.push(empty ? "probe: empty" : probe ? "probe" : "text");
+              return empty ? { fonts: [] } : undefined;
+            }),
+          }
+        );
+        // The text is queried only after the probe's second answer.
+        expect(sent).toEqual(["probe: empty", "probe", "text", "text"]);
+        expectProbeFirst(events, PLEX_NAME, "an empty first answer");
+        expect(result.checked).toEqual(["fx/opener default 1440 light"]);
+        expect(result.failures.map(describeFailure)).toEqual([]);
+      } finally {
+        await proxy.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("a held reply or frame ends the wait at its deadline", async ({
+      browser,
+    }) => {
+      chromiumOnly();
+      test.setTimeout(10 * 60_000);
+      const cut = readFileSync(path.join(ROOT, PLEX_CUT));
+      const proxy = await withFiles(server.url, { [CUT_URL]: cut });
+      const rows = ["fx/opener"];
+      const dir = await plexCanvas(
+        browser,
+        server,
+        proxy.url,
+        inCut(rows),
+        rows
+      );
+      // Past a deadline by this much, a wait is not bounded by it.
+      const SLACK = 2_000;
+      const check = async (
+        url: string,
+        drift: Drift,
+        cdp?: FontPin["cdp"],
+        trace?: (e: FontPinEvent) => void
+      ) => {
+        const events: FontPinEvent[] = [];
+        let timer: NodeJS.Timeout | undefined;
+        const result = await Promise.race([
+          plexRun(browser, server, url, dir, drift, rows, [fixtureD16()], [], {
+            trace: (e) => {
+              events.push(e);
+              trace?.(e);
+            },
+            cdp,
+          }),
+          new Promise<null>((r) => {
+            timer = setTimeout(r, 60_000, null);
+          }),
+        ]);
+        clearTimeout(timer);
+        expect(result, "the check ended within 60 s").not.toBeNull();
+        return { events, failures: plexFailures(result!.failures) };
+      };
+      /** The probe ran out of time for `problem`, and every run says so. */
+      const expectNoProbe = (
+        got: { events: FontPinEvent[]; failures: Failure[] },
+        problem: string
+      ) => {
+        const ended = got.events.filter((e) => e.kind.startsWith("probe-"));
+        expect(ended).toEqual([
+          expect.objectContaining({ kind: "probe-deadline", problem }),
+        ]);
+        const { ms } = ended[0] as { ms: number };
+        expect(ms).toBeGreaterThanOrEqual(PROBE_WAIT_MS);
+        expect(ms).toBeLessThan(PROBE_WAIT_MS + SLACK);
+        const at = `the signed file's probe named no face: ${problem}`;
+        expect(
+          got.failures.map((f) => ({ expected: f.expected, actual: f.actual }))
+        ).toEqual(
+          ["We build fixtures.", "A page made to be measured, with one of"].map(
+            (text) => ({
+              expected: "painted by the signed file",
+              actual: `${at}: "${text}"`,
+            })
+          )
+        );
+      };
+      // The page draws no frame once what `method` starts is done, though it
+      // still holds the callbacks.
+      const noFramesAfter = (method: string, done = "out") => `(() => {
+        const f = window.__fidelity;
+        const own = f.${method};
+        const waiting = (window.framesHeld = []);
+        f.${method} = function (spec) {
+          const out = own.call(this, spec);
+          void Promise.resolve(${done}).then(() => {
+            window.requestAnimationFrame = (frame) => waiting.push(frame);
+          });
+          return out;
+        };
+      })();`;
+      const gate = await heldFont(proxy.url, LATE_URL, cut);
+      try {
+        // The probe's reply comes after the deadline, naming the signed file:
+        // it is not taken.
+        let held = 0;
+        const reply = await check(
+          proxy.url,
+          inCut(rows),
+          async (method, params, send) => {
+            const got = await send(method, params);
+            if (method === "CSS.getPlatformFontsForNode" && !held++)
+              await new Promise((r) => setTimeout(r, PROBE_WAIT_MS + SLACK));
+            return got;
+          }
+        );
+        expectNoProbe(
+          reply,
+          `its query got no answer within ${PROBE_WAIT_MS} ms`
+        );
+
+        // The probe answers empty and the page then draws no frame.
+        const frame = await check(
+          proxy.url,
+          { ...inCut(rows), js: noFramesAfter("fontRuns") },
+          fontFault((id, ids) =>
+            ids.probe.includes(id) ? { fonts: [] } : undefined
+          )
+        );
+        expectNoProbe(
+          frame,
+          `the page drew no frame within ${PROBE_WAIT_MS} ms`
+        );
+
+        // The page's late font loads and the page then draws no frame.
+        const late = lateHeading(rows);
+        const drawn = await check(
+          gate.url,
+          {
+            ...late,
+            js: `${late.js}\n${noFramesAfter("measure", `document.fonts.load('700 16px ${PLEX_BUILT}')`)}`,
+          },
+          undefined,
+          (e) => {
+            if (e.kind === "font-wait")
+              void gate.held(1).then(() => gate.release());
+          }
+        );
+        const waits = drawn.events.filter((e) => e.kind.startsWith("font-"));
+        expect(waits).toEqual([
+          expect.objectContaining({ kind: "font-wait" }),
+          expect.objectContaining({
+            kind: "font-deadline",
+            problem: "the page drew no frame after its fonts loaded",
+          }),
+        ]);
+        const { ms } = waits[1] as { ms: number };
+        expect(ms).toBeGreaterThanOrEqual(FONT_WAIT_MS);
+        expect(ms).toBeLessThan(FONT_WAIT_MS + SLACK);
+      } finally {
+        gate.release();
+        await gate.close();
+        await proxy.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("a missing glyph still fails the font check", async ({ browser }) => {
+      chromiumOnly();
+      test.setTimeout(5 * 60_000);
+      const proxy = await withFiles(server.url, {
+        [CUT_URL]: readFileSync(path.join(ROOT, PLEX_CUT)),
+      });
+      const rows = ["fx/opener"];
+      const dir = await plexCanvas(
+        browser,
+        server,
+        proxy.url,
+        inCut(rows),
+        rows
+      );
+      try {
+        // The face skips W (unicode-range), so "We build fixtures." needs
+        // another font for its W while the cut loads for the rest.
+        const noW = plexFace(CUT_URL).replace(
+          "font-display: swap;",
+          "font-display: swap; unicode-range: U+0-56, U+58-10FFFF;"
+        );
+        const events: FontPinEvent[] = [];
+        const result = await plexRun(
+          browser,
+          server,
+          proxy.url,
+          dir,
+          inCut(rows, noW),
+          rows,
+          [fixtureD16()],
+          [],
+          { trace: (e) => events.push(e) }
+        );
+        // The signed face loaded: its probe painted in the cut, and no run
+        // lacks a loaded face.
+        expectProbeFirst(events, PLEX_NAME, "a missing glyph");
+        expect(
+          plexFailures(result.failures).filter((f) =>
+            String(f.actual).startsWith("no loaded face")
+          )
+        ).toEqual([]);
+        // Chromium reports a fallback face for the heading, beside the cut.
+        const sample = events.find((e) => e.kind === "sample");
+        const heading =
+          sample?.kind === "sample"
+            ? sample.runs.find((r) => r.text === "We build fixtures.")
+            : undefined;
+        const reported = heading!.sample.queries.flatMap((q) =>
+          "fonts" in q ? q.fonts : []
+        );
+        const fallback = reported.filter((f) => !f.isCustomFont);
+        expect(fallback.length, "a fallback face for W").toBeGreaterThan(0);
+        expect(reported).toContainEqual({
+          familyName: PLEX_NAME,
+          isCustomFont: true,
+        });
+        // The diagnostic names the signed face it expected and the fallback
+        // face Chromium reported, for the same text.
+        const names = [
+          ...new Map(
+            reported.map((f) => [`${f.familyName}|${f.isCustomFont}`, f])
+          ).values(),
+        ].map((f) => f.familyName);
+        expectFailure(
+          result.failures,
+          {
+            section: "fx/opener",
+            property: `font ${PLEX} 600`,
+            expected: `painted by the signed file (${PLEX_NAME})`,
+            actual: `painted by ${names.join(", ")}: "We build fixtures."`,
+          },
+          "a missing glyph"
+        );
+        for (const f of fallback) expect(names).toContain(f.familyName);
+      } finally {
+        await proxy.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("wrong font bytes still fail the font check", async ({ browser }) => {
+      chromiumOnly();
+      test.setTimeout(5 * 60_000);
+      const cut = readFileSync(path.join(ROOT, PLEX_CUT));
+      const alt = readFileSync(path.join(FIXTURE_SITE, "alt-font.woff2"));
+      const proxy = await withFiles(server.url, { [CUT_URL]: cut });
+      const rows = ["fx/opener"];
+      const dir = await plexCanvas(
+        browser,
+        server,
+        proxy.url,
+        inCut(rows),
+        rows
+      );
+      // A valid font, not the cut, served at the cut's own URL.
+      const wrong = await withFiles(server.url, { [CUT_URL]: alt });
+      try {
+        const row = fixtureD16();
+        const signed = new RegExp(`^${PLEX_BUILT} sha256:([0-9a-f]{64})$`).exec(
+          row.built
+        )?.[1];
+        expect(signed, "D16 signs the cut").toBe(sha256(cut));
+        expect(sha256(alt)).not.toBe(signed);
+        const result = await plexRun(
+          browser,
+          server,
+          wrong.url,
+          dir,
+          inCut(rows),
+          rows,
+          [row]
+        );
+        expectFailure(
+          result.failures,
+          {
+            section: "fx/opener",
+            property: `font ${PLEX} 400 600`,
+            expected: `loaded from the signed file alone, sha256 ${signed}`,
+            actual: `${path.basename(CUT_URL)} with sha256 ${sha256(alt)}`,
+          },
+          "wrong bytes at the signed URL"
+        );
+      } finally {
+        await wrong.close();
+        await proxy.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("font probe failures are reported as five separate outcomes", async ({
+      browser,
+    }) => {
+      chromiumOnly();
+      test.setTimeout(10 * 60_000);
+      const proxy = await withFiles(server.url, {
+        [CUT_URL]: readFileSync(path.join(ROOT, PLEX_CUT)),
+      });
+      const rows = ["fx/opener"];
+      const dir = await plexCanvas(
+        browser,
+        server,
+        proxy.url,
+        inCut(rows),
+        rows
+      );
+      const heading = "We build fixtures.";
+      const line = "A page made to be measured, with one of";
+      // The heading split in two text nodes, its text the same.
+      const split = `document.querySelector('[data-board-section="fx/opener"] h1').firstChild.splitText(5);`;
+      const outcomes = async (cdp: FontPin["cdp"], drift = inCut(rows)) => {
+        const events: FontPinEvent[] = [];
+        const result = await plexRun(
+          browser,
+          server,
+          proxy.url,
+          dir,
+          drift,
+          rows,
+          [fixtureD16()],
+          [],
+          { trace: (e) => events.push(e), cdp }
+        );
+        return {
+          events,
+          painted: plexFailures(result.failures)
+            .filter((f) => String(f.expected).startsWith("painted by"))
+            .map((f) => ({ expected: f.expected, actual: f.actual })),
+          outcomes: events.flatMap((e) =>
+            e.kind === "outcome" ? [`${e.outcome}: ${e.text}`] : []
+          ),
+        };
+      };
+      const fonts = (familyName: string, isCustomFont: boolean) => ({
+        fonts: [
+          { familyName, postScriptName: "", isCustomFont, glyphCount: 1 },
+        ],
+      });
+      try {
+        // The signed probe never paints: the checker waits PROBE_WAIT_MS for
+        // it, then every run names the failed probe.
+        const start = Date.now();
+        const probe = await outcomes(
+          fontFault((id, ids) =>
+            ids.probe.includes(id) ? { fonts: [] } : undefined
+          )
+        );
+        expect(Date.now() - start).toBeGreaterThanOrEqual(PROBE_WAIT_MS);
+        const deadline = probe.events.find((e) => e.kind === "probe-deadline");
+        expect(deadline).toMatchObject({
+          kind: "probe-deadline",
+          problem: `no custom font painted it within ${PROBE_WAIT_MS} ms`,
+        });
+        expect(probe.events.indexOf(deadline!)).toBeLessThan(
+          probe.events.findIndex((e) => e.kind === "sample")
+        );
+        const noProbe = `the signed file's probe named no face: no custom font painted it within ${PROBE_WAIT_MS} ms`;
+        expect(probe.painted).toEqual([
+          {
+            expected: "painted by the signed file",
+            actual: `${noProbe}: "${heading}"`,
+          },
+          {
+            expected: "painted by the signed file",
+            actual: `${noProbe}: "${line}"`,
+          },
+        ]);
+        expect(probe.outcomes).toEqual([
+          `probe-failed: ${heading}`,
+          `probe-failed: ${line}`,
+        ]);
+
+        // The heading's element has no text node to query.
+        const missing = await outcomes(
+          fontFault(
+            () => undefined,
+            (root) => {
+              for (const n of docNodes(root))
+                n.children = n.children?.filter(
+                  (c) =>
+                    !(c.nodeType === 3 && c.nodeValue?.includes("We build"))
+                );
+            }
+          )
+        );
+        const signed = `painted by the signed file (${PLEX_NAME})`;
+        expect(missing.painted).toEqual([
+          {
+            expected: signed,
+            actual: `no text node of the run to query: "${heading}"`,
+          },
+        ]);
+        expect(missing.outcomes).toEqual([`node-missing: ${heading}`]);
+
+        // The heading's font query throws.
+        const threw = await outcomes(
+          fontFault((id, ids) => {
+            if (ids.heading.includes(id))
+              throw new Error("induced query error");
+            return undefined;
+          })
+        );
+        expect(threw.painted).toEqual([
+          {
+            expected: signed,
+            actual: `the font query threw: induced query error: "${heading}"`,
+          },
+        ]);
+        expect(threw.outcomes).toEqual([`query-threw: ${heading}`]);
+
+        // The heading's font query succeeds and names no font.
+        const empty = await outcomes(
+          fontFault((id, ids) =>
+            ids.heading.includes(id) ? { fonts: [] } : undefined
+          )
+        );
+        expect(empty.painted).toEqual([
+          {
+            expected: signed,
+            actual: `Chromium reported no font: "${heading}"`,
+          },
+        ]);
+        expect(empty.outcomes).toEqual([`empty-sample: ${heading}`]);
+
+        // The heading is painted by a fallback face.
+        const fell = await outcomes(
+          fontFault((id, ids) =>
+            ids.heading.includes(id)
+              ? fonts("Induced Fallback", false)
+              : undefined
+          )
+        );
+        expect(fell.painted).toEqual([
+          {
+            expected: signed,
+            actual: `painted by Induced Fallback: "${heading}"`,
+          },
+        ]);
+        expect(fell.outcomes).toEqual([`fallback: ${heading}`]);
+
+        // A query that throws and a fallback for the same run: the query's
+        // exception is the one outcome.
+        let halves: number[] = [];
+        const both = await outcomes(
+          fontFault((id, ids) => {
+            halves = ids.heading;
+            if (id === ids.heading[0]) throw new Error("induced query error");
+            if (id === ids.heading[1]) return fonts("Induced Fallback", false);
+            return undefined;
+          }),
+          { ...inCut(rows), js: split }
+        );
+        expect(both.painted).toEqual([
+          {
+            expected: signed,
+            actual: `the font query threw: induced query error: "${heading}"`,
+          },
+        ]);
+        expect(halves, "the heading in two text nodes").toHaveLength(2);
+        // Both nodes were queried, and each kept its own answer.
+        const sampled = both.events.flatMap((e) =>
+          e.kind === "sample" ? e.runs.filter((r) => r.text === heading) : []
+        );
+        expect(sampled.map((r) => r.sample.queries)).toEqual([
+          [
+            { nodeId: halves[0], error: "induced query error" },
+            {
+              nodeId: halves[1],
+              fonts: [{ familyName: "Induced Fallback", isCustomFont: false }],
+            },
+          ],
+        ]);
+        expect(both.outcomes).toEqual([`query-threw: ${heading}`]);
+      } finally {
+        await proxy.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("existing font pin checks and timeouts are preserved", async () => {
+      const range = prRange();
+      test.skip(!onStu873(range), STU873_ONLY);
+      const fork = forkOf(range!);
+      const at = (sha: string, file: string) => git(["show", `${sha}:${file}`]);
+      // The base is read as the pre-commit hook formats it, so the hook's
+      // reformatting of untouched lines is not counted as the PR's change.
+      const based = async (file: string) =>
+        prettier.format(at(fork, file), {
+          ...(await prettier.resolveConfig(path.join(ROOT, file))),
+          filepath: path.join(ROOT, file),
+        });
+      // The planted changes each fail, with the finding that names them,
+      // read against the head or, given `base`, beside the PR's own changes.
+      const planted = (
+        file: string,
+        edit: (s: string) => string,
+        base?: string
+      ) => {
+        const head = at(range!.head, file);
+        const after = edit(head);
+        expect(after, `${file}: the plant applies`).not.toBe(head);
+        const before = base ?? head;
+        return scopeFindings(file, before, after, noIndexDiff(before, after));
+      };
+      const check = "scripts/boards/check.ts";
+      expect(
+        planted(check, (s) =>
+          s.replace(
+            "export function holdersOf(",
+            "// planted\nexport function holdersOf("
+          )
+        ),
+        "a change outside the font pin"
+      ).toEqual([
+        expect.stringMatching(/ \(new\): a change in holdersOf: \/\/ planted$/),
+      ]);
+      expect(
+        planted(SPEC_FILE, (s) =>
+          s.replace(
+            '        expect(passed.checked).toEqual(["fx/opener default 1440 light"]);\n',
+            ""
+          )
+        ),
+        "an assertion removed"
+      ).toEqual([
+        expect.stringMatching(/ \(old\): assertion changed in .*: expect\(pas/),
+      ]);
+      // The painted-font pattern weakened, its matchers left as they are.
+      expect(
+        planted(SPEC_FILE, (s) =>
+          s.replace(
+            '`^painted by (${PLEX_NAME}, .+|.+, ${PLEX_NAME}): "${heading.replace(".", "\\\\.")}"$`',
+            '"^painted by"'
+          )
+        ),
+        "a pattern inside a multi-line assertion weakened"
+      ).toEqual([
+        expect.stringMatching(
+          / \(old\): assertion changed in test: the fragment sans stands for IBM Plex Sans: expect\( ?\(await run\(inCut\(rows, noW\), \[row\]\)\)\.failures.*painted by/
+        ),
+      ]);
+      expect(
+        planted(SPEC_FILE, (s) =>
+          s.replace(
+            'IBM Plex Sans", async ({ browser }) => {\n      chromiumOnly();\n      test.setTimeout(15 * 60_000);',
+            'IBM Plex Sans", async ({ browser }) => {\n      chromiumOnly();\n      test.setTimeout(16 * 60_000);'
+          )
+        ),
+        "a timeout changed"
+      ).toEqual([
+        expect.stringMatching(
+          / \(old\): timeout changed: test\.setTimeout\(15 \* 60_000\);$/
+        ),
+      ]);
+      expect(
+        planted(check, (s) =>
+          s.replace(
+            "              const report = await fontsReport(",
+            "              await page.setViewportSize({ width: 1, height: 1 });\n              const report = await fontsReport("
+          )
+        ),
+        "a shared setup change that is not the font pin's"
+      ).toEqual([
+        expect.stringMatching(
+          / \(new\): a shared setup change that is not the font pin's: await page\.setViewportSize/
+        ),
+      ]);
+      // The same change beside the font wait, in one hunk with the PR's own.
+      expect(
+        planted(
+          check,
+          (s) =>
+            s.replace(
+              "              if (covered.length)\n                await fontPinWait(",
+              "              await page.setViewportSize({ width: 1, height: 1 });\n              if (covered.length)\n                await fontPinWait("
+            ),
+          await based(check)
+        ),
+        "a shared setup change beside the font pin's"
+      ).toEqual([
+        expect.stringMatching(
+          / \(new\): a shared setup change that is not the font pin's: await page\.setViewportSize/
+        ),
+      ]);
+      // STU-873's own diff passes.
+      for (const file of STU873_FILES) {
+        const base = await based(file);
+        const head = at(range!.head, file);
+        expect(
+          scopeFindings(file, base, head, noIndexDiff(base, head)),
+          file
+        ).toEqual([]);
+      }
+    });
+
+    test("the font pin fix stays within its file list", () => {
+      const range = prRange();
+      test.skip(!onStu873(range), STU873_ONLY);
+      const changed = git([
+        "diff",
+        "--name-only",
+        "--no-renames",
+        `${range!.base}...${range!.head}`,
+      ])
+        .split("\n")
+        .filter(Boolean);
+      expect(changed.length).toBeGreaterThan(0);
+      expect(changed.filter((f) => !STU873_FILES.includes(f))).toEqual([]);
     });
 
     test("font rows change only their own family", async ({ browser }) => {
@@ -10981,6 +11919,36 @@ const inCut = (rows: string[], faces = plexFace(CUT_URL)): Drift => ({
   ].join("\n"),
 });
 
+/**
+ * STU-873: the signed file's 700 face, at its own URL, which nothing on the
+ * page asks for until the heading is set at 700.
+ */
+const LATE_URL = `${CUT_URL}?late`;
+/**
+ * The rows set in the cut, and a heading that asks for the 700 face only
+ * once the capture has settled and measured: when the checker's last
+ * measure() returns, before the font pin samples.
+ */
+const lateHeading = (rows: string[]): Drift => ({
+  ...inCut(rows, `${plexFace(CUT_URL)}\n${plexFace(LATE_URL, "700")}`),
+  js: `(() => {
+    const f = window.__fidelity;
+    const measure = f.measure;
+    let asked = false;
+    f.measure = function (spec) {
+      const out = measure.call(this, spec);
+      if (!asked) {
+        asked = true;
+        document
+          .querySelector('[data-board-section="fx/opener"] h1')
+          .style.setProperty("font-weight", "700");
+        void document.fonts.load('700 16px ${PLEX_BUILT}');
+      }
+      return out;
+    };
+  })();`,
+});
+
 /** D16, copied onto the fixture: fx/opener in its default state, 1440, light. */
 const fixtureD16 = (): Deviation => {
   const d16 = loadBoards(BOARDS).deviations.find((d) => d.id === "D16");
@@ -11130,7 +12098,8 @@ async function plexRun(
   drift: Drift,
   rows: string[],
   deviations: Deviation[],
-  merged: string[] = []
+  merged: string[] = [],
+  fontPin?: FontPin
 ) {
   fixture.setDrift(drift);
   try {
@@ -11146,11 +12115,525 @@ async function plexRun(
         rm: false,
       },
       boards: { deviations, merged },
+      fontPin,
     });
   } finally {
     fixture.setDrift(null);
   }
 }
+/**
+ * STU-873: in each font-pin sample, the first font query of the rows' text
+ * was sent after the signed file's probe line painted in `family`, and no
+ * probe ran out of time.
+ */
+function expectProbeFirst(
+  events: FontPinEvent[],
+  family: string,
+  label: string
+) {
+  const samples = events.flatMap((e, i) => (e.kind === "sample" ? [i] : []));
+  expect(samples.length, `${label}: font-pin samples`).toBeGreaterThan(0);
+  let from = 0;
+  for (const at of samples) {
+    const span = events.slice(from, at);
+    const first = span.findIndex((e) => e.kind === "query");
+    expect(first, `${label}: font queries in sample ${at}`).toBeGreaterThan(-1);
+    expect(
+      span
+        .slice(0, first)
+        .flatMap((e) => (e.kind === "probe-ready" ? [e.family] : [])),
+      `${label}: the probe painted before the first query of sample ${at}`
+    ).toEqual([family]);
+    expect(
+      span.filter((e) => e.kind === "probe-deadline"),
+      `${label}: no probe deadline`
+    ).toEqual([]);
+    from = at + 1;
+  }
+}
+
+/**
+ * A proxy in front of the fixture site that answers `held` with `bytes`
+ * only after release(), drops the connection of a request for `dropped`, and
+ * passes every other request through. waiting() counts the requests for
+ * `held` still unanswered, asked() all of them.
+ */
+async function heldFont(
+  target: string,
+  held: string,
+  bytes: Buffer,
+  dropped?: string
+) {
+  let open!: () => void;
+  const released = new Promise<void>((r) => (open = r));
+  let waiting = 0;
+  let asked = 0;
+  const server = http.createServer((req, res) => {
+    void (async () => {
+      if (req.url === held) {
+        asked++;
+        waiting++;
+        await released;
+        waiting--;
+        res.writeHead(200, {
+          "content-type": "font/woff2",
+          "cache-control": "no-store",
+        });
+        res.end(bytes);
+        return;
+      }
+      if (req.url === dropped) {
+        res.destroy();
+        return;
+      }
+      const upstream = await fetch(new URL(req.url ?? "/", target));
+      const body = Buffer.from(await upstream.arrayBuffer());
+      const headers: Record<string, string> = {};
+      upstream.headers.forEach((value, key) => {
+        if (!/^(content-encoding|content-length|transfer-encoding)$/i.test(key))
+          headers[key] = value;
+      });
+      res.writeHead(upstream.status, headers);
+      res.end(body);
+    })().catch(() => {
+      res.destroy();
+    });
+  });
+  const port = await freePort();
+  await new Promise<void>((resolve) =>
+    server.listen(port, "127.0.0.1", resolve)
+  );
+  return {
+    url: `http://127.0.0.1:${port}`,
+    waiting: () => waiting,
+    asked: () => asked,
+    /** Resolves with waiting() once `n` requests wait, or after 10 s. */
+    held: async (n: number) => {
+      for (let i = 0; i < 100 && waiting < n; i++)
+        await new Promise((r) => setTimeout(r, 100));
+      return waiting;
+    },
+    release: () => open(),
+    close: () => {
+      server.closeAllConnections();
+      return new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+/**
+ * A drift script that runs `body` in the page once, between the font pin's
+ * wait for the page's faces and its report of them.
+ */
+const afterFontWait = (body: string) => `(() => {
+  const f = window.__fidelity;
+  const fonts = f.fonts;
+  f.fonts = async function (spec) {
+    f.fonts = fonts;
+    ${body}
+    return fonts.call(this, spec);
+  };
+})();`;
+
+/** A DOM node in a DOM.getDocument answer. */
+interface DocNode {
+  nodeId: number;
+  nodeType: number;
+  nodeValue?: string;
+  attributes?: string[];
+  children?: DocNode[];
+  shadowRoots?: DocNode[];
+}
+
+/** Every node of a DOM.getDocument answer. */
+const docNodes = (n: DocNode): DocNode[] => [
+  n,
+  ...[...(n.children ?? []), ...(n.shadowRoots ?? [])].flatMap(docNodes),
+];
+
+/** The text nodes of the element whose text starts with `text`. */
+const textNodes = (root: DocNode, text: string) =>
+  docNodes(root)
+    .filter((n) =>
+      (n.children ?? []).some(
+        (c) => c.nodeType === 3 && c.nodeValue?.startsWith(text)
+      )
+    )
+    .flatMap((n) => (n.children ?? []).filter((c) => c.nodeType === 3));
+
+/**
+ * A wrapper for the font pin's DevTools commands that answers the font query
+ * of chosen nodes itself (STU-873): `fake(nodeId, ids)` returns the answer,
+ * throws, or returns undefined to let Chromium answer. `ids` names the text
+ * nodes of the heading and of the probe line, read from the document.
+ */
+function fontFault(
+  fake: (
+    nodeId: number,
+    ids: { heading: number[]; probe: number[] }
+  ) => unknown,
+  strip?: (root: DocNode) => void
+): NonNullable<FontPin["cdp"]> {
+  const ids = { heading: [] as number[], probe: [] as number[] };
+  return async (method, params, send) => {
+    if (method === "DOM.getDocument") {
+      const got = (await send(method, params)) as { root: DocNode };
+      ids.heading = textNodes(got.root, "We bu").map((n) => n.nodeId);
+      ids.probe = docNodes(got.root)
+        .filter((n) => (n.attributes ?? []).some((a) => a.startsWith("probe:")))
+        .flatMap((n) => (n.children ?? []).map((c) => c.nodeId));
+      strip?.(got.root);
+      return got;
+    }
+    if (method === "CSS.getPlatformFontsForNode") {
+      const answer = fake(params.nodeId as number, ids);
+      if (answer !== undefined) return answer;
+    }
+    return send(method, params);
+  };
+}
+
+/** STU-873's font pin fix: the four files its PR may change. */
+const STU873_FILES = [
+  "scripts/boards/check.ts",
+  "scripts/boards/inpage.js",
+  "e2e/fidelity-harness.spec.ts",
+  "e2e/design-tokens.spec.ts",
+];
+const STU873_SCOPE = "the font pin fix stays within its file list";
+const STU873_ONLY =
+  "STU-873's scope checks run on the PR that adds them, not on push builds";
+/** The PR that adds STU-873's scope checks: its base has none. */
+const onStu873 = (range: PrRange | null) =>
+  !!range &&
+  !git(["show", `${range.base}:${SPEC_FILE}`]).includes(STU873_SCOPE);
+
+/**
+ * Where STU-873 may change each file: the declarations, methods and tests
+ * of the font pin's readiness, sampling, diagnostics and tracing, and its
+ * scenarios (`own`), and the shared setup (`shared`), where only the font
+ * pin's own lines, listed here as they read, may come or go.
+ */
+const STU873_OWNERS: Record<
+  string,
+  { own: string[]; shared: Record<string, string[]> }
+> = {
+  "scripts/boards/check.ts": {
+    own: [
+      "import node:fs",
+      "import @playwright/test",
+      "FONT_WAIT_MS",
+      "PROBE_WAIT_MS",
+      "CLOSE_WAIT_MS",
+      "FontPinSend",
+      "FontPinEvent",
+      "FontPin",
+      "pinTrace",
+      "FontQuery",
+      "RunSample",
+      "FontOutcome",
+      "LATE",
+      "within",
+      "msSince",
+      "twoFrames",
+      "ProbeResult",
+      "queryFonts",
+      "paintedRuns",
+      "aliasFailures",
+      "coveredFontFailures",
+      "watchFonts",
+      "fontPinWait",
+    ],
+    shared: {
+      CheckOptions: [
+        "/** The font pin's trace, and a wrapper for its DevTools commands (tests). */",
+        "fontPin?: FontPin;",
+      ],
+      siteCapture: [
+        "fonts: Map<string, string>",
+        "fonts: Map<string, string>,",
+        "giveUpFonts: () => void",
+        "const fontRequests = watchFonts(ctx);",
+        "await keep(page, capture, fonts);",
+        "await keep(page, capture, fonts, fontRequests.giveUp);",
+        "await ctx.close();",
+        "await fontRequests.close();",
+      ],
+      checkSite: [
+        "async (page, cap, fonts) => {",
+        "async (page, cap, fonts, giveUpFonts) => {",
+        "// The font pin samples faces that have loaded, or that ran",
+        "// out of time (STU-873).",
+        "if (covered.length)",
+        "await fontPinWait(page, g.route, giveUpFonts, opts.fontPin);",
+        "where",
+        "where,",
+        "opts.fontPin",
+      ],
+    },
+  },
+  "scripts/boards/inpage.js": {
+    own: ["fontRuns"],
+    shared: {},
+  },
+  "e2e/fidelity-harness.spec.ts": {
+    own: [
+      "import prettier",
+      "import typescript",
+      "import ../scripts/boards/check",
+      "test: the fragment sans stands for IBM Plex Sans",
+      "test: a font that answers late is waited for and passes",
+      "test: a font that never loads still fails as a fallback",
+      "test: only the font given up on may be cancelled at close",
+      "test: an empty probe answer is asked again before any text",
+      "test: a held reply or frame ends the wait at its deadline",
+      "test: a missing glyph still fails the font check",
+      "test: wrong font bytes still fail the font check",
+      "test: font probe failures are reported as five separate outcomes",
+      "test: existing font pin checks and timeouts are preserved",
+      `test: ${STU873_SCOPE}`,
+      "expectProbeFirst",
+      "heldFont",
+      "afterFontWait",
+      "LATE_URL",
+      "lateHeading",
+      "DocNode",
+      "docNodes",
+      "textNodes",
+      "fontFault",
+      "STU873_FILES",
+      "STU873_SCOPE",
+      "STU873_ONLY",
+      "onStu873",
+      "STU873_OWNERS",
+      "ownerOf",
+      "DiffHunk",
+      "diffHunks",
+      "noIndexDiff",
+      "assertionsOf",
+      "EXPECTED",
+      "TIMEOUT",
+      "scopeFindings",
+    ],
+    shared: {
+      plexRun: [
+        "merged: string[] = []",
+        "merged: string[] = [],",
+        "fontPin?: FontPin",
+        "fontPin,",
+      ],
+    },
+  },
+  "e2e/design-tokens.spec.ts": {
+    own: [
+      "import ../scripts/boards/check",
+      "test: the fragment sans matches both production board rows",
+    ],
+    shared: {},
+  },
+};
+
+/**
+ * The owner of each line of `source`: the innermost test it is in (spec
+ * files), else in inpage.js the outermost method that holds it, or the
+ * outermost variable inside its wrapper, else its top-level statement's
+ * name. Imports read `import <module>`.
+ */
+function ownerOf(source: string, file: string): (line: number) => string {
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const starts = sf.getLineStarts();
+  const nameOf = (n: ts.Node): string | null => {
+    if (ts.isImportDeclaration(n))
+      return `import ${(n.moduleSpecifier as ts.StringLiteral).text}`;
+    if (ts.isVariableStatement(n))
+      return n.declarationList.declarations[0].name.getText(sf);
+    if (
+      (ts.isFunctionDeclaration(n) ||
+        ts.isInterfaceDeclaration(n) ||
+        ts.isTypeAliasDeclaration(n) ||
+        ts.isClassDeclaration(n) ||
+        ts.isMethodDeclaration(n) ||
+        ts.isVariableDeclaration(n)) &&
+      n.name
+    )
+      return n.name.getText(sf);
+    return null;
+  };
+  const isTest = (n: ts.Node): n is ts.CallExpression =>
+    ts.isCallExpression(n) &&
+    /^test(\.(skip|only|fixme))?$/.test(n.expression.getText(sf)) &&
+    !!n.arguments[0] &&
+    ts.isStringLiteralLike(n.arguments[0]);
+  return (line) => {
+    const pos = starts[Math.min(line, starts.length) - 1];
+    let top: string | null = null;
+    let inner: string | null = null;
+    let variable: string | null = null;
+    let test: string | null = null;
+    const visit = (n: ts.Node, depth: number) => {
+      if (pos < n.getFullStart() || pos >= n.getEnd()) return;
+      const name = nameOf(n);
+      if (depth === 0) top = name;
+      else if (name && !inner && ts.isMethodDeclaration(n)) inner = name;
+      else if (name && !inner && !variable && ts.isVariableStatement(n))
+        variable = name;
+      if (isTest(n))
+        test = `test: ${(n.arguments[0] as ts.StringLiteral).text}`;
+      n.forEachChild((c) => visit(c, depth + 1));
+    };
+    sf.forEachChild((c) => visit(c, 0));
+    if (test) return test;
+    if (file.endsWith(".js") && (inner ?? variable))
+      return (inner ?? variable)!;
+    return top ?? "(top level)";
+  };
+}
+
+interface DiffHunk {
+  file: string;
+  removed: { line: number; text: string }[];
+  added: { line: number; text: string }[];
+}
+
+/** The hunks of a `git diff -U0` of one file, with old and new line numbers. */
+function diffHunks(file: string, diff: string): DiffHunk[] {
+  const out: DiffHunk[] = [];
+  let hunk: DiffHunk | null = null;
+  let a = 0;
+  let b = 0;
+  for (const line of diff.split("\n")) {
+    const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (m) {
+      hunk = { file, removed: [], added: [] };
+      out.push(hunk);
+      a = Number(m[1]);
+      b = Number(m[2]);
+    } else if (!hunk || line.startsWith("+++") || line.startsWith("---"))
+      continue;
+    else if (line.startsWith("-"))
+      hunk.removed.push({ line: a++, text: line.slice(1) });
+    else if (line.startsWith("+"))
+      hunk.added.push({ line: b++, text: line.slice(1) });
+  }
+  return out;
+}
+
+/** `git diff -U0` from `before` to `after`, two texts. */
+function noIndexDiff(before: string, after: string): string {
+  const dir = tmp("stu873-diff-");
+  try {
+    writeFileSync(path.join(dir, "a"), before);
+    writeFileSync(path.join(dir, "b"), after);
+    return spawnSync(
+      "git",
+      ["diff", "--no-index", "-U0", "--no-color", "a", "b"],
+      { cwd: dir, encoding: "utf8" }
+    ).stdout;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Every assertion of `source`: the whole call that starts at `expect` or an
+ * `expect...` helper, its arguments and matchers included, on one line, with
+ * where it runs: its owner (ownerOf) and the conditions and loops around it.
+ */
+function assertionsOf(
+  source: string,
+  file: string
+): { line: number; at: string; text: string }[] {
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const owner = ownerOf(source, file);
+  const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+  const out: { line: number; at: string; text: string }[] = [];
+  const visit = (n: ts.Node, around: string[]) => {
+    if (ts.isCallExpression(n)) {
+      let root: ts.Expression = n;
+      while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root))
+        root = root.expression;
+      if (ts.isIdentifier(root) && /^expect([A-Z]|$)/.test(root.text)) {
+        const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+        const at = [owner(line), ...around].join(" > ");
+        out.push({ line, at, text: flat(n.getText(sf)) });
+        return;
+      }
+    }
+    n.forEachChild((c) => {
+      const body = ts.isIfStatement(n)
+        ? c !== n.expression
+        : ts.isIterationStatement(n, false) && c === n.statement;
+      const head = flat(source.slice(n.getStart(sf), c.getStart(sf)));
+      visit(c, body ? [...around, head] : around);
+    });
+  };
+  visit(sf, []);
+  return out;
+}
+
+/** An expected or actual value, and a timeout value, on a line. */
+const EXPECTED = /\b(expected|actual):/;
+const TIMEOUT = /timeout|setTimeout\(|waitForTimeout|\d_000\b|_MS\b/i;
+
+/**
+ * Why STU-873's diff of one file breaks its scope: an assertion that is not
+ * in the head as a whole where it was, an expected value or a timeout value
+ * removed and not put back word for word, a change outside the places the fix
+ * may change, and a change in shared setup that is not the font pin's.
+ */
+function scopeFindings(
+  file: string,
+  fork: string,
+  head: string,
+  diff: string
+): string[] {
+  const out: string[] = [];
+  const owners = STU873_OWNERS[file];
+  if (!owners) return [`${file}: not one of STU-873's files`];
+  const oldOwner = ownerOf(fork, file);
+  const newOwner = ownerOf(head, file);
+  const kept = assertionsOf(head, file).map((a) => `${a.at}: ${a.text}`);
+  for (const a of assertionsOf(fork, file)) {
+    const i = kept.indexOf(`${a.at}: ${a.text}`);
+    if (i >= 0) kept.splice(i, 1);
+    else
+      out.push(
+        `${file}:${a.line} (old): assertion changed in ${a.at}: ${a.text}`
+      );
+  }
+  const hunks = diffHunks(file, diff);
+  const added = new Set(
+    hunks.flatMap((h) => h.added.map((l) => l.text.trim()))
+  );
+  for (const h of hunks) {
+    for (const r of h.removed) {
+      const text = r.text.trim();
+      if (EXPECTED.test(text) && !added.has(text))
+        out.push(`${file}:${r.line} (old): expected value changed: ${text}`);
+      if (TIMEOUT.test(text) && !added.has(text))
+        out.push(`${file}:${r.line} (old): timeout changed: ${text}`);
+    }
+    // A blank line holds no code, whoever owns it.
+    const lines = [
+      ...h.removed.map((l) => ({ ...l, owner: oldOwner(l.line), side: "old" })),
+      ...h.added.map((l) => ({ ...l, owner: newOwner(l.line), side: "new" })),
+    ].filter((l) => l.text.trim());
+    for (const l of lines) {
+      const text = l.text.trim();
+      const at = `${file}:${l.line} (${l.side})`;
+      const shared = owners.shared[l.owner];
+      if (shared) {
+        if (!shared.includes(text))
+          out.push(
+            `${at}: a shared setup change that is not the font pin's: ${text}`
+          );
+      } else if (!owners.own.includes(l.owner))
+        out.push(`${at}: a change in ${l.owner}: ${text}`);
+    }
+  }
+  return out;
+}
+
 const PRV31_ONLY = "PRV-31's checks run on the PR that adds its ticket";
 /** The paths PRV-31's PR may change. */
 const PRV31_SCOPE = [
@@ -15401,7 +16884,9 @@ const P46_TICKET = "docs/tickets/PRV-46.md";
 const P46_ORIGIN = "http://p46.invalid";
 /** Whether the run is PRV-46's PR: its base lacks the ticket, its head adds it. */
 const onPrv46 = (range: PrRange | null) =>
-  !!range && !existsAt(range.base, P46_TICKET) && existsAt(range.head, P46_TICKET);
+  !!range &&
+  !existsAt(range.base, P46_TICKET) &&
+  existsAt(range.head, P46_TICKET);
 const P46_ROW: Row = {
   id: "s",
   section: "s",
@@ -15611,10 +17096,12 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
       const site = (css = "") =>
         p46Capture(
           browser,
-          p46Html("4 projects", [{ pv: 100 }, { pv: 100 }, { pv: 100 }, { pv: 100 }]).replace(
-            "</style>",
-            `.c{${css}}</style>`
-          ),
+          p46Html("4 projects", [
+            { pv: 100 },
+            { pv: 100 },
+            { pv: 100 },
+            { pv: 100 },
+          ]).replace("</style>", `.c{${css}}</style>`),
           "site",
           {},
           undefined,
@@ -15644,7 +17131,9 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
       // One pixel off, left or wider, is reported on the drawn key.
       const shifted = lines(drawn, await site("margin-right:1px"));
       expect(shifted).toEqual(
-        expect.arrayContaining([expect.stringMatching(new RegExp(`^${escapeRe(at)} key ${key} x: `))])
+        expect.arrayContaining([
+          expect.stringMatching(new RegExp(`^${escapeRe(at)} key ${key} x: `)),
+        ])
       );
       const wider = lines(
         drawn,
@@ -15652,16 +17141,22 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
       );
       expect(wider).toEqual(
         expect.arrayContaining([
-          expect.stringMatching(new RegExp(`^${escapeRe(at)} key ${key} width: `)),
+          expect.stringMatching(
+            new RegExp(`^${escapeRe(at)} key ${key} width: `)
+          ),
         ])
       );
-      expect(wider.some((l) => l.includes(`key ${key} x:`)), "x held").toBe(
-        false
-      );
+      expect(
+        wider.some((l) => l.includes(`key ${key} x:`)),
+        "x held"
+      ).toBe(false);
       // A drawn text in no key of its own fails, by row.
       const unkeyed = await p46Board(
         browser,
-        P46_BOARD.replace('<p class="c">10 projects</p>', '<div class="c">10 projects</div>'),
+        P46_BOARD.replace(
+          '<p class="c">10 projects</p>',
+          '<div class="c">10 projects</div>'
+        ),
         [row],
         width
       );
@@ -15681,7 +17176,12 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
       expect(inSpan.rendered?.[0].key).toBeNull();
       const spanSite = await p46Capture(
         browser,
-        p46Html("4 projects", [{ pv: 100 }, { pv: 100 }, { pv: 100 }, { pv: 100 }])
+        p46Html("4 projects", [
+          { pv: 100 },
+          { pv: 100 },
+          { pv: 100 },
+          { pv: 100 },
+        ])
           .replace('<p class="c">4 projects</p>', span("4 projects"))
           .replace("</style>", ".c span{margin-left:1px}</style>"),
         "site",
@@ -15715,7 +17215,10 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
       // each still fails, by row.
       for (const [why, html] of [
         ["styled", await interp("%", ' style="color:red"')],
-        ["inline-block", await interp("%", "", ".sc-interp{display:inline-block}")],
+        [
+          "inline-block",
+          await interp("%", "", ".sc-interp{display:inline-block}"),
+        ],
         ["more text", await interp("All %")],
       ] as const) {
         expect(html.rendered?.[0].key, why).toBeNull();
@@ -15759,13 +17262,22 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
     expect(drawn.rows.s!.copy).toContain("4 projects");
     const bare = await p46Capture(
       browser,
-      p46Html("4 projects", [{ pv: 100 }, { pv: 100 }, { pv: 100 }, { pv: 100 }]),
+      p46Html("4 projects", [
+        { pv: 100 },
+        { pv: 100 },
+        { pv: 100 },
+        { pv: 100 },
+      ]),
       "site"
     );
     expect(
-      compareRow("s", P46_WHERE, drawn.rows.s!, bare.rows.s!).map(describeFailure)
+      compareRow("s", P46_WHERE, drawn.rows.s!, bare.rows.s!).map(
+        describeFailure
+      )
     ).toEqual(
-      expect.arrayContaining(["s [default, 1440, light] key image:0: expected present, got missing"])
+      expect.arrayContaining([
+        "s [default, 1440, light] key image:0: expected present, got missing",
+      ])
     );
     // Text split over elements cannot be drawn without losing one: refused.
     await expect(
@@ -15923,7 +17435,9 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
       /frame D28\.3/
     );
     // A frame's top edge: its own line, and the gap before it.
-    expect(await lines(p46Site(4, 160, [{ pvStyle: "margin-top:12px" }]))).toEqual(
+    expect(
+      await lines(p46Site(4, 160, [{ pvStyle: "margin-top:12px" }]))
+    ).toEqual(
       expect.arrayContaining([
         "s [default, 1440, light] frame D28.1 y: expected 137, got 149",
         "s [default, 1440, light] gap text:0 to frame D28.1: expected 37, got 49",
@@ -16186,12 +17700,15 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
     ])
       expect(loopSelectorProblem(board), board).toBeNull();
     // The frame recorded is the one the signed value names.
-    const board = p46Html("10 projects", [
-      { pv: 100 },
-      { pv: 50 },
-    ])
-      .replace('style="height:100px;"', 'data-label="a>b" style="height:100px;"')
-      .replace('style="height:50px;"', 'data-label="a > b" style="height:50px;"');
+    const board = p46Html("10 projects", [{ pv: 100 }, { pv: 50 }])
+      .replace(
+        'style="height:100px;"',
+        'data-label="a>b" style="height:100px;"'
+      )
+      .replace(
+        'style="height:50px;"',
+        'data-label="a > b" style="height:50px;"'
+      );
     const d = {
       ...P46_FRAME,
       board: 'ol > sc-for > li > div[data-label="a>b"]',
@@ -16212,7 +17729,8 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
     const refused = listRefusals("theme", true, [motion]);
     expect(refused).toEqual([
       {
-        expected: "a state not held in flight, where a list's frames are compared",
+        expected:
+          "a state not held in flight, where a list's frames are compared",
         actual: "theme is held in flight",
       },
       {
@@ -16226,7 +17744,9 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
   test("a held state stops a capture that would draw or leave rows out, by row", async ({
     browser,
   }) => {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+    const page = await browser.newPage({
+      viewport: { width: 1440, height: 1000 },
+    });
     try {
       await page.addInitScript({ path: INPAGE });
       await page.route(`${P46_ORIGIN}/**`, (route) =>
@@ -16235,7 +17755,9 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
       await page.goto(`${P46_ORIGIN}/work`);
       const sections: Sections = {
         ...P46_SECTIONS,
-        states: { held: { inFlight: true, steps: [] } as Sections["states"][string] },
+        states: {
+          held: { inFlight: true, steps: [] } as Sections["states"][string],
+        },
       };
       await expect(
         captureState(
@@ -16257,7 +17779,9 @@ test.describe("PRV-46 signed copy rows at regen and frame rows on lists", () => 
             ],
           }
         )
-      ).rejects.toThrow("held is held in flight: nothing can be unwrapped or left out (D31)");
+      ).rejects.toThrow(
+        "held is held in flight: nothing can be unwrapped or left out (D31)"
+      );
     } finally {
       await page.close();
     }
@@ -16444,10 +17968,7 @@ async function p46PairLines(
     ).map(describeFailure),
   ];
 }
-const P46_PAIR_BOARD: [string, string] = [
-  p46Grid(),
-  p46Grid({ pressed: 1 }),
-];
+const P46_PAIR_BOARD: [string, string] = [p46Grid(), p46Grid({ pressed: 1 })];
 /** The site as D28 needs it: each preview frame exactly the board's box. */
 const p46PairSite = (
   from: P46GridOpts = {},
@@ -16483,9 +18004,7 @@ test.describe("PRV-46 zero-fold frame rows", () => {
     );
     expect(s.flat).toBe(true);
     // Without the row the frames' contents differ.
-    expect(compareRow("s", P46_WHERE, s.ref, s.site).length).toBeGreaterThan(
-      0
-    );
+    expect(compareRow("s", P46_WHERE, s.ref, s.site).length).toBeGreaterThan(0);
     // One frame on one element, a key beside it, the same box both sides.
     const row = { ...FRAME_ROW, section: ["s"] };
     const beside = synthRow(
@@ -16666,9 +18185,7 @@ test.describe("PRV-46 zero-fold frame rows", () => {
       expect(s.resolve([controlRefusal(P46_FROM)]), name).toEqual(
         s.resolve([plain])
       );
-      expect(s.resolve([]).frames, `${name}: refused without one`).toEqual(
-        []
-      );
+      expect(s.resolve([]).frames, `${name}: refused without one`).toEqual([]);
     }
     // The tolerances are PRV-22's.
     expect(TOLERANCE).toEqual({
@@ -16700,7 +18217,10 @@ test.describe("PRV-46 copy through display:contents", () => {
       `<h2>Card 1</h2><a href="/work/0">Open</a>${extra}${close}</li></ol></section>`;
     const wrapped = card('<div style="display:contents">', "</div>");
     const frames = (q: ReturnType<typeof rowQueries>) =>
-      q.map((x) => ({ ...x, frames: [{ id: "D28", selector: "ol > li .pv" }] }));
+      q.map((x) => ({
+        ...x,
+        frames: [{ id: "D28", selector: "ol > li .pv" }],
+      }));
     const read = async (html: string) =>
       (await p46Capture(browser, html, "site", {}, frames)).rows.s!;
     const through = await read(wrapped);
@@ -16954,7 +18474,8 @@ test.describe("PRV-46 list frames and a copy row through regen and the check", (
             (c.framed ?? []).map((f) => [f.section, f.frames.length])
           );
           const live = key.startsWith("light/filter-live");
-          const framed = key.startsWith("light/") && !key.includes("filter-draft");
+          const framed =
+            key.startsWith("light/") && !key.includes("filter-draft");
           expect(lengths, `${file} ${key}`).toEqual(
             framed
               ? live
@@ -16981,7 +18502,9 @@ test.describe("PRV-46 list frames and a copy row through regen and the check", (
         ] as [string, string][],
         css: FX46_CSS + (o.css ?? ""),
       });
-      type Override = Partial<Pick<BoardsDir, "deviations" | "merged" | "sections">>;
+      type Override = Partial<
+        Pick<BoardsDir, "deviations" | "merged" | "sections">
+      >;
       const check = async (only: Partial<Only>, boards: Override = {}) =>
         (
           await checkSite({
@@ -17047,10 +18570,16 @@ test.describe("PRV-46 list frames and a copy row through regen and the check", (
 
       // The gap between the two lists, three pixels wider.
       server.setDrift(site({ css: "#p46-next { margin-top: 3px; }" }));
-      const gap = await check({ states: ["default"], rm: false, widths: ["1440"] as Width[] });
+      const gap = await check({
+        states: ["default"],
+        rm: false,
+        widths: ["1440"] as Width[],
+      });
       expect(
-        gap.some((l) => l.startsWith(at("fx/p46-page", "default")) && / gap /.test(` ${l}`)) ||
-          gap.some((l) => /gap/.test(l) && l.includes("fx/p46")),
+        gap.some(
+          (l) =>
+            l.startsWith(at("fx/p46-page", "default")) && / gap /.test(` ${l}`)
+        ) || gap.some((l) => /gap/.test(l) && l.includes("fx/p46")),
         gap.join("\n")
       ).toBe(true);
 
@@ -17060,13 +18589,21 @@ test.describe("PRV-46 list frames and a copy row through regen and the check", (
         site({ first: [...FX46_FIRST, { slug: "f", kind: "live" }] })
       );
       expect(
-        await check({ states: ["default"], rm: false, widths: ["1440"] as Width[] })
+        await check({
+          states: ["default"],
+          rm: false,
+          widths: ["1440"] as Width[],
+        })
       ).toContain(
         `${at("fx/p46", "default")}frame F1.1 built: expected 2 elements matching ol > li > .p46-pv, the frames the reference recorded, got 3 elements`
       );
 
       server.setDrift(site());
-      const light: Partial<Only> = { states: ["default"], rm: false, widths: ["1440"] as Width[] };
+      const light: Partial<Only> = {
+        states: ["default"],
+        rm: false,
+        widths: ["1440"] as Width[],
+      };
       // The copy row unsigned: the reference drawn with it is stale in
       // every section checked from it.
       expect(
@@ -17162,14 +18699,20 @@ test.describe("PRV-46 list frames and a copy row through regen and the check", (
           `${at("fx/p46", "default")}frame ${id} board: expected one frame row on a list, and no other frame row, in the section, got F1, F2`
         );
       // Held in flight: the list's frames are refused, by name.
-      const held = await check({ states: ["theme-reveal"], rm: false, widths: ["1440"] as Width[] });
+      const held = await check({
+        states: ["theme-reveal"],
+        rm: false,
+        widths: ["1440"] as Width[],
+      });
       for (const row of ["fx/p46", "fx/p46-next"])
         expect(held, row).toContain(
           `${at(row, "theme-reveal")}frame F1.1: expected a state not held in flight, where a list's frames are compared, got theme-reveal is held in flight`
         );
       // Board motion in the list's section: refused, by name.
       const specFile = path.join(work, "spec.json");
-      const spec = readJson<{ boards: Record<string, { captures: Record<string, Capture> }> }>(specFile);
+      const spec = readJson<{
+        boards: Record<string, { captures: Record<string, Capture> }>;
+      }>(specFile);
       spec.boards[FX46_BOARD].captures["light/default"].motion.push({
         row: "fx/p46",
         key: "heading:0",

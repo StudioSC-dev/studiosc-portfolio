@@ -4,6 +4,7 @@
  * sections.json, deviations.md, merged.json) and renders only the site.
  */
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import type { Browser, Page } from "@playwright/test";
+import type { Browser, BrowserContext, Page, Request } from "@playwright/test";
 import {
   BOARD_ORIGIN,
   blankPng,
@@ -224,6 +225,8 @@ export interface CheckOptions {
   only?: Only;
   /** Overrides for the harness: the register and merged list to apply. */
   boards?: Partial<Pick<BoardsDir, "deviations" | "merged" | "sections">>;
+  /** The font pin's trace, and a wrapper for its DevTools commands (tests). */
+  fontPin?: FontPin;
 }
 
 export interface CheckResult {
@@ -529,36 +532,205 @@ interface CoveredRow {
 const RUN_ATTR = "data-fidelity-run";
 
 /**
+ * How long the font pin waits for each thing it needs before it samples
+ * (STU-873): a face the page is still loading when the pin starts, and the
+ * signed file's probe line painted in that file. At the deadline it reports
+ * what is missing.
+ */
+export const FONT_WAIT_MS = 15_000;
+export const PROBE_WAIT_MS = 15_000;
+/** How long a capture that gave up on a font waits for its other requests. */
+const CLOSE_WAIT_MS = 5_000;
+
+/** A DevTools command as the font pin sends it. */
+export type FontPinSend = (
+  method: string,
+  params: Record<string, unknown>
+) => Promise<unknown>;
+
+/** What the font pin saw, in order: its waits, its samples and its outcomes. */
+export type FontPinEvent =
+  | { kind: "font-wait"; route: string; deadline: number }
+  | { kind: "font-ready"; route: string; ms: number }
+  | { kind: "font-deadline"; route: string; ms: number; problem: string }
+  | { kind: "probe-ready"; sha256: string; family: string; ms: number }
+  | { kind: "probe-deadline"; sha256: string; ms: number; problem: string }
+  | { kind: "query"; run: string; nodeId: number }
+  | {
+      kind: "sample";
+      runs: { id: string; row: string; text: string; sample: RunSample }[];
+    }
+  | {
+      kind: "outcome";
+      where: Where;
+      run: string;
+      text: string;
+      outcome: FontOutcome;
+    };
+
+export interface FontPin {
+  trace?: (e: FontPinEvent) => void;
+  /** Wraps each DevTools command the font pin sends. */
+  cdp?: (
+    method: string,
+    params: Record<string, unknown>,
+    send: FontPinSend
+  ) => Promise<unknown>;
+}
+
+/** Records an event to the caller and to the file FONTPIN_TRACE names. */
+function pinTrace(pin: FontPin | undefined, e: FontPinEvent) {
+  pin?.trace?.(e);
+  const file = process.env.FONTPIN_TRACE;
+  if (file)
+    appendFileSync(
+      file,
+      JSON.stringify({ t: Date.now(), pid: process.pid, ...e }) + "\n"
+    );
+}
+
+/** One CSS.getPlatformFontsForNode answer: the fonts, or what it threw. */
+type FontQuery =
+  | { nodeId: number; fonts: PaintedFont[] }
+  | { nodeId: number; error: string };
+
+/** A run's text nodes and each one's answer, as Chromium gave it. */
+export interface RunSample {
+  nodes: number[];
+  queries: FontQuery[];
+}
+
+/** Why a run's painted fonts are not the signed file's, one per run. */
+export type FontOutcome =
+  | "probe-failed"
+  | "node-missing"
+  | "query-threw"
+  | "empty-sample"
+  | "fallback";
+
+/** What `within` gives for work that was not done by its deadline. */
+const LATE = Symbol("late");
+
+/**
+ * `work`'s result, or LATE once `performance.now()` reaches `deadline`: a
+ * result that comes later is dropped, so nothing the font pin waits for can
+ * hold it longer (STU-873).
+ */
+async function within<T>(
+  work: Promise<T>,
+  deadline: number
+): Promise<T | typeof LATE> {
+  let timer: NodeJS.Timeout | undefined;
+  // Node fires a timer up to 2 ms early by this clock, so one is added.
+  const left = Math.ceil(Math.max(0, deadline - performance.now())) + 1;
+  const late = new Promise<typeof LATE>((r) => {
+    timer = setTimeout(r, left, LATE);
+  });
+  // Left behind at the deadline, it may still fail once the page closes.
+  work.catch(() => {});
+  try {
+    const got = await Promise.race([work, late]);
+    return performance.now() < deadline ? got : LATE;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const msSince = (start: number) => Math.ceil(performance.now() - start);
+
+/** Resolves once the page has drawn two frames. */
+const twoFrames = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((r) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => r()))
+      )
+  );
+
+/** The signed file's probe: the family it paints, or why it named none. */
+type ProbeResult = { family: string } | { problem: string };
+
+/**
+ * The fonts of `nodes` as Chromium reports them, each query kept apart.
+ * `sending` hears of each query just before it is sent.
+ */
+async function queryFonts(
+  send: FontPinSend,
+  nodes: number[],
+  sending?: (nodeId: number) => void
+): Promise<FontQuery[]> {
+  const out: FontQuery[] = [];
+  for (const nodeId of nodes) {
+    sending?.(nodeId);
+    out.push(
+      await send("CSS.getPlatformFontsForNode", { nodeId }).then(
+        (got) => ({
+          nodeId,
+          fonts: (got as { fonts: PaintedFont[] }).fonts.map((f) => ({
+            familyName: f.familyName,
+            isCustomFont: f.isCustomFont,
+          })),
+        }),
+        (e: unknown) => ({
+          nodeId,
+          error: e instanceof Error ? e.message : String(e),
+        })
+      )
+    );
+  }
+  return out;
+}
+
+/**
  * The text runs of `rows` and the fonts Chromium painted each with: those
  * of the run's own text nodes, or of the text in a control's user-agent
  * shadow tree (its value or placeholder), never a child element's. Each of
  * `probes` (id to URL) is painted in a face loaded from that URL alone,
- * under `probe:<id>`.
+ * under `probe:<id>`, and names the family it paints (`probed`) before any
+ * run is sampled: a line Chromium has not laid out yet reports no font.
+ * Each run keeps its text nodes and every answer, a query that threw apart
+ * from one that found no font.
  */
 async function paintedRuns(
   page: Page,
   rows: RowQuery[],
   sections: BoardsDir["sections"],
-  probes: Record<string, string>
-): Promise<{ runs: FontRun[]; painted: Map<string, PaintedFont[]> }> {
-  const runs = (await page.evaluate(
+  probes: Record<string, string>,
+  pin?: FontPin
+): Promise<{
+  runs: FontRun[];
+  samples: Map<string, RunSample>;
+  probed: Map<string, ProbeResult>;
+}> {
+  const { runs, probes: loads } = (await page.evaluate(
     (spec) =>
       (
         window as unknown as {
           __fidelity: { fontRuns(s: unknown): Promise<unknown> };
         }
       ).__fidelity.fontRuns(spec),
-    { rows, keys: sections.keys, probes, attr: RUN_ATTR }
-  )) as FontRun[];
-  const painted = new Map<string, PaintedFont[]>();
+    {
+      rows,
+      keys: sections.keys,
+      probes,
+      attr: RUN_ATTR,
+      deadline: PROBE_WAIT_MS,
+    }
+  )) as { runs: FontRun[]; probes: Record<string, string> };
+  const samples = new Map<string, RunSample>();
+  const probed = new Map<string, ProbeResult>();
   const cdp = await page.context().newCDPSession(page);
+  const raw: FontPinSend = (method, params) =>
+    cdp.send(method as "DOM.enable", params as never);
+  const send: FontPinSend = (method, params) =>
+    pin?.cdp ? pin.cdp(method, params, raw) : raw(method, params);
   try {
-    await cdp.send("DOM.enable");
-    await cdp.send("CSS.enable");
-    const { root } = await cdp.send("DOM.getDocument", {
+    await send("DOM.enable", {});
+    await send("CSS.enable", {});
+    const { root } = (await send("DOM.getDocument", {
       depth: -1,
       pierce: true,
-    });
+    })) as { root: CdpNode };
     // A run's fonts are those of its own text nodes (a control's, in its
     // user-agent shadow tree): a child element's text is its own run.
     const TEXT = 3;
@@ -586,20 +758,83 @@ async function paintedRuns(
         visit(c);
     };
     visit(root);
-    for (const [id, nodes] of tagged) {
-      const fonts = new Map<string, PaintedFont>();
-      for (const nodeId of nodes) {
-        const got = await cdp
-          .send("CSS.getPlatformFontsForNode", { nodeId })
-          .catch(() => ({ fonts: [] }));
-        for (const f of got.fonts)
-          fonts.set(`${f.familyName}|${f.isCustomFont}`, {
-            familyName: f.familyName,
-            isCustomFont: f.isCustomFont,
-          });
+    const nodesOf = new Map(tagged);
+    // Each probe line paints in its face before any run is sampled, frame by
+    // frame until PROBE_WAIT_MS.
+    for (const sha of Object.keys(probes)) {
+      const start = performance.now();
+      const deadline = start + PROBE_WAIT_MS;
+      const nodes = nodesOf.get(`probe:${sha}`) ?? [];
+      let result: ProbeResult | null =
+        loads[sha] !== "loaded"
+          ? { problem: `its face did not load (${loads[sha] ?? "no probe"})` }
+          : nodes.length
+            ? null
+            : { problem: "no probe text node to query" };
+      let last: FontQuery[] | null = null;
+      let drawn = false;
+      while (!result) {
+        const got = await within(queryFonts(send, nodes), deadline);
+        if (got !== LATE) {
+          last = got;
+          const family = got
+            .flatMap((q) => ("fonts" in q ? q.fonts : []))
+            .find((f) => f.isCustomFont)?.familyName;
+          if (family) {
+            result = { family };
+            break;
+          }
+          if ((await within(twoFrames(page), deadline)) !== LATE) {
+            drawn = true;
+            continue;
+          }
+        }
+        // The deadline: the probe's last answer, or what never came.
+        const threw = last?.find((q) => "error" in q);
+        result = {
+          problem: !last
+            ? `its query got no answer within ${PROBE_WAIT_MS} ms`
+            : threw && "error" in threw
+              ? `its query threw: ${threw.error}`
+              : !drawn
+                ? `the page drew no frame within ${PROBE_WAIT_MS} ms`
+                : `no custom font painted it within ${PROBE_WAIT_MS} ms`,
+        };
       }
-      painted.set(id, [...fonts.values()]);
+      probed.set(sha, result);
+      pinTrace(
+        pin,
+        "family" in result
+          ? {
+              kind: "probe-ready",
+              sha256: sha,
+              family: result.family,
+              ms: msSince(start),
+            }
+          : {
+              kind: "probe-deadline",
+              sha256: sha,
+              ms: msSince(start),
+              problem: result.problem,
+            }
+      );
     }
+    for (const run of runs) {
+      const nodes = nodesOf.get(run.id) ?? [];
+      const queries = await queryFonts(send, nodes, (nodeId) =>
+        pinTrace(pin, { kind: "query", run: run.id, nodeId })
+      );
+      samples.set(run.id, { nodes, queries });
+    }
+    pinTrace(pin, {
+      kind: "sample",
+      runs: runs.map((r) => ({
+        id: r.id,
+        row: r.row,
+        text: r.text,
+        sample: samples.get(r.id)!,
+      })),
+    });
   } finally {
     await cdp.detach();
     await page.evaluate(
@@ -612,7 +847,7 @@ async function paintedRuns(
       RUN_ATTR
     );
   }
-  return { runs, painted };
+  return { runs, samples, probed };
 }
 
 /** A font URL as a failure names it. */
@@ -660,9 +895,10 @@ function aliasFailures(
   served: Map<string, string>,
   covered: CoveredRow[],
   runs: FontRun[],
-  painted: Map<string, PaintedFont[]>,
-  probed: Map<string, string>,
-  where: Where
+  samples: Map<string, RunSample>,
+  probed: Map<string, ProbeResult>,
+  where: Where,
+  pin?: FontPin
 ): Failure[] {
   const out: Failure[] = [];
   const seen = new Set<string>();
@@ -717,19 +953,121 @@ function aliasFailures(
         `a loaded face of the signed file at ${run.weight} ${run.style}`,
         "no loaded face: the text falls back"
       );
-    const want = probed.get(a.sha256);
-    const fonts = painted.get(run.id) ?? [];
-    if (
-      !want ||
-      !fonts.length ||
-      fonts.some((f) => !f.isCustomFont || f.familyName !== want)
-    )
-      push(
-        `painted by the signed file${want ? ` (${want})` : ""}`,
-        `painted by ${fonts.map((f) => f.familyName).join(", ") || "no font"}`
-      );
+    const probe = probed.get(a.sha256);
+    const want = probe && "family" in probe ? probe.family : undefined;
+    const sample = samples.get(run.id) ?? { nodes: [], queries: [] };
+    const byName = new Map<string, PaintedFont>();
+    for (const q of sample.queries)
+      if ("fonts" in q)
+        for (const f of q.fonts)
+          byName.set(`${f.familyName}|${f.isCustomFont}`, f);
+    const fonts = [...byName.values()];
+    const threw = sample.queries.find((q) => "error" in q);
+    // One outcome per run, the first that applies.
+    let outcome: [FontOutcome, string] | null = null;
+    if (!want)
+      outcome = [
+        "probe-failed",
+        `the signed file's probe named no face: ${probe && "problem" in probe ? probe.problem : "no loaded face of the signed file to probe"}`,
+      ];
+    else if (!sample.nodes.length)
+      outcome = ["node-missing", "no text node of the run to query"];
+    else if (threw && "error" in threw)
+      outcome = ["query-threw", `the font query threw: ${threw.error}`];
+    else if (!fonts.length)
+      outcome = ["empty-sample", "Chromium reported no font"];
+    else if (fonts.some((f) => !f.isCustomFont || f.familyName !== want))
+      outcome = [
+        "fallback",
+        `painted by ${fonts.map((f) => f.familyName).join(", ")}`,
+      ];
+    if (outcome) {
+      push(`painted by the signed file${want ? ` (${want})` : ""}`, outcome[1]);
+      pinTrace(pin, {
+        kind: "outcome",
+        where,
+        run: run.id,
+        text: run.text,
+        outcome: outcome[0],
+      });
+    }
   }
   return out;
+}
+
+/**
+ * Closes a site context whose font pin may have given up on a font
+ * (STU-873). `giveUp` marks the font requests still unanswered at the pin's
+ * deadline. The context's routes stay until `close`, where only those
+ * requests may be cancelled without failing the run: any other request
+ * still in flight then fails it, as it does without the font pin.
+ */
+function watchFonts(ctx: BrowserContext) {
+  const open = new Set<Request>();
+  const givenUp = new Set<Request>();
+  ctx.on("request", (r) => open.add(r));
+  ctx.on("requestfinished", (r) => open.delete(r));
+  ctx.on("requestfailed", (r) => open.delete(r));
+  const others = () => [...open].some((r) => !givenUp.has(r));
+  return {
+    giveUp: () => {
+      for (const r of open) if (r.resourceType() === "font") givenUp.add(r);
+    },
+    close: async () => {
+      if ([...givenUp].some((r) => open.has(r))) {
+        const deadline = performance.now() + CLOSE_WAIT_MS;
+        while (others() && performance.now() < deadline)
+          await new Promise((r) => setTimeout(r, 50));
+        if (!others()) {
+          // The pages close first, so nothing is asked for without a route.
+          for (const page of ctx.pages()) await page.close();
+          await ctx.unrouteAll({ behavior: "ignoreErrors" });
+        }
+      }
+      await ctx.close();
+    },
+  };
+}
+
+/**
+ * Waits, at most FONT_WAIT_MS, for the faces the page is still loading when
+ * the font pin starts (STU-873) and for a frame laid out in them. At the
+ * deadline the pin samples the text as it is painted, and `giveUp` marks the
+ * font requests it stopped waiting for.
+ */
+async function fontPinWait(
+  page: Page,
+  route: string,
+  giveUp: () => void,
+  pin?: FontPin
+) {
+  const start = performance.now();
+  const deadline = start + FONT_WAIT_MS;
+  const isLoading = () =>
+    within(
+      page.evaluate(() => document.fonts.status === "loading"),
+      deadline
+    );
+  let loading = await isLoading();
+  if (loading === false) return;
+  pinTrace(pin, { kind: "font-wait", route, deadline: FONT_WAIT_MS });
+  while (loading === true) {
+    await new Promise((r) => setTimeout(r, 100));
+    loading = await isLoading();
+  }
+  let problem: string | null = null;
+  if (loading === LATE) {
+    problem = "the page was still loading a font";
+    giveUp();
+  } else if ((await within(twoFrames(page), deadline)) === LATE)
+    problem = "the page drew no frame after its fonts loaded";
+  const ms = msSince(start);
+  pinTrace(
+    pin,
+    problem
+      ? { kind: "font-deadline", route, ms, problem }
+      : { kind: "font-ready", route, ms }
+  );
 }
 
 /**
@@ -743,7 +1081,8 @@ async function coveredFontFailures(
   faces: FontFaceReport[],
   served: Map<string, string>,
   covered: CoveredRow[],
-  where: Where
+  where: Where,
+  pin?: FontPin
 ): Promise<Failure[]> {
   const probes: Record<string, string> = {};
   for (const a of covered.flatMap((c) => c.aliases)) {
@@ -752,7 +1091,7 @@ async function coveredFontFailures(
     );
     if (f) probes[a.sha256] = f.urls[0];
   }
-  const { runs, painted } = await paintedRuns(
+  const { runs, samples, probed } = await paintedRuns(
     page,
     rowQueries(
       sections.rows.filter((r) => covered.some((c) => c.id === r.id)),
@@ -760,14 +1099,19 @@ async function coveredFontFailures(
       "site"
     ),
     sections,
-    probes
+    probes,
+    pin
   );
-  const probed = new Map<string, string>();
-  for (const sha of Object.keys(probes)) {
-    const font = painted.get(`probe:${sha}`)?.find((f) => f.isCustomFont);
-    if (font) probed.set(sha, font.familyName);
-  }
-  return aliasFailures(faces, served, covered, runs, painted, probed, where);
+  return aliasFailures(
+    faces,
+    served,
+    covered,
+    runs,
+    samples,
+    probed,
+    where,
+    pin
+  );
 }
 
 /** A frame row's selector on one side, as a row query carries it. */
@@ -854,7 +1198,8 @@ async function siteCapture(
   keep: (
     page: Page,
     capture: Capture,
-    fonts: Map<string, string>
+    fonts: Map<string, string>,
+    giveUpFonts: () => void
   ) => Promise<void>
 ): Promise<Capture> {
   const fonts = new Map<string, string>();
@@ -865,6 +1210,7 @@ async function siteCapture(
     { width: g.width, reducedMotion: rm },
     fonts
   );
+  const fontRequests = watchFonts(ctx);
   try {
     const page = await ctx.newPage();
     await load(page, g.route, boards.sections.clock);
@@ -894,10 +1240,10 @@ async function siteCapture(
       "site",
       { tokenNames, allMotion: rm }
     );
-    await keep(page, capture, fonts);
+    await keep(page, capture, fonts, fontRequests.giveUp);
     return capture;
   } finally {
-    await ctx.close();
+    await fontRequests.close();
   }
 }
 
@@ -1234,7 +1580,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           framing,
           listing,
           listFrame,
-          async (page, cap, fonts) => {
+          async (page, cap, fonts, giveUpFonts) => {
             // In every state, motion on and reduced: a font a step or the
             // reduced-motion styles swap in is still the site's font. Each
             // failure is named once, in the first state it shows. The rows a
@@ -1246,6 +1592,10 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
               return b && aliases.length ? [{ id: r.id, aliases, ref: b }] : [];
             });
             if (g.rows.length) {
+              // The font pin samples faces that have loaded, or that ran
+              // out of time (STU-873).
+              if (covered.length)
+                await fontPinWait(page, g.route, giveUpFonts, opts.fontPin);
               const report = await fontsReport(
                 page,
                 rowQueries(g.rows, sections.rows, "site"),
@@ -1266,7 +1616,8 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
                     report.faces,
                     fonts,
                     covered,
-                    where
+                    where,
+                    opts.fontPin
                   ))
                 );
               for (const f of found) {
@@ -1362,7 +1713,11 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           // compared whole: held in flight, or beside board motion.
           if (rec)
             refusals.push(
-              ...listRefusals(label, !!def?.inFlight, rowMotion(ref.motion, row))
+              ...listRefusals(
+                label,
+                !!def?.inFlight,
+                rowMotion(ref.motion, row)
+              )
             );
           // A dark capture holds a frame row only where the toggle changed
           // colours alone (PRV-34 final round, rule 4).
