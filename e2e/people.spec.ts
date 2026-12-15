@@ -32,7 +32,14 @@ import { checkImage } from "../scripts/image-metadata";
 import { buildVariants, type ManifestEntry } from "../scripts/image-variants";
 import { writeVariants } from "../scripts/photos/core";
 import { detectCards } from "./support/cards";
-import { changedByPr, git, prRange, ROOT, type PrRange } from "./support/git";
+import {
+  changedByPr,
+  git,
+  gitOk,
+  prRange,
+  ROOT,
+  type PrRange,
+} from "./support/git";
 import { HOME_ROUTE } from "./support/home";
 import { stubVercelInsights } from "./support/page";
 import {
@@ -2322,4 +2329,235 @@ test("changes stay within scope", async ({ browser }, testInfo) => {
   } finally {
     served.stop();
   }
+});
+
+// ===========================================================================
+// STU-881: the follow-up that closes out PRV-9's open notes. It changes this
+// spec and PRV-9's ticket file, and records two pieces of evidence in the
+// ticket.
+
+const PRV9_TICKET = "docs/tickets/PRV-9.md";
+const HOLLY_SPEC = "e2e/holly.spec.ts";
+const FOLLOW_UP_TITLE = "follow-up changes stay within scope";
+const FOLLOW_UP_PATHS = [SPEC_FILE, PRV9_TICKET];
+const FULL_SHA = /^[0-9a-f]{40}$/;
+
+/** Whether this spec's text declares the follow-up scope scenario. */
+const declaresFollowUp = (text: string) =>
+  new RegExp(`\\btest\\(\\s*"${FOLLOW_UP_TITLE}"`).test(text);
+
+function textAt(sha: string, file: string): string {
+  try {
+    return git(["show", `${sha}:${file}`]);
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The PR that introduces the follow-up scope scenario: the head declares it
+ * and the merge base does not. Later PRs, and builds with no PR, have none.
+ */
+function introducingPr(): { range: PrRange; mergeBase: string } | null {
+  const range = prRange();
+  if (!range) return null;
+  const mergeBase = git(["merge-base", range.base, range.head]).trim();
+  if (!declaresFollowUp(textAt(range.head, SPEC_FILE))) return null;
+  if (declaresFollowUp(textAt(mergeBase, SPEC_FILE))) return null;
+  return { range, mergeBase };
+}
+
+/** The text of one `###` entry in the ticket, up to the next heading. */
+function ticketEntry(heading: string, ticket = read(PRV9_TICKET)): string {
+  const start = ticket.indexOf(`\n### ${heading}\n`);
+  if (start < 0) return "";
+  const body = ticket.slice(start + 1);
+  const next = body.slice(4).search(/\n#{1,3} /);
+  return next < 0 ? body : body.slice(0, next + 4);
+}
+
+/** What a recorded commit (a 40-character id) says, or undefined. */
+const recordedCommit = (entry: string, label: string) =>
+  new RegExp(`\\*\\*${label}:\\*\\*\\s*\`([0-9a-f]{40})\``).exec(entry)?.[1];
+
+const resolvesTo = (sha: string) =>
+  gitOk(["rev-parse", "--verify", "-q", `${sha}^{commit}`])
+    ? git(["rev-parse", `${sha}^{commit}`]).trim()
+    : undefined;
+
+const MOTION_STATES = ["holly-3", "holly-4", "holly-5", "holly-6"];
+
+/** What is wrong with the Holly motion recheck entry's own text. */
+function motionEvidenceProblems(entry: string): string[] {
+  const problems: string[] = [];
+  if (!entry) return ["the entry is missing"];
+  if (!recordedCommit(entry, "Tested commit"))
+    problems.push("no tested commit (a 40-character id)");
+  const result = /\*\*Result:\*\*\s*(pass|fail)\b([^\n]*)/i.exec(entry);
+  if (!result) problems.push("no pass or fail result");
+  else if (/\bskip/i.test(result[2])) problems.push("the run was skipped");
+  const report = /\*\*Fidelity run report:\*\*([^\n]*)/.exec(entry)?.[1] ?? "";
+  if (!/report/i.test(report) || !/sha256 `[0-9a-f]{64}`/.test(report))
+    problems.push("no cited fidelity run report with its sha256");
+  const outcomes = new Map<string, string>();
+  for (const state of MOTION_STATES) {
+    const line = new RegExp(`^\\s*-\\s*\`${state}\`:\\s*([^\\n]+)`, "m").exec(
+      entry
+    );
+    if (!line || !/^(no mismatch|mismatch)\b/i.test(line[1]))
+      problems.push(`no motion-direction outcome for ${state}`);
+    else outcomes.set(state, line[1]);
+  }
+  if (result?.[1].toLowerCase() === "pass")
+    for (const [state, outcome] of outcomes)
+      if (!/^no mismatch/i.test(outcome))
+        problems.push(`${state} reports a mismatch in a passing run`);
+  return problems;
+}
+
+/** What is wrong with the amendment allowlist closure entry's own text. */
+function closureEvidenceProblems(entry: string): string[] {
+  const problems: string[] = [];
+  if (!entry) return ["the entry is missing"];
+  const guard = /\*\*Guard:\*\*([^\n]*)/.exec(entry)?.[1] ?? "";
+  for (const part of [HOLLY_SPEC, "ownPr()", "changes stay within PRV-9 scope"])
+    if (!guard.includes(part)) problems.push(`the guard line lacks ${part}`);
+  if (!recordedCommit(entry, "PR-G base commit used as evidence"))
+    problems.push("no PR-G base commit (a 40-character id)");
+  const why = /\*\*Why it skips on PR-G:\*\*([^\n]*)/.exec(entry)?.[1] ?? "";
+  if (!/\bskip/i.test(why) || !why.includes(HOLLY_SPEC))
+    problems.push("no reason the guard skips on PR-G");
+  const advice = /\*\*Recommendation:\*\*([^\n]*)/.exec(entry)?.[1] ?? "";
+  if (!/\bclose\b/i.test(advice)) problems.push("no recommendation to close");
+  return problems;
+}
+
+test("Holly motion recheck has evidence", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const entry = ticketEntry("Holly motion recheck");
+  expect(motionEvidenceProblems(entry)).toEqual([]);
+
+  // The recorded commit exists, and its fidelity scenario exercises the
+  // states the entry reports.
+  const tested = recordedCommit(entry, "Tested commit") ?? "";
+  expect(tested).toMatch(FULL_SHA);
+  expect(resolvesTo(tested)).toBe(tested);
+  const sections = JSON.parse(
+    textAt(tested, "docs/boards/sections.json")
+  ) as Sections;
+  const holly = sections.rows.find((r) => r.id === "home/holly");
+  for (const width of WIDTHS)
+    for (const state of MOTION_STATES)
+      expect(
+        rowStates(sections, holly!, String(width) as "1440" | "390"),
+        `${state} at ${width}`
+      ).toContain(state);
+  const scenario = textAt(tested, HOLLY_SPEC);
+  expect(scenario).toContain('test("PRV-9 fidelity rows"');
+  expect(scenario).toContain("rowStates(sections, row, width)");
+
+  // On the PR that introduces this scenario the run is of its merge base.
+  const own = introducingPr();
+  if (own) expect(tested).toBe(own.mergeBase);
+
+  // Control: an entry missing a part, or contradicting itself, is caught.
+  const good = entry;
+  expect(
+    motionEvidenceProblems(good.replace(/^\s*- `holly-5`:.*\n/m, ""))
+  ).toEqual(["no motion-direction outcome for holly-5"]);
+  expect(
+    motionEvidenceProblems(
+      good.replace(/\*\*Fidelity run report:\*\*/, "**X:**")
+    )
+  ).toEqual(["no cited fidelity run report with its sha256"]);
+  expect(
+    motionEvidenceProblems(
+      good.replace(/\*\*Result:\*\* pass/, "**Result:** maybe")
+    )
+  ).toContain("no pass or fail result");
+  expect(
+    motionEvidenceProblems(
+      good.replace(/`holly-4`: no mismatch/, "`holly-4`: mismatch x+y+")
+    )
+  ).toEqual(["holly-4 reports a mismatch in a passing run"]);
+  expect(
+    motionEvidenceProblems(good.replace(/`[0-9a-f]{40}`/, "`45310ba`"))
+  ).toEqual(["no tested commit (a 40-character id)"]);
+});
+
+test("historical allowlist closure has evidence", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const entry = ticketEntry("Amendment allowlist closure");
+  expect(closureEvidenceProblems(entry)).toEqual([]);
+
+  // The guard is real: it is in the spec the entry names, and it skips when
+  // the PR base already holds that spec.
+  const spec = read(HOLLY_SPEC);
+  expect(spec).toContain("function ownPr()");
+  expect(spec).toContain('test("changes stay within PRV-9 scope"');
+  expect(spec).toContain("already holds");
+
+  // The recorded base resolves and holds the spec, so the guard skips.
+  const base = recordedCommit(entry, "PR-G base commit used as evidence") ?? "";
+  expect(base).toMatch(FULL_SHA);
+  expect(resolvesTo(base)).toBe(base);
+  expect(gitOk(["cat-file", "-e", `${base}:${HOLLY_SPEC}`])).toBe(true);
+  // On the PR that introduces this scenario it is that PR's base.
+  const own = introducingPr();
+  if (own) expect(base).toBe(resolvesTo(own.range.base));
+
+  // Control: an entry missing a part is caught.
+  expect(
+    closureEvidenceProblems(entry.replace(/\*\*Recommendation:\*\*.*/, ""))
+  ).toEqual(["no recommendation to close"]);
+  expect(
+    closureEvidenceProblems(
+      entry.replace(/\*\*Why it skips on PR-G:\*\*.*/, "")
+    )
+  ).toEqual(["no reason the guard skips on PR-G"]);
+  expect(
+    closureEvidenceProblems(entry.replace("ownPr()", "something"))
+  ).toEqual([`the guard line lacks ownPr()`]);
+  expect(
+    closureEvidenceProblems(entry.replace(/`[0-9a-f]{40}`/g, "`45310ba`"))
+  ).toEqual(["no PR-G base commit (a 40-character id)"]);
+});
+
+/** The paths a follow-up may change. */
+const outsideFollowUp = (files: string[]) =>
+  files.filter((f) => !FOLLOW_UP_PATHS.includes(f));
+
+test("follow-up changes stay within scope", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const own = introducingPr();
+  test.skip(
+    !own,
+    "the follow-up's scope is checked on the PR that introduces it"
+  );
+  const { range, mergeBase } = own!;
+  // Rename detection off, so a moved file shows as a path out and a path in.
+  const files = git([
+    "diff",
+    "--name-only",
+    "--no-renames",
+    mergeBase,
+    range.head,
+  ])
+    .split("\n")
+    .filter(Boolean);
+  expect(files).toContain(SPEC_FILE);
+  expect(outsideFollowUp(files)).toEqual([]);
+
+  // Control: any other path, or a rename out of scope, is caught.
+  expect(
+    outsideFollowUp([SPEC_FILE, "components/home/RangeHome.tsx", PRV9_TICKET])
+  ).toEqual(["components/home/RangeHome.tsx"]);
+  expect(outsideFollowUp(["docs/tickets/PRV-10.md"])).toEqual([
+    "docs/tickets/PRV-10.md",
+  ]);
+  // The activation rule: declared at the head, absent at the merge base.
+  expect(declaresFollowUp(`test("${FOLLOW_UP_TITLE}", async () => {})`)).toBe(
+    true
+  );
+  expect(declaresFollowUp("test('other', async () => {})")).toBe(false);
 });
