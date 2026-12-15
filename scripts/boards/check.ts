@@ -621,8 +621,10 @@ async function within<T>(
   deadline: number
 ): Promise<T | typeof LATE> {
   let timer: NodeJS.Timeout | undefined;
+  // Node fires a timer up to 2 ms early by this clock, so one is added.
+  const left = Math.ceil(Math.max(0, deadline - performance.now())) + 1;
   const late = new Promise<typeof LATE>((r) => {
-    timer = setTimeout(r, Math.max(0, deadline - performance.now()), LATE);
+    timer = setTimeout(r, left, LATE);
   });
   // Left behind at the deadline, it may still fail once the page closes.
   work.catch(() => {});
