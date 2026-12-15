@@ -3280,19 +3280,23 @@ test.describe("Range design system", () => {
         plexFailures(signed.failures).map(describe),
         "IBM Plex Sans font-family and font-pin failures with D16"
       ).toEqual([]);
-      // STU-873: each font-pin sample came after the cut's probe line
-      // painted in the cut, and no probe ran out of time.
+      // STU-873: each font query of the rows' text was sent after the cut's
+      // probe line painted in the cut, and no probe ran out of time.
       const samples = events.flatMap((e, i) =>
         e.kind === "sample" ? [i] : []
       );
       expect(samples.length, "font-pin samples with D16").toBeGreaterThan(0);
       for (const [n, at] of samples.entries()) {
-        const before = events.slice(n ? samples[n - 1] + 1 : 0, at);
+        const span = events.slice(n ? samples[n - 1] + 1 : 0, at);
+        const first = span.findIndex((e) => e.kind === "query");
+        expect(first, `sample ${n} queried its text`).toBeGreaterThan(-1);
         expect(
-          before.flatMap((e) => (e.kind === "probe-ready" ? [e.family] : [])),
-          `the probe painted before sample ${n}`
+          span
+            .slice(0, first)
+            .flatMap((e) => (e.kind === "probe-ready" ? [e.family] : [])),
+          `the probe painted before the first query of sample ${n}`
         ).toEqual([PLEX_INTERNAL_NAME]);
-        expect(before.filter((e) => e.kind === "probe-deadline")).toEqual([]);
+        expect(span.filter((e) => e.kind === "probe-deadline")).toEqual([]);
       }
 
       // The comparison ran: each fixture pairs keys the reference sets in IBM

@@ -555,6 +555,7 @@ export type FontPinEvent =
   | { kind: "font-deadline"; route: string; ms: number; problem: string }
   | { kind: "probe-ready"; sha256: string; family: string; ms: number }
   | { kind: "probe-deadline"; sha256: string; ms: number; problem: string }
+  | { kind: "query"; run: string; nodeId: number }
   | {
       kind: "sample";
       runs: { id: string; row: string; text: string; sample: RunSample }[];
@@ -647,13 +648,18 @@ const twoFrames = (page: Page) =>
 /** The signed file's probe: the family it paints, or why it named none. */
 type ProbeResult = { family: string } | { problem: string };
 
-/** The fonts of `nodes` as Chromium reports them, each query kept apart. */
+/**
+ * The fonts of `nodes` as Chromium reports them, each query kept apart.
+ * `sending` hears of each query just before it is sent.
+ */
 async function queryFonts(
   send: FontPinSend,
-  nodes: number[]
+  nodes: number[],
+  sending?: (nodeId: number) => void
 ): Promise<FontQuery[]> {
   const out: FontQuery[] = [];
-  for (const nodeId of nodes)
+  for (const nodeId of nodes) {
+    sending?.(nodeId);
     out.push(
       await send("CSS.getPlatformFontsForNode", { nodeId }).then(
         (got) => ({
@@ -669,6 +675,7 @@ async function queryFonts(
         })
       )
     );
+  }
   return out;
 }
 
@@ -812,7 +819,10 @@ async function paintedRuns(
     }
     for (const run of runs) {
       const nodes = nodesOf.get(run.id) ?? [];
-      samples.set(run.id, { nodes, queries: await queryFonts(send, nodes) });
+      const queries = await queryFonts(send, nodes, (nodeId) =>
+        pinTrace(pin, { kind: "query", run: run.id, nodeId })
+      );
+      samples.set(run.id, { nodes, queries });
     }
     pinTrace(pin, {
       kind: "sample",

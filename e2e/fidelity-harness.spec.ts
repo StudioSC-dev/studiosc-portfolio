@@ -3879,8 +3879,12 @@ test.describe("fidelity harness", () => {
         rows
       );
       try {
-        const run = (drift: Drift, deviations: Deviation[], pin?: FontPin) =>
-          plexRun(
+        // STU-873: each run with D16 whose signed face loads sends its first
+        // font query after the probe line painted in the cut.
+        let probed = 0;
+        const run = async (drift: Drift, deviations: Deviation[]) => {
+          const events: FontPinEvent[] = [];
+          const result = await plexRun(
             browser,
             server,
             proxy.url,
@@ -3889,20 +3893,21 @@ test.describe("fidelity harness", () => {
             rows,
             deviations,
             [],
-            pin
+            { trace: (e) => events.push(e) }
           );
+          if (events.some((e) => e.kind.startsWith("probe-"))) {
+            probed++;
+            expectProbeFirst(events, PLEX_NAME, `run ${probed} with D16`);
+          }
+          return result;
+        };
         const row = fixtureD16();
 
         // The board draws the row in IBM Plex Sans and the site serves the cut
         // under its built family: with D16 in force the row passes.
-        const events: FontPinEvent[] = [];
-        const passed = await run(inCut(rows), [row], {
-          trace: (e) => events.push(e),
-        });
+        const passed = await run(inCut(rows), [row]);
         expect(passed.checked).toEqual(["fx/opener default 1440 light"]);
         expect(passed.failures.map(describeFailure)).toEqual([]);
-        // STU-873: the probe line painted in the cut before the sample.
-        expectProbeFirst(events, PLEX_NAME, "with D16");
 
         // Without D16 the family is a mismatch.
         expectFailure(
@@ -4139,6 +4144,7 @@ test.describe("fidelity harness", () => {
             .filter((f) => f.property.startsWith(`font ${PLEX} `))
             .map(describeFailure)
         ).toEqual([]);
+        expect(probed, "runs whose signed face loaded").toBe(8);
       } finally {
         rmSync(dir, { recursive: true, force: true });
         await proxy.close();
@@ -4407,6 +4413,56 @@ test.describe("fidelity harness", () => {
         stuck.release();
         await gate.close();
         await stuck.close();
+        await proxy.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("an empty probe answer is asked again before any text", async ({
+      browser,
+    }) => {
+      chromiumOnly();
+      test.setTimeout(5 * 60_000);
+      const proxy = await withFiles(server.url, {
+        [CUT_URL]: readFileSync(path.join(ROOT, PLEX_CUT)),
+      });
+      const rows = ["fx/opener"];
+      const dir = await plexCanvas(
+        browser,
+        server,
+        proxy.url,
+        inCut(rows),
+        rows
+      );
+      try {
+        // Chromium names no font for the probe line once, then answers.
+        const events: FontPinEvent[] = [];
+        const sent: string[] = [];
+        const result = await plexRun(
+          browser,
+          server,
+          proxy.url,
+          dir,
+          inCut(rows),
+          rows,
+          [fixtureD16()],
+          [],
+          {
+            trace: (e) => events.push(e),
+            cdp: fontFault((id, ids) => {
+              const probe = ids.probe.includes(id);
+              const empty = probe && !sent.length;
+              sent.push(empty ? "probe: empty" : probe ? "probe" : "text");
+              return empty ? { fonts: [] } : undefined;
+            }),
+          }
+        );
+        // The text is queried only after the probe's second answer.
+        expect(sent).toEqual(["probe: empty", "probe", "text", "text"]);
+        expectProbeFirst(events, PLEX_NAME, "an empty first answer");
+        expect(result.checked).toEqual(["fx/opener default 1440 light"]);
+        expect(result.failures.map(describeFailure)).toEqual([]);
+      } finally {
         await proxy.close();
         rmSync(dir, { recursive: true, force: true });
       }
@@ -12014,8 +12070,9 @@ async function plexRun(
   }
 }
 /**
- * STU-873: each font-pin sample came after the signed file's probe line
- * painted in `family`, and no probe ran out of time.
+ * STU-873: in each font-pin sample, the first font query of the rows' text
+ * was sent after the signed file's probe line painted in `family`, and no
+ * probe ran out of time.
  */
 function expectProbeFirst(
   events: FontPinEvent[],
@@ -12026,13 +12083,17 @@ function expectProbeFirst(
   expect(samples.length, `${label}: font-pin samples`).toBeGreaterThan(0);
   let from = 0;
   for (const at of samples) {
-    const before = events.slice(from, at);
+    const span = events.slice(from, at);
+    const first = span.findIndex((e) => e.kind === "query");
+    expect(first, `${label}: font queries in sample ${at}`).toBeGreaterThan(-1);
     expect(
-      before.flatMap((e) => (e.kind === "probe-ready" ? [e.family] : [])),
-      `${label}: the probe painted before sample ${at}`
+      span
+        .slice(0, first)
+        .flatMap((e) => (e.kind === "probe-ready" ? [e.family] : [])),
+      `${label}: the probe painted before the first query of sample ${at}`
     ).toEqual([family]);
     expect(
-      before.filter((e) => e.kind === "probe-deadline"),
+      span.filter((e) => e.kind === "probe-deadline"),
       `${label}: no probe deadline`
     ).toEqual([]);
     from = at + 1;
@@ -12243,6 +12304,7 @@ const STU873_OWNERS: Record<string, { own: string[]; shared: string[] }> = {
       "test: a font that answers late is waited for and passes",
       "test: a font that never loads still fails as a fallback",
       "test: only the font given up on may be cancelled at close",
+      "test: an empty probe answer is asked again before any text",
       "test: a held reply or frame ends the wait at its deadline",
       "test: a missing glyph still fails the font check",
       "test: wrong font bytes still fail the font check",
