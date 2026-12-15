@@ -76,7 +76,7 @@ function Panel({ person, home }: { person: Person; home: boolean }) {
     <article
       id={person.id}
       aria-labelledby={nameId}
-      className="min-w-0 px-4 py-6 text-center md:p-10 md:text-left"
+      className="flex min-w-0 flex-col px-4 py-6 text-center md:p-10 md:text-left"
     >
       <div className="flex flex-col items-center gap-5 md:flex-row md:items-end">
         <Photo person={person} />
@@ -111,33 +111,35 @@ function Panel({ person, home }: { person: Person; home: boolean }) {
           </li>
         ))}
       </ul>
-      <div className="mt-5 flex flex-col gap-2 text-small font-semibold md:flex-row md:flex-wrap md:items-center md:gap-3">
-        {person.cv.ready && (
+      <div className="mt-auto">
+        <div className="mt-5 flex flex-col gap-2 text-small font-semibold md:flex-row md:flex-wrap md:items-center md:gap-3">
+          {person.cv.ready && (
+            <a
+              href={person.cv.path}
+              data-count={home ? `cv-${person.id}-home` : undefined}
+              className={`${BUTTON} bg-ink text-gallery`}
+            >
+              <DownloadIcon />
+              Download CV (PDF)
+            </a>
+          )}
           <a
-            href={person.cv.path}
-            data-count={home ? `cv-${person.id}-home` : undefined}
-            className={`${BUTTON} bg-ink text-gallery`}
+            href={`mailto:${person.email}`}
+            data-count={home ? `email-${person.id}-home` : undefined}
+            className={`${BUTTON} border border-ink text-ink`}
           >
-            <DownloadIcon />
-            Download CV (PDF)
+            Email {person.firstName}
           </a>
-        )}
-        <a
-          href={`mailto:${person.email}`}
-          data-count={home ? `email-${person.id}-home` : undefined}
-          className={`${BUTTON} border border-ink text-ink`}
-        >
-          Email {person.firstName}
-        </a>
+        </div>
+        <p className="mt-4 flex flex-wrap justify-center gap-x-6 gap-y-2 text-small font-semibold md:justify-start">
+          <a href={person.linkedIn} className={LINK}>
+            LinkedIn
+          </a>
+          <a href={person.gitHub} className={LINK}>
+            GitHub
+          </a>
+        </p>
       </div>
-      <p className="mt-4 flex flex-wrap justify-center gap-x-6 gap-y-2 text-small font-semibold md:justify-start">
-        <a href={person.linkedIn} className={LINK}>
-          LinkedIn
-        </a>
-        <a href={person.gitHub} className={LINK}>
-          GitHub
-        </a>
-      </p>
     </article>
   );
 }

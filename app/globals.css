@@ -294,6 +294,18 @@ body {
       "Liberation Mono", monospace;
     font-weight: 400;
   }
+
+  /* An unpicked Range plate keeps its place in the stage, unseen (it is also
+     inert), so the stage is always as tall as the tallest plate. */
+  [aria-roledescription="slide"][hidden] {
+    display: block !important;
+    visibility: hidden;
+  }
+
+  /* As under display:none, its motion waits, and plays afresh when picked. */
+  [aria-roledescription="slide"][hidden] * {
+    animation: none !important;
+  }
 }
 
 /*
