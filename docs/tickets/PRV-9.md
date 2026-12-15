@@ -110,3 +110,25 @@ PRV-9
 - **PRV-10's capture fix.** The fidelity run needs the lazy-image scrolling in `scripts/boards/capture.ts`; it is on main from PRV-10 and this branch carries it through the merge with `8467e44`.
 - **Client budget before the split.** On its own, `c8c2b5e` measured 9,425 bytes gzip for the Range client on Home, over the 8,192-byte budget, before the server and client split above brought it to 7,918.
 - **Board motion lines (reference determinism).** `PRV-9 fidelity rows` still reports `home/holly` motion directions in states that click Next two or more times in a row, for example `[holly-3, 1440, light] motion image:2 direction: expected transition:transform enter x+y+, got transition:transform enter x-y+` (also holly-4 and holly-6 image:2 at 1440, holly-3 image:2 and holly-5 image:3 at 390, and in some runs the reverse). The board's script (`hLay`, `hMoved`, the 220 ms `transform` transition) is the same as the site's, and `x+y+` can only come from a click that interrupts the previous transition part-way, so the board's recorded values are mid-flight samples that differ by theme and run. The site is not changed for them; they go on the regeneration-race follow-up ticket with PRV-10's gallery lines. Expected failures until then.
+
+## Follow-up STU-881 (2026-12-15)
+
+### Holly motion recheck
+
+- **Tested commit:** `45310ba8939b432aee398b532ecaffaa997b475e`, the merge base of PR-G's base and head.
+- **Command:** `npx playwright test e2e/holly.spec.ts --project=chromium --grep 'fidelity rows$'`, held to one browser run at a time by the suite lock, run on that commit before PR-G changed any file.
+- **Result:** pass. One test ran (`e2e/holly.spec.ts:97`, `PRV-9 fidelity rows`, Chromium) and passed in 2.7 minutes. It reached its comparisons and compared every `home/holly` state at 1440 and 390, in light and dark, including `holly-3` through `holly-6`.
+- **Fidelity run report:** the Playwright HTML report of that run, `index.html`, sha256 `5cbfcef5d508a46d7d3ff01a08c7e15d9ed91c6baf6ec2fe4f1eec629c52104f`, and its JSON report, sha256 `5c86d127fcecead49f10d57fab8abef5238b282a6976bfe21fe183a53bdb619c`. The report's own git metadata names the commit above.
+- **Motion-direction outcome, per state:**
+  - `holly-3`: no mismatch.
+  - `holly-4`: no mismatch.
+  - `holly-5`: no mismatch.
+  - `holly-6`: no mismatch.
+- **Reading:** the `x+y+` against `x-y+` lines that "Known gaps" above reports as expected failures did not reproduce. PRV-33 made the board and site captures record repeated-click motion the same way, and the scenario now passes. The motion gap is closed at this commit.
+
+### Amendment allowlist closure
+
+- **Guard:** `ownPr()` in `e2e/holly.spec.ts` (line 830), used by the scenario `changes stay within PRV-9 scope` (line 988). It returns a skip when the PR base already holds `e2e/holly.spec.ts`. That scenario is the only reader of this ticket's amendment allowlist (`FILES_SCOPE` and `AMENDED_SCOPE`), so a skip skips the whole historical scope check.
+- **PR-G base commit used as evidence:** `45310ba8939b432aee398b532ecaffaa997b475e`. It contains `e2e/holly.spec.ts`, so the guard skips on PR-G, and on every later PR.
+- **Why it skips on PR-G:** the guard is meant for PRV-9's own PR, whose base lacked `e2e/holly.spec.ts`. PR-G's base holds the file, so `ownPr()` returns a skip and the allowlist never runs.
+- **Recommendation:** close part (c). The allowlist is obsolete, because it can only run in PRV-9's own PR, and PRV-9 has merged. Part (c) stays open until the owner approves closure.
