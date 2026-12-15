@@ -16,6 +16,8 @@ import net from "node:net";
 import os from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
+import * as prettier from "prettier";
+import ts from "typescript";
 import {
   chromium,
   expect,
@@ -4598,6 +4600,98 @@ test.describe("fidelity harness", () => {
         await proxy.close();
         rmSync(dir, { recursive: true, force: true });
       }
+    });
+
+    test("existing font pin checks and timeouts are preserved", async () => {
+      const range = prRange();
+      test.skip(!onStu873(range), STU873_ONLY);
+      const fork = forkOf(range!);
+      const at = (sha: string, file: string) => git(["show", `${sha}:${file}`]);
+      // The planted changes each fail, with the finding that names them.
+      const planted = (file: string, edit: (s: string) => string) => {
+        const before = at(range!.head, file);
+        const after = edit(before);
+        expect(after, `${file}: the plant applies`).not.toBe(before);
+        return scopeFindings(file, before, after, noIndexDiff(before, after));
+      };
+      const check = "scripts/boards/check.ts";
+      expect(
+        planted(check, (s) =>
+          s.replace(
+            "export function holdersOf(",
+            "// planted\nexport function holdersOf("
+          )
+        ),
+        "a change outside the font pin"
+      ).toEqual([
+        expect.stringMatching(/ \(new\): a change in holdersOf: \/\/ planted$/),
+      ]);
+      expect(
+        planted(SPEC_FILE, (s) =>
+          s.replace(
+            '        expect(passed.checked).toEqual(["fx/opener default 1440 light"]);\n',
+            ""
+          )
+        ),
+        "an assertion removed"
+      ).toEqual([
+        expect.stringMatching(/ \(old\): assertion removed: expect\(passed/),
+      ]);
+      expect(
+        planted(SPEC_FILE, (s) =>
+          s.replace(
+            'IBM Plex Sans", async ({ browser }) => {\n      chromiumOnly();\n      test.setTimeout(15 * 60_000);',
+            'IBM Plex Sans", async ({ browser }) => {\n      chromiumOnly();\n      test.setTimeout(16 * 60_000);'
+          )
+        ),
+        "a timeout changed"
+      ).toEqual([
+        expect.stringMatching(
+          / \(old\): timeout changed: test\.setTimeout\(15 \* 60_000\);$/
+        ),
+      ]);
+      expect(
+        planted(check, (s) =>
+          s.replace(
+            "              const report = await fontsReport(",
+            "              await page.setViewportSize({ width: 1, height: 1 });\n              const report = await fontsReport("
+          )
+        ),
+        "a shared setup change that is not the font pin's"
+      ).toEqual([
+        expect.stringMatching(
+          / \(new\): a shared setup change that is not the font pin's: await page\.setViewportSize/
+        ),
+      ]);
+      // STU-873's own diff passes. Its base is read as the pre-commit hook
+      // formats it, so the hook's reformatting of untouched lines is not
+      // counted as the PR's change.
+      for (const file of STU873_FILES) {
+        const base = await prettier.format(at(fork, file), {
+          ...(await prettier.resolveConfig(path.join(ROOT, file))),
+          filepath: path.join(ROOT, file),
+        });
+        const head = at(range!.head, file);
+        expect(
+          scopeFindings(file, base, head, noIndexDiff(base, head)),
+          file
+        ).toEqual([]);
+      }
+    });
+
+    test("the font pin fix stays within its file list", () => {
+      const range = prRange();
+      test.skip(!onStu873(range), STU873_ONLY);
+      const changed = git([
+        "diff",
+        "--name-only",
+        "--no-renames",
+        `${range!.base}...${range!.head}`,
+      ])
+        .split("\n")
+        .filter(Boolean);
+      expect(changed.length).toBeGreaterThan(0);
+      expect(changed.filter((f) => !STU873_FILES.includes(f))).toEqual([]);
     });
 
     test("font rows change only their own family", async ({ browser }) => {
@@ -11800,6 +11894,255 @@ function fontFault(
     }
     return send(method, params);
   };
+}
+
+/** STU-873's font pin fix: the four files its PR may change. */
+const STU873_FILES = [
+  "scripts/boards/check.ts",
+  "scripts/boards/inpage.js",
+  "e2e/fidelity-harness.spec.ts",
+  "e2e/design-tokens.spec.ts",
+];
+const STU873_SCOPE = "the font pin fix stays within its file list";
+const STU873_ONLY =
+  "STU-873's scope checks run on the PR that adds them, not on push builds";
+/** The PR that adds STU-873's scope checks: its base has none. */
+const onStu873 = (range: PrRange | null) =>
+  !!range &&
+  !git(["show", `${range.base}:${SPEC_FILE}`]).includes(STU873_SCOPE);
+
+/**
+ * Where STU-873 may change each file: the declarations, methods and tests
+ * of the font pin's readiness, sampling, diagnostics and tracing, and its
+ * scenarios (`own`), and the shared setup (`shared`), where a hunk must
+ * touch the font pin by name.
+ */
+const STU873_OWNERS: Record<string, { own: string[]; shared: string[] }> = {
+  "scripts/boards/check.ts": {
+    own: [
+      "import node:fs",
+      "FONT_WAIT_MS",
+      "PROBE_WAIT_MS",
+      "FontPinSend",
+      "FontPinEvent",
+      "FontPin",
+      "pinTrace",
+      "FontQuery",
+      "RunSample",
+      "FontOutcome",
+      "ProbeResult",
+      "queryFonts",
+      "paintedRuns",
+      "aliasFailures",
+      "coveredFontFailures",
+      "fontPinWait",
+    ],
+    shared: ["CheckOptions", "checkSite"],
+  },
+  "scripts/boards/inpage.js": {
+    own: ["fontRuns"],
+    shared: [],
+  },
+  "e2e/fidelity-harness.spec.ts": {
+    own: [
+      "import prettier",
+      "import typescript",
+      "import ../scripts/boards/check",
+      "test: the fragment sans stands for IBM Plex Sans",
+      "test: a font that answers late is waited for and passes",
+      "test: a font that never loads still fails as a fallback",
+      "test: a missing glyph still fails the font check",
+      "test: wrong font bytes still fail the font check",
+      "test: font probe failures are reported as five separate outcomes",
+      "test: existing font pin checks and timeouts are preserved",
+      `test: ${STU873_SCOPE}`,
+      "expectProbeFirst",
+      "heldFont",
+      "LATE_URL",
+      "lateHeading",
+      "DocNode",
+      "docNodes",
+      "textNodes",
+      "fontFault",
+      "STU873_FILES",
+      "STU873_SCOPE",
+      "STU873_ONLY",
+      "onStu873",
+      "STU873_OWNERS",
+      "FONT_KEYWORD",
+      "ownerOf",
+      "DiffHunk",
+      "diffHunks",
+      "noIndexDiff",
+      "ASSERTION",
+      "TIMEOUT",
+      "scopeFindings",
+    ],
+    shared: ["plexRun"],
+  },
+  "e2e/design-tokens.spec.ts": {
+    own: [
+      "import ../scripts/boards/check",
+      "test: the fragment sans matches both production board rows",
+    ],
+    shared: [],
+  },
+};
+
+/** A changed line in shared setup names the font pin. */
+const FONT_KEYWORD = /font|probe|pin\b|trace|given/i;
+
+/**
+ * The owner of each line of `source`: the innermost test it is in (spec
+ * files), else in inpage.js the outermost method that holds it, or the
+ * outermost variable inside its wrapper, else its top-level statement's
+ * name. Imports read `import <module>`.
+ */
+function ownerOf(source: string, file: string): (line: number) => string {
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const starts = sf.getLineStarts();
+  const nameOf = (n: ts.Node): string | null => {
+    if (ts.isImportDeclaration(n))
+      return `import ${(n.moduleSpecifier as ts.StringLiteral).text}`;
+    if (ts.isVariableStatement(n))
+      return n.declarationList.declarations[0].name.getText(sf);
+    if (
+      (ts.isFunctionDeclaration(n) ||
+        ts.isInterfaceDeclaration(n) ||
+        ts.isTypeAliasDeclaration(n) ||
+        ts.isClassDeclaration(n) ||
+        ts.isMethodDeclaration(n) ||
+        ts.isVariableDeclaration(n)) &&
+      n.name
+    )
+      return n.name.getText(sf);
+    return null;
+  };
+  const isTest = (n: ts.Node): n is ts.CallExpression =>
+    ts.isCallExpression(n) &&
+    /^test(\.(skip|only|fixme))?$/.test(n.expression.getText(sf)) &&
+    !!n.arguments[0] &&
+    ts.isStringLiteralLike(n.arguments[0]);
+  return (line) => {
+    const pos = starts[Math.min(line, starts.length) - 1];
+    let top: string | null = null;
+    let inner: string | null = null;
+    let variable: string | null = null;
+    let test: string | null = null;
+    const visit = (n: ts.Node, depth: number) => {
+      if (pos < n.getFullStart() || pos >= n.getEnd()) return;
+      const name = nameOf(n);
+      if (depth === 0) top = name;
+      else if (name && !inner && ts.isMethodDeclaration(n)) inner = name;
+      else if (name && !inner && !variable && ts.isVariableStatement(n))
+        variable = name;
+      if (isTest(n))
+        test = `test: ${(n.arguments[0] as ts.StringLiteral).text}`;
+      n.forEachChild((c) => visit(c, depth + 1));
+    };
+    sf.forEachChild((c) => visit(c, 0));
+    if (test) return test;
+    if (file.endsWith(".js") && (inner ?? variable))
+      return (inner ?? variable)!;
+    return top ?? "(top level)";
+  };
+}
+
+interface DiffHunk {
+  file: string;
+  removed: { line: number; text: string }[];
+  added: { line: number; text: string }[];
+}
+
+/** The hunks of a `git diff -U0` of one file, with old and new line numbers. */
+function diffHunks(file: string, diff: string): DiffHunk[] {
+  const out: DiffHunk[] = [];
+  let hunk: DiffHunk | null = null;
+  let a = 0;
+  let b = 0;
+  for (const line of diff.split("\n")) {
+    const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (m) {
+      hunk = { file, removed: [], added: [] };
+      out.push(hunk);
+      a = Number(m[1]);
+      b = Number(m[2]);
+    } else if (!hunk || line.startsWith("+++") || line.startsWith("---"))
+      continue;
+    else if (line.startsWith("-"))
+      hunk.removed.push({ line: a++, text: line.slice(1) });
+    else if (line.startsWith("+"))
+      hunk.added.push({ line: b++, text: line.slice(1) });
+  }
+  return out;
+}
+
+/** `git diff -U0` from `before` to `after`, two texts. */
+function noIndexDiff(before: string, after: string): string {
+  const dir = tmp("stu873-diff-");
+  try {
+    writeFileSync(path.join(dir, "a"), before);
+    writeFileSync(path.join(dir, "b"), after);
+    return spawnSync(
+      "git",
+      ["diff", "--no-index", "-U0", "--no-color", "a", "b"],
+      { cwd: dir, encoding: "utf8" }
+    ).stdout;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** An assertion or an expected value, and a timeout value, on a line. */
+const ASSERTION =
+  /\bexpect(Failure|ProbeFirst)?\(|\.(to|not\.to)[A-Z]\w*\(|\b(expected|actual):/;
+const TIMEOUT = /timeout|setTimeout\(|waitForTimeout|\d_000\b|_MS\b/i;
+
+/**
+ * Why STU-873's diff of one file breaks its scope: an assertion or expected
+ * value, or a timeout value, removed and not put back word for word, and a
+ * hunk outside the places the fix may change.
+ */
+function scopeFindings(
+  file: string,
+  fork: string,
+  head: string,
+  diff: string
+): string[] {
+  const out: string[] = [];
+  const owners = STU873_OWNERS[file];
+  if (!owners) return [`${file}: not one of STU-873's files`];
+  const oldOwner = ownerOf(fork, file);
+  const newOwner = ownerOf(head, file);
+  const hunks = diffHunks(file, diff);
+  const added = new Set(
+    hunks.flatMap((h) => h.added.map((l) => l.text.trim()))
+  );
+  for (const h of hunks) {
+    for (const r of h.removed) {
+      const text = r.text.trim();
+      if (ASSERTION.test(text) && !added.has(text))
+        out.push(`${file}:${r.line} (old): assertion removed: ${text}`);
+      if (TIMEOUT.test(text) && !added.has(text))
+        out.push(`${file}:${r.line} (old): timeout changed: ${text}`);
+    }
+    // A blank line holds no code, whoever owns it.
+    const lines = [
+      ...h.removed.map((l) => ({ ...l, owner: oldOwner(l.line), side: "old" })),
+      ...h.added.map((l) => ({ ...l, owner: newOwner(l.line), side: "new" })),
+    ].filter((l) => l.text.trim());
+    for (const l of lines)
+      if (!owners.own.includes(l.owner) && !owners.shared.includes(l.owner))
+        out.push(
+          `${file}:${l.line} (${l.side}): a change in ${l.owner}: ${l.text.trim()}`
+        );
+    const shared = lines.filter((l) => owners.shared.includes(l.owner));
+    if (shared.length && !shared.some((l) => FONT_KEYWORD.test(l.text)))
+      out.push(
+        `${file}:${shared[0].line} (${shared[0].side}): a shared setup change that is not the font pin's: ${shared[0].text.trim()}`
+      );
+  }
+  return out;
 }
 
 const PRV31_ONLY = "PRV-31's checks run on the PR that adds its ticket";
