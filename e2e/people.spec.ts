@@ -2764,6 +2764,21 @@ const resolvesTo = (sha: string) =>
 
 const MOTION_STATES = ["holly-3", "holly-4", "holly-5", "holly-6"];
 
+/**
+ * The `holly-N` states a text names: each one named, and each one inside a
+ * range such as "`holly-3` through `holly-6`".
+ */
+function statesNamed(text: string): Set<string> {
+  const states = new Set<string>();
+  const one = "`?holly-(\\d)`?";
+  for (const m of text.matchAll(
+    new RegExp(`${one}\\s+(?:through|to)\\s+${one}`, "g")
+  ))
+    for (let i = Number(m[1]); i <= Number(m[2]); i++) states.add(`holly-${i}`);
+  for (const m of text.matchAll(/holly-(\d)/g)) states.add(`holly-${m[1]}`);
+  return states;
+}
+
 /** What is wrong with the Holly motion recheck entry's own text. */
 function motionEvidenceProblems(entry: string): string[] {
   const problems: string[] = [];
@@ -2774,11 +2789,20 @@ function motionEvidenceProblems(entry: string): string[] {
   if (!result) problems.push("no pass or fail result");
   else if (
     !/\bcompared\b/i.test(result[2]) ||
-    /\b(not|never|stopped|stops|before|skipped|skip|without|did)\b/i.test(
+    /\b(not|never|stopped|stops|before|skipped|skip|without|did|except|excluding)\b/i.test(
       result[2]
     )
   )
     problems.push("the run did not complete its comparisons");
+  else {
+    // The result says, in so many words, that it compared all four states.
+    const compared = statesNamed(
+      result[2].slice(result[2].search(/\bcompared\b/i))
+    );
+    const left = MOTION_STATES.filter((state) => !compared.has(state));
+    if (left.length > 0)
+      problems.push(`the compared states leave out ${left.join(", ")}`);
+  }
   // A report is identified by its kind and a real digest.
   const report = /\*\*Fidelity run report:\*\*([^\n]*)/.exec(entry)?.[1] ?? "";
   const digests = [...report.matchAll(/sha256 `([0-9a-f]{64})`/g)].map(
@@ -2801,11 +2825,11 @@ function motionEvidenceProblems(entry: string): string[] {
     else outcomes.set(state, line[1]);
   }
   const mismatched = [...outcomes].filter(([, o]) => /^mismatch/i.test(o));
+  // A failing run may have failed elsewhere, with every motion outcome
+  // clean; a passing run cannot carry a mismatch.
   if (result?.[1].toLowerCase() === "pass")
     for (const [state] of mismatched)
       problems.push(`${state} reports a mismatch in a passing run`);
-  if (result?.[1].toLowerCase() === "fail" && mismatched.length === 0)
-    problems.push("a failing run names no mismatched state");
   return problems;
 }
 
@@ -2833,6 +2857,39 @@ function closureEvidenceProblems(entry: string): string[] {
   )
     problems.push("no recommendation to close");
   return problems;
+}
+
+/** A made-up digest for a fixture. */
+const digestOf = (text: string) =>
+  createHash("sha256").update(text).digest("hex");
+
+/**
+ * A made-up Holly motion recheck entry in the ticket's format, for a
+ * completed run with this result and these outcomes for holly-3 to holly-6.
+ */
+function motionFixture(
+  result: "pass" | "fail",
+  outcomes: string[],
+  more = ""
+): string {
+  const verb = result === "pass" ? "passed" : "failed";
+  return [
+    "### Holly motion recheck",
+    "",
+    `- **Tested commit:** \`${"0123456789abcdef".repeat(3).slice(0, 40)}\`, a made-up commit.`,
+    "- **Command:** `npx playwright test e2e/holly.spec.ts --project=chromium --grep 'fidelity rows$'`.",
+    `- **Result:** ${result}. One test ran and ${verb} in 3.0 minutes. It reached its comparisons and compared every \`home/holly\` state at 1440 and 390, in light and dark, including \`holly-3\` through \`holly-6\`.${more}`,
+    `- **Fidelity run report:** the Playwright HTML report of that run, \`index.html\`, sha256 \`${digestOf(`${result}${more} html`)}\`, and its JSON report, sha256 \`${digestOf(`${result}${more} json`)}\`.`,
+    "- **Motion-direction outcome, per state:**",
+    ...MOTION_STATES.map((state, i) => `  - \`${state}\`: ${outcomes[i]}.`),
+    "",
+  ].join("\n");
+}
+
+/** A fixture with one planted defect; the defect's target must be there. */
+function planted(text: string, from: RegExp, to: string): string {
+  expect(text, `the fixture has ${from}`).toMatch(from);
+  return text.replace(from, to);
 }
 
 test("Holly motion recheck has evidence", async ({}, testInfo) => {
@@ -2863,63 +2920,101 @@ test("Holly motion recheck has evidence", async ({}, testInfo) => {
   const own = introducingPr();
   if (own) expect(tested).toBe(own.mergeBase);
 
-  // Controls, built from the recorded passing entry and from a completed
-  // failing entry made from it.
-  const pass = entry;
-  const fail = pass
-    .replace(/\*\*Result:\*\* pass\. /, "**Result:** fail. ")
-    .replace(/ and passed in /, " and failed in ")
-    .replace(/`holly-4`: no mismatch/, "`holly-4`: mismatch x+y+ against x-y+");
-  expect(motionEvidenceProblems(fail)).toEqual([]);
-  expect(
-    motionEvidenceProblems(pass.replace(/^\s*- `holly-5`:.*\n/m, ""))
-  ).toEqual(["no motion-direction outcome for holly-5"]);
+  // Controls, on made-up entries of each completed kind, so they hold
+  // whichever result the ticket records.
+  const pass = motionFixture("pass", [
+    "no mismatch",
+    "no mismatch",
+    "no mismatch",
+    "no mismatch",
+  ]);
+  const failMotion = motionFixture("fail", [
+    "no mismatch",
+    "mismatch, expected x-y+, got x+y+ at 1440 light",
+    "no mismatch",
+    "no mismatch",
+  ]);
+  // A run can fail on another row with every motion outcome clean.
+  const failElsewhere = motionFixture(
+    "fail",
+    ["no mismatch", "no mismatch", "no mismatch", "no mismatch"],
+    " Its one failed line was a `home/three` geometry comparison."
+  );
+  for (const fixture of [pass, failMotion, failElsewhere]) {
+    expect(motionEvidenceProblems(fixture)).toEqual([]);
+    expect(
+      motionEvidenceProblems(planted(fixture, /^\s*- `holly-5`:.*\n/m, ""))
+    ).toEqual(["no motion-direction outcome for holly-5"]);
+    expect(
+      motionEvidenceProblems(
+        planted(fixture, /\*\*Fidelity run report:\*\*/, "**X:**")
+      )
+    ).toEqual(["no cited fidelity run report with its sha256"]);
+    expect(
+      motionEvidenceProblems(
+        planted(fixture, /\*\*Result:\*\* (pass|fail)/, "**Result:** maybe")
+      )
+    ).toContain("no pass or fail result");
+    expect(
+      motionEvidenceProblems(planted(fixture, /`[0-9a-f]{40}`/, "`45310ba`"))
+    ).toEqual(["no tested commit (a 40-character id)"]);
+    // A run that stopped before the comparisons is not a result.
+    expect(
+      motionEvidenceProblems(
+        planted(
+          fixture,
+          /It reached its comparisons and compared every/,
+          "It stopped before the Holly comparisons and compared none of"
+        )
+      )
+    ).toEqual(["the run did not complete its comparisons"]);
+    // Nor is one that compared only some of the four states.
+    expect(
+      motionEvidenceProblems(
+        planted(
+          fixture,
+          /It reached its comparisons and compared every[^\n]*`holly-6`\./,
+          "It compared only holly-1 and holly-2."
+        )
+      )
+    ).toEqual([
+      "the compared states leave out holly-3, holly-4, holly-5, holly-6",
+    ]);
+    expect(
+      motionEvidenceProblems(
+        planted(
+          fixture,
+          /`holly-3` through `holly-6`/,
+          "`holly-3` through `holly-5`"
+        )
+      )
+    ).toEqual(["the compared states leave out holly-6"]);
+    // A placeholder is not a report.
+    expect(
+      motionEvidenceProblems(
+        planted(
+          fixture,
+          /\*\*Fidelity run report:\*\*[^\n]*/,
+          `**Fidelity run report:** no report exists, sha256 \`${"0".repeat(64)}\``
+        )
+      )
+    ).toEqual(["no cited fidelity run report with its sha256"]);
+    expect(
+      motionEvidenceProblems(
+        planted(
+          fixture,
+          /sha256 `[0-9a-f]{64}`/g,
+          `sha256 \`${"0".repeat(64)}\``
+        )
+      )
+    ).toEqual(["no cited fidelity run report with its sha256"]);
+  }
+  // A passing run cannot carry a mismatch.
   expect(
     motionEvidenceProblems(
-      pass.replace(/\*\*Fidelity run report:\*\*/, "**X:**")
-    )
-  ).toEqual(["no cited fidelity run report with its sha256"]);
-  expect(
-    motionEvidenceProblems(
-      pass.replace(/\*\*Result:\*\* pass/, "**Result:** maybe")
-    )
-  ).toContain("no pass or fail result");
-  expect(
-    motionEvidenceProblems(
-      pass.replace(/`holly-4`: no mismatch/, "`holly-4`: mismatch x+y+")
+      planted(pass, /`holly-4`: no mismatch/, "`holly-4`: mismatch x+y+")
     )
   ).toEqual(["holly-4 reports a mismatch in a passing run"]);
-  expect(
-    motionEvidenceProblems(
-      fail.replace(/`holly-4`: mismatch[^\n]*/, "`holly-4`: no mismatch")
-    )
-  ).toEqual(["a failing run names no mismatched state"]);
-  expect(
-    motionEvidenceProblems(pass.replace(/`[0-9a-f]{40}`/, "`45310ba`"))
-  ).toEqual(["no tested commit (a 40-character id)"]);
-  // A run that stopped before the comparisons is not a result.
-  expect(
-    motionEvidenceProblems(
-      pass.replace(
-        /It reached its comparisons and compared every/,
-        "It stopped before the Holly comparisons and compared none of"
-      )
-    )
-  ).toEqual(["the run did not complete its comparisons"]);
-  // A placeholder is not a report.
-  expect(
-    motionEvidenceProblems(
-      pass.replace(
-        /\*\*Fidelity run report:\*\*[^\n]*/,
-        `**Fidelity run report:** no report exists, sha256 \`${"0".repeat(64)}\``
-      )
-    )
-  ).toEqual(["no cited fidelity run report with its sha256"]);
-  expect(
-    motionEvidenceProblems(
-      pass.replace(/sha256 `[0-9a-f]{64}`/g, `sha256 \`${"0".repeat(64)}\``)
-    )
-  ).toEqual(["no cited fidelity run report with its sha256"]);
 });
 
 test("historical allowlist closure has evidence", async ({}, testInfo) => {
