@@ -280,6 +280,12 @@ The aggregate check named `test` requires all five lanes to pass. It also verifi
 
 The linked files win where this overview differs.
 
+### Expected pre-commit backup
+
+In a repository with an existing commit, the pre-commit hook has lint-staged create a backup stash before it runs the tasks on the staged files. Its output then includes `Backed up original state in git stash`, followed by the stash's short hash. This is expected: do not treat it as an error and do not drop the stash by hand.
+
+The hook keeps the backup on purpose. If a task fails, lint-staged uses the stash to restore the original state automatically. Enabling `--no-stash` would turn off both the backup and that automatic rollback on task failure, so the hook does not use it.
+
 ---
 
 ## Cloud Services Registry
