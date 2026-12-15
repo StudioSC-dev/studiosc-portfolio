@@ -54,7 +54,7 @@ components/
   home/                               ContactCall, ProjectList, RangeHome, Writing
   blog/                               PostTeaser, PostMore, WorkList, LifeList, WritingPage, WritingNav, Mermaid
   case/                               Case study template: CaseTemplate, Header, Images, Sections
-  work/                               Work index: WorkIndex, ProjectRow, Preview, RelatedPosts
+  work/                               Work index: WorkIndex, ProjectRow, Preview
   gallery/                            Gallery and PostGallery for post and profile photos
   people/                             TwoOfUs and the click counter
   profile/                            Profile and Photo for the /seth and /christine pages
@@ -120,7 +120,7 @@ description: "Some of the cafes we visited this year, from La Union to Makati, A
 date: "2026-11-30"
 author: "Seth"
 category: "life" # "work" or "life"
-cover: # required on a life post, omitted on a work post
+cover: # required on a life post
   src: "/blog/coffee-and-cafes/coffee-04-1600.webp"
   width: 1600
   height: 900
@@ -131,11 +131,11 @@ cover: # required on a life post, omitted on a work post
 
 - `title`, `description`: required strings, nonempty after trimming.
 - `date`: required. It must be a real calendar date written `YYYY-MM-DD`. Quote it.
-- `author`: required, nonempty after trimming. It has no default.
+- `author`: required string, nonempty after trimming. It has no default.
 - `category`: required, `work` or `life`. A work post is drawn from an epic or ticket. A life post is notes and photos.
-- `projectSlug`: optional. It must name an existing project, that is a file `content/projects/<projectSlug>.mdx`, or the build fails.
+- `projectSlug`: optional string of lowercase words and dashes. It must name an existing project, that is a file `content/projects/<projectSlug>.mdx`, or the build fails.
 - `madeUpFigures`: optional boolean. Set it to `true` only when a post has made-up currency amounts. Pre-flight rejects an amount otherwise.
-- `cover`: conditional. Required on a `life` post, omitted on a `work` post. A life post's cover is a processed variant from that post's own `photos.json` under `/blog/<slug>/`, never an original. Copy `src`, `width` and `height` from the chosen photo's widest variant and write descriptive `alt` text. `src` must be a `/blog/<slug>/<name>-<width>.webp` path under the post's own slug, `width` and `height` must be positive integers, and `alt` must be nonempty after trimming.
+- `cover`: optional object in the schema, required when `category` is `life`. The schema also accepts a valid cover on a `work` post, but as an authoring rule a work post omits it. A life post's cover is a processed variant from that post's own `photos.json` under `/blog/<slug>/`, never an original. Copy `src`, `width` and `height` from the chosen photo's widest variant and write descriptive `alt` text. `src` must be a `/blog/<slug>/<name>-<width>.webp` path under the post's own slug, `width` and `height` must be positive integers, and `alt` must be nonempty after trimming.
 - The slug is the file name: lowercase words and dashes, never `work` or `life`.
 
 ### Project frontmatter (`content/projects/*.mdx`)
@@ -150,14 +150,14 @@ summary: "Money app for a household and a small business"
 builtWith: ["React", "FastAPI", "PostgreSQL"]
 ```
 
-`projectFrontmatterSchema` in `lib/projects-schema.ts` decides what is valid; the schema wins where this guide differs. It rejects unknown keys, so the old `underDevelopment` and `qaInProgress` flags fail. The values for `status` live in `lib/statuses.ts`.
+`projectFrontmatterSchema` in `lib/projects-schema.ts` decides what is valid; the schema wins where this guide differs. It rejects unknown keys, so a leftover key fails the build instead of being ignored. The values for `status` live in `lib/statuses.ts`.
 
 - Required: `title`, `description` and `date` (strings), `tags` (a list of strings), `status`, `summary` and `builtWith`.
 - `status`: one of `live`, `in-qa`, `in-development` or `tested-by-us`.
-- `summary`: 1 to 80 characters.
-- `builtWith`: one to three nonempty entries.
-- Optional: `thumbnail` (a string), `runsOn` (one to three nonempty entries when present), `lead`, `screenshots`, `githubUrl` and `liveUrl`.
-- `lead`: one image. `screenshots`: at most three entries. Each image needs nonempty `src` and `alt` strings and positive integer `width` and `height`. Each screenshot also needs a nonempty `caption`.
+- `summary`: a string of 1 to 80 characters.
+- `builtWith`: a list of one to three nonempty strings.
+- Optional: `thumbnail` (a string), `runsOn` (a list of one to three nonempty strings when present), `lead` (an image object), `screenshots` (a list of screenshot objects), `githubUrl` and `liveUrl` (strings).
+- `lead`: one image object. `screenshots`: at most three entries. Each image needs nonempty `src` and `alt` strings and positive integer `width` and `height`. Each screenshot also needs a nonempty `caption`.
 - `githubUrl` and `liveUrl`: strings. Both reject links to the obsolete `github.com/studiosc` account; ours is `StudioSC-dev`.
 
 ### Technical diagrams — Mermaid
@@ -208,7 +208,7 @@ npm run test:e2e:ui   # Playwright interactive UI
 npm run boards:regen  # regenerate docs/boards/ref and spec.json (the only way to change them)
 npm run outcomes      # print the outcome table for one UTC month
 npm run photos        # process post photos: npm run photos -- <slug> <photo-path>...
-npm run preflight     # check a drafted post: npm run preflight -- <slug> [--dry-run]
+npm run preflight     # validate a drafted post, then hand it off (branch, commit, push, PR); `-- <slug> --dry-run` only checks
 ```
 
 ---
@@ -221,7 +221,7 @@ Run from the repo root:
 npm run photos -- <slug> <photo-path>...
 ```
 
-It reads each original where it is, so originals stay outside the repo. It turns each photo upright, strips all metadata, and writes WebP variants and a `photos.json` manifest under `public/blog/<slug>/`. It prints a `<Gallery>` to paste into the post. Nothing is written unless every photo passes the image metadata check. A work post's case screenshots go through the same command.
+It reads each original where it is, so originals stay outside the repo. It turns each photo upright, strips all metadata, and writes WebP variants and a `photos.json` manifest under `public/blog/<slug>/`. It prints a `<Gallery>` to paste into the post. Every output is checked for leftover metadata before it is kept, and the final variants and manifest are not published unless every photo passes. While it runs, the command holds a lock file and writes temporary variants first. A work post's case screenshots go through the same command.
 
 The command is [`scripts/photos/cli.ts`](scripts/photos/cli.ts). It wins where this summary differs.
 
@@ -244,7 +244,7 @@ Sources of truth: [`.claude/skills/blog-post/SKILL.md`](.claude/skills/blog-post
 
 ## Test layout and CI lanes
 
-Playwright reads its specs from `./e2e` and runs five projects: three desktop (`chromium`, `firefox`, `webkit`) and two mobile (`Mobile Chrome`, `Mobile Safari`). It builds and starts the production app itself (`npm run build`, then `npm run start`), so tests see the deployed site's headers and bundles. The port is `E2E_PORT`, default `3000`. Playwright always wants a fresh server, so an occupied port fails the run instead of reusing the server there.
+Playwright reads its specs from `./e2e` and runs five projects: three desktop (`chromium`, `firefox`, `webkit`) and two mobile (`Mobile Chrome`, `Mobile Safari`). It builds and starts the production app itself (`npm run build`, then `npm run start`), so the suite exercises a local production build with its configured headers. It does not set `VERCEL`, so the HSTS and CSP `upgrade-insecure-requests` headers that `next.config.ts` adds only on Vercel are not present in tests. The port is `E2E_PORT`, default `3000`. Playwright always wants a fresh server, so an occupied port fails the run instead of reusing the server there.
 
 ```bash
 E2E_PORT=3100 npx playwright test e2e/navigation.spec.ts --project=chromium
@@ -275,7 +275,7 @@ The aggregate check named `test` requires all five lanes to pass. It also verifi
 ### Hook overview
 
 - Pre-commit runs staged linting, formatting, and the image metadata check, as set in [`.lintstagedrc.json`](.lintstagedrc.json) and run by [`.husky/pre-commit`](.husky/pre-commit). ESLint and Prettier run through `scripts/boards-staged.ts`, which skips `docs/boards/` and `e2e/fixtures/fidelity/canvas/` to keep those files byte for byte. A formatter does not run when no other file is staged.
-- Pre-push, [`.husky/pre-push`](.husky/pre-push), runs the privacy scan, [`scripts/privacy-scan.ts`](scripts/privacy-scan.ts), on newly reachable commits. It refuses the push on a hit or when the scan cannot complete. A hit names the commit, file, line and rule, never the value.
+- Pre-push, [`.husky/pre-push`](.husky/pre-push), runs the privacy scan, [`scripts/privacy-scan.ts`](scripts/privacy-scan.ts), on newly reachable commits. It refuses the push on a hit or when the scan cannot complete. A content hit names the commit, file, line and rule. A filename hit names the commit, the path and the rule. Neither shows the matched value.
 - `PREFLIGHT_PRIVATE_LIST` must name a readable private-list file outside the repo for pre-push, as it must for the preflight commands. Without it the scan cannot complete and the push is refused.
 
 The linked files win where this overview differs.
@@ -297,7 +297,7 @@ The hook keeps the backup on purpose. If a task fails, lint-staged uses the stas
 | **Upstash Redis**                         | Contact form rate limiting and outcome counters                                 | `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`       | Set both together. Contact rate limiting (`lib/rate-limit.ts`) falls back to an in-memory limiter when Upstash is unconfigured or its request fails. Outcome counters (`lib/outcomes.ts`) write nothing when Upstash is unconfigured, unless the non-production in-memory test store is explicitly selected (`OUTCOMES_STORE=memory`, refused when `VERCEL_ENV` is `production`).                                             |
 | **Cloudinary**                            | Image hosting for media already on the studio's account                         | URL-based (no auth needed for reads)                          | Account: `dg0t8ipwi`. New blog photos and work-post screenshots go through `npm run photos`, not Cloudinary. Markdown image embeds in a post are only for media already hosted on the studio's account.                                                                                                                                                                                                                       |
 | **Plausible Analytics**                   | Site traffic analytics                                                          | `NEXT_PUBLIC_PLAUSIBLE_DOMAIN` env var                        | The Plausible script renders only when `NEXT_PUBLIC_PLAUSIBLE_DOMAIN` is set (for example `studiosc.dev`), in `app/layout.tsx`. No code changes needed.                                                                                                                                                                                                                                                                       |
-| **Vercel Web Analytics / Speed Insights** | Traffic + performance metrics                                                   | None (auto via `@vercel/analytics`, `@vercel/speed-insights`) | Rendered as `<Analytics />` and `<SpeedInsights />` in `app/layout.tsx`. Enable in the Vercel dashboard's Analytics tab to start collecting data — no further code changes needed.                                                                                                                                                                                                                                            |
+| **Vercel Web Analytics / Speed Insights** | Traffic + performance metrics                                                   | None (auto via `@vercel/analytics`, `@vercel/speed-insights`) | Rendered as `<Analytics />` and `<SpeedInsights />` in `app/layout.tsx`. Enable Web Analytics in the Vercel dashboard's Analytics tab and Speed Insights in its Speed Insights tab; each starts collecting after the next deployment. No code changes needed.                                                                                                                                                                 |
 | **GitHub Actions**                        | CI: lint, type-check, format check, E2E tests, build, **and production deploy** | `RESEND_API_KEY` (optional), `VERCEL_TOKEN` GitHub secrets    | Runs on push/PR to `main` and `develop`. Production deploys run only on pushes to `main`, after the `lint-and-type-check` job, all five Playwright lanes, the aggregate `test` check and the build pass. `lint-and-type-check` runs ESLint, TypeScript and Prettier's formatting check. `RESEND_API_KEY` is an optional build secret with a fallback to a dummy value. `VERCEL_TOKEN` is the deploy token for the Vercel CLI. |
 
 ### Environment variables
