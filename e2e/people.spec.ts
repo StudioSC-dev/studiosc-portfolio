@@ -22,6 +22,7 @@ import {
 } from "@playwright/test";
 import { test } from "./support/test";
 import sharp from "sharp";
+import ts from "typescript";
 import loader, { nearestVariant } from "../lib/image-loader";
 import { RANGE_CATEGORIES } from "../content/range";
 import { checkSite } from "../scripts/boards/check";
@@ -622,33 +623,60 @@ interface Load {
 }
 
 /**
- * One browser request for a picture: the path it asked for, the width of the
- * picture that started it at that moment, and which picture that was.
+ * One browser request for a picture, as the capture recorded it when the
+ * picture asked: the path, the picture's width then, which picture it was,
+ * and whether that picture replaced the request with another before it
+ * loaded (a superseded request).
  */
 interface Start {
   src: string;
   width: number;
   picture: number;
+  superseded: boolean;
 }
 
-/** What the capture does with a request it has recorded. */
-type Hold = (start: Start) => Promise<"abort" | void> | void;
+/** What the capture does with a request it has seen. */
+interface CaptureHooks {
+  /** Runs before the capture reads the page for a request. */
+  beforeClaim?: (src: string) => Promise<void> | void;
+  /** May delay a response, or abort it. */
+  hold?: (src: string) => Promise<"abort" | void> | void;
+}
+
+interface Initiation {
+  picture: number;
+  names: string[];
+  width: number;
+  claimed?: string;
+  loaded: boolean;
+}
 
 interface PageWindow {
   __loads: Load[];
   __idOf: (el: Element) => number;
-  __imgStart: (url: string) => { picture: number; width: number }[];
+  __claim: (url: string) => boolean;
+  __starts: () => {
+    src: string;
+    width: number;
+    picture: number;
+    superseded: boolean;
+  }[];
 }
 
 /**
- * Records every `/img/` request when it starts, and every picture load. A
- * request is matched to the pending picture whose src or srcset names its
- * URL, and keeps that picture's width as it was then, so a request replaced before
- * it loads is still held to the width it was asked for at. `hold` may delay a
- * response, or abort it.
+ * Records every picture load, and every time a picture asks for a source,
+ * with the paths it names and its width at that moment. The page does this
+ * itself when a src, srcset or sizes is set or a picture is inserted, so what
+ * a request is charged to does not depend on when the test reads the page.
+ * A request is claimed by the earliest unclaimed ask that names its URL (the
+ * browser sends one request, for the first asker). An ask is superseded when
+ * its picture later asked for sources that no longer name its URL, before it
+ * loaded. `hooks` may delay a request's claim, or hold or abort its response.
  */
-async function captureImages(context: BrowserContext, hold?: Hold) {
-  const starts: Start[] = [];
+async function captureImages(
+  context: BrowserContext,
+  hooks: CaptureHooks = {}
+) {
   await context.addInitScript(() => {
     const w = window as unknown as PageWindow;
     const ids = new WeakMap<Element, number>();
@@ -660,22 +688,6 @@ async function captureImages(context: BrowserContext, hold?: Hold) {
     };
     const width = (el: HTMLImageElement) =>
       el.offsetWidth || el.getBoundingClientRect().width;
-    w.__loads = [];
-    document.addEventListener(
-      "load",
-      (event) => {
-        const el = event.target;
-        if (!(el instanceof HTMLImageElement) || !el.currentSrc) return;
-        w.__loads.push({
-          src: new URL(el.currentSrc, location.href).pathname,
-          width: width(el),
-          picture: w.__idOf(el),
-        });
-      },
-      true
-    );
-    // The browser has not set `currentSrc` while a request is pending, so a
-    // request belongs to each pending picture whose src or srcset names it.
     const named = (el: HTMLImageElement) =>
       [
         el.getAttribute("src") ?? "",
@@ -685,49 +697,125 @@ async function captureImages(context: BrowserContext, hold?: Hold) {
       ]
         .filter(Boolean)
         .map((u) => new URL(u, location.href).href);
-    w.__imgStart = (url) =>
-      [...document.images]
-        .filter((el) => !el.complete && named(el).includes(url))
-        .map((el) => ({ picture: w.__idOf(el), width: width(el) }));
+    const asks: Initiation[] = [];
+    const ask = (el: HTMLImageElement) => {
+      const names = named(el);
+      if (names.length)
+        asks.push({
+          picture: w.__idOf(el),
+          names,
+          width: width(el),
+          loaded: false,
+        });
+    };
+    new MutationObserver((records) => {
+      const changed = new Set<HTMLImageElement>();
+      for (const r of records) {
+        if (r.type === "attributes" && r.target instanceof HTMLImageElement)
+          changed.add(r.target);
+        for (const node of r.addedNodes)
+          if (node instanceof HTMLImageElement) changed.add(node);
+          else if (node instanceof Element)
+            node.querySelectorAll("img").forEach((i) => changed.add(i));
+      }
+      changed.forEach(ask);
+    }).observe(document, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["src", "srcset", "sizes"],
+    });
+    w.__loads = [];
+    document.addEventListener(
+      "load",
+      (event) => {
+        const el = event.target;
+        if (!(el instanceof HTMLImageElement) || !el.currentSrc) return;
+        const href = new URL(el.currentSrc, location.href).href;
+        const picture = w.__idOf(el);
+        w.__loads.push({
+          src: new URL(href).pathname,
+          width: width(el),
+          picture,
+        });
+        const mine = asks.find(
+          (a) => a.picture === picture && !a.loaded && a.claimed === href
+        );
+        if (mine) mine.loaded = true;
+      },
+      true
+    );
+    w.__claim = (url) => {
+      const hit = asks.find(
+        (a) => a.claimed === undefined && a.names.includes(url)
+      );
+      if (hit) hit.claimed = url;
+      return !!hit;
+    };
+    w.__starts = () =>
+      asks.flatMap((a, i) =>
+        a.claimed === undefined
+          ? []
+          : [
+              {
+                src: new URL(a.claimed).pathname,
+                width: a.width,
+                picture: a.picture,
+                superseded:
+                  !a.loaded &&
+                  asks.some(
+                    (b, j) =>
+                      j > i &&
+                      b.picture === a.picture &&
+                      !b.names.includes(a.claimed!)
+                  ),
+              },
+            ]
+      );
   });
   await context.route("**/img/**", async (route) => {
     const url = new URL(route.request().url());
     let verdict: "abort" | void = undefined;
     if (url.pathname.startsWith("/img/")) {
-      let hits: { picture: number; width: number }[] = [];
+      await hooks.beforeClaim?.(url.pathname);
       try {
-        hits = await route
+        await route
           .request()
           .frame()
           .page()
           .evaluate(
-            (u) => (window as unknown as PageWindow).__imgStart(u),
+            (u) => (window as unknown as PageWindow).__claim(u),
             url.href
           );
       } catch {
         // A page mid-navigation has no capture yet: the request goes on.
       }
-      for (const hit of hits) {
-        const start = { src: url.pathname, ...hit };
-        starts.push(start);
-        verdict = (await hold?.(start)) ?? verdict;
-      }
+      verdict = await hooks.hold?.(url.pathname);
     }
     if (verdict === "abort") await route.abort().catch(() => {});
     else await route.continue().catch(() => {});
   });
-  return { starts };
 }
 
+/** The requests the page has asked for so far, as the capture claimed them. */
+const startsOf = (page: Page): Promise<Start[]> =>
+  page.evaluate(() => (window as unknown as PageWindow).__starts());
+
 /**
- * The requests that are wider than their picture needs. A request is held to
- * the picture that started it, at the width that picture had when it asked
- * (`starts`), and then to every other picture that could have made it: each
- * one that names the path (a picture can start a request, switch source and
- * never fire `load` for it, while another picture completes the same URL) and
- * each load recorded for it, at the width the picture had then. No more than
- * twice that x DPR, unless it is the smallest variant. A request no drawn
- * picture can have made is a problem too.
+ * The requests that are wider than their picture needs. Each request is held
+ * to every picture that could have made it: each one that names the path (a
+ * picture can start a request, switch source and never fire `load` for it,
+ * while another picture completes the same URL) and each load recorded for
+ * it, at the width the picture had then. No more than twice that x DPR,
+ * unless it is the smallest variant. A request no drawn picture can have made
+ * is a problem too.
+ *
+ * `starts` (the capture's record of when each request began) adds two things.
+ * A superseded request is held to the width its picture had when it asked,
+ * though that picture no longer names it. And the request that replaced it,
+ * from the same picture, is held to its own start width instead of the
+ * width the picture has when it loads. Only when every request for the path
+ * was matched to a start. Every other request keeps the checks above.
  */
 function oversized(
   loads: Load[],
@@ -748,19 +836,33 @@ function oversized(
       problems.add(`${src} is not a committed variant`);
       continue;
     }
-    // A start with no width was recorded before layout: left to the checks
-    // below rather than judged at zero.
-    const begun = starts.filter((s) => s.src === src && s.width > 0);
-    const askedBy = new Set(begun.map((s) => s.picture));
-    const other = (picture: number | undefined) =>
-      picture === undefined || !askedBy.has(picture);
+    const mine = starts.filter((s) => s.src === src && s.width > 0);
+    const matched = requested.filter((r) => r === src).length <= mine.length;
+    const replacements = matched
+      ? mine.filter((s) =>
+          starts.some(
+            (o) =>
+              o.superseded &&
+              o.picture === s.picture &&
+              starts.indexOf(o) < starts.indexOf(s)
+          )
+        )
+      : [];
+    const settled = new Set(replacements.map((s) => s.picture));
     const makers = pictures.filter(
-      (d) => d.named.includes(src) && d.width > 0 && other(d.picture)
+      (d) =>
+        d.named.includes(src) &&
+        d.width > 0 &&
+        (d.picture === undefined || !settled.has(d.picture))
     );
-    const made = loads.filter((l) => l.src === src && other(l.picture));
-    if (makers.length === 0 && made.length === 0 && begun.length === 0)
+    const made = loads.filter(
+      (l) =>
+        l.src === src && (l.picture === undefined || !settled.has(l.picture))
+    );
+    if (makers.length === 0 && made.length === 0 && mine.length === 0)
       problems.add(`${src} was asked for by no drawn picture`);
-    for (const s of begun) check(src, wide, s.width);
+    for (const s of mine)
+      if (s.superseded || replacements.includes(s)) check(src, wide, s.width);
     for (const d of makers) check(src, wide, d.width);
     for (const l of made) check(src, wide, l.width);
   }
@@ -836,7 +938,7 @@ test("sized variants, no optimiser", async ({ browser }, testInfo) => {
         });
         // Every request when it starts and every load, each with its
         // picture's width at that moment.
-        const { starts } = await captureImages(context);
+        await captureImages(context);
         const page = await context.newPage();
         await stubVercelInsights(page);
         watch(page);
@@ -874,6 +976,7 @@ test("sized variants, no optimiser", async ({ browser }, testInfo) => {
           () => (window as unknown as PageWindow).__loads
         );
         const pictures = await drawnPictures(page);
+        const starts = await startsOf(page);
         expect(
           oversized(
             loads,
@@ -1149,40 +1252,16 @@ test("sized variants, no optimiser", async ({ browser }, testInfo) => {
   expect(optimiser).toEqual([]);
 });
 
-test("a planted superseded oversized portrait request fails the size check", async ({
-  browser,
-}, testInfo) => {
-  chromiumOnly(testInfo);
-  test.setTimeout(120_000);
-  const dpr = 1;
-  const first = "/img/seth-1200.webp";
-  const replacement = "/img/seth-800.webp";
-  // The first is over budget at its own width. The replacement is in budget
-  // at the width it is asked for at, over budget at the first's width and
-  // again at the width the portrait has when it loads.
-  const [w1, w2, w3] = [112, 420, 150];
-  const widthOf = (src: string) => variantOf(src)?.width;
-  expect(widthOf(first)).toBe(1200);
-  expect(widthOf(replacement)).toBe(800);
-  expect(widthOf(replacement)).toBeGreaterThan(SMALLEST);
-  expect(widthOf(replacement)! > 2 * w1 * dpr).toBe(true);
-  expect(widthOf(replacement)! <= 2 * w2 * dpr).toBe(true);
-  expect(widthOf(replacement)! > 2 * w3 * dpr).toBe(true);
-
-  const gates = new Map<string, (verdict?: "abort") => void>();
-  const gate = (src: string) =>
-    new Promise<"abort" | void>((resolve) => gates.set(src, resolve));
-  const held = new Map<string, Promise<"abort" | void>>();
+/**
+ * A capture-wrapped page on the home route with its Seth portrait loaded,
+ * ready to have a request planted on it.
+ */
+async function plantedPortrait(browser: Browser, hooks: CaptureHooks) {
   const context = await browser.newContext({
     viewport: SIZES[1440],
-    deviceScaleFactor: dpr,
+    deviceScaleFactor: 1,
   });
-  const { starts } = await captureImages(context, (start) => {
-    if (start.src !== first && start.src !== replacement) return;
-    const promise = gate(start.src);
-    held.set(start.src, promise);
-    return promise;
-  });
+  await captureImages(context, hooks);
   const page = await context.newPage();
   await stubVercelInsights(page);
   await page.goto(HOME_ROUTE);
@@ -1200,56 +1279,102 @@ test("a planted superseded oversized portrait request fails the size check", asy
   const pageLoads = () =>
     page.evaluate(() => (window as unknown as PageWindow).__loads);
   // Only what the plant does is judged from here.
-  starts.length = 0;
+  const startsBefore = (await startsOf(page)).length;
   const loadsBefore = (await pageLoads()).length;
   const requested: string[] = [];
   page.on("request", (r) => {
     const p = new URL(r.url()).pathname;
     if (p.startsWith("/img/")) requested.push(p);
   });
-  const id = await portrait.evaluate((el) =>
-    (window as unknown as PageWindow).__idOf(el)
-  );
-  const draw = (width: number) =>
-    portrait.evaluate((el: HTMLImageElement, w) => {
-      el.style.setProperty("width", `${w}px`, "important");
-      el.style.setProperty("max-width", "none", "important");
-      return el.offsetWidth;
-    }, width);
-  // A query keeps the browser from answering out of its memory cache; the
-  // path, which the check reads, is the variant's.
-  const ask = (src: string, tag: string) =>
-    portrait.evaluate((el: HTMLImageElement, url) => {
-      el.removeAttribute("srcset");
-      el.removeAttribute("sizes");
-      el.src = url;
-    }, `${src}?planted=${tag}`);
+  return {
+    context,
+    page,
+    portrait,
+    requested,
+    starts: async () => (await startsOf(page)).slice(startsBefore),
+    loads: async () => (await pageLoads()).slice(loadsBefore),
+    id: await portrait.evaluate((el) =>
+      (window as unknown as PageWindow).__idOf(el)
+    ),
+    draw: (width: number) =>
+      portrait.evaluate((el: HTMLImageElement, w) => {
+        el.style.setProperty("width", `${w}px`, "important");
+        el.style.setProperty("max-width", "none", "important");
+        return el.offsetWidth;
+      }, width),
+    // A query keeps the browser from answering out of its memory cache; the
+    // path, which the check reads, is the variant's.
+    ask: (src: string, tag: string) =>
+      portrait.evaluate((el: HTMLImageElement, url) => {
+        el.removeAttribute("srcset");
+        el.removeAttribute("sizes");
+        el.src = url;
+      }, `${src}?planted=${tag}`),
+  };
+}
+
+const PLANT = {
+  dpr: 1,
+  first: "/img/seth-1200.webp",
+  replacement: "/img/seth-800.webp",
+  // The first is over budget at its own width. The replacement is in budget
+  // at the width it is asked for at, over budget at the first's width and
+  // again at the width the portrait has when it loads.
+  widths: [112, 420, 150],
+  widthOf: (src: string) => variantOf(src)?.width,
+};
+
+test("a planted superseded oversized portrait request fails the size check", async ({
+  browser,
+}, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(120_000);
+  const { dpr, first, replacement, widthOf } = PLANT;
+  const [w1, w2, w3] = PLANT.widths;
+  expect(widthOf(first)).toBe(1200);
+  expect(widthOf(replacement)).toBe(800);
+  expect(widthOf(replacement)).toBeGreaterThan(SMALLEST);
+  expect(widthOf(replacement)! > 2 * w1 * dpr).toBe(true);
+  expect(widthOf(replacement)! <= 2 * w2 * dpr).toBe(true);
+  expect(widthOf(replacement)! > 2 * w3 * dpr).toBe(true);
+
+  const gates = new Map<string, (verdict?: "abort") => void>();
+  const held = new Map<string, Promise<"abort" | void>>();
+  const plant = await plantedPortrait(browser, {
+    hold: (src) => {
+      if (src !== first && src !== replacement) return;
+      const promise = new Promise<"abort" | void>((resolve) =>
+        gates.set(src, resolve)
+      );
+      held.set(src, promise);
+      return promise;
+    },
+  });
+  const { page, portrait, id, draw, ask, requested } = plant;
 
   // The oversized request, at the first width.
   expect(await draw(w1)).toBe(w1);
   await ask(first, "first");
-  await expect.poll(() => starts.length).toBe(1);
+  await expect.poll(async () => (await plant.starts()).length).toBe(1);
   // Resize, then replace the candidate before the first one loads.
   expect(await draw(w2)).toBe(w2);
   await ask(replacement, "replacement");
-  await expect.poll(() => starts.length).toBe(2);
+  await expect.poll(async () => (await plant.starts()).length).toBe(2);
   // Both requests are recorded against the same portrait, each with its own
   // candidate and the width at the moment it started.
-  expect(starts).toEqual([
-    { src: first, width: w1, picture: id },
-    { src: replacement, width: w2, picture: id },
+  expect(await plant.starts()).toEqual([
+    { src: first, width: w1, picture: id, superseded: true },
+    { src: replacement, width: w2, picture: id, superseded: false },
   ]);
   // Third width, held while the replacement's response is held.
   expect(await draw(w3)).toBe(w3);
-  expect((await pageLoads()).slice(loadsBefore)).toEqual([]);
+  expect(await plant.loads()).toEqual([]);
   gates.get(replacement)?.();
-  await expect
-    .poll(async () => (await pageLoads()).slice(loadsBefore).length)
-    .toBe(1);
+  await expect.poll(async () => (await plant.loads()).length).toBe(1);
   expect(
     await portrait.evaluate((el: HTMLImageElement) => el.naturalWidth > 0)
   ).toBe(true);
-  const loads = (await pageLoads()).slice(loadsBefore);
+  const loads = await plant.loads();
   expect(loads).toEqual([{ src: replacement, width: w3, picture: id }]);
   // The original never fired load; the portrait is still at the third width.
   expect(loads.some((l) => l.src === first)).toBe(false);
@@ -1257,17 +1382,77 @@ test("a planted superseded oversized portrait request fails the size check", asy
   expect(requested).toEqual([first, replacement]);
 
   const pictures = await drawnPictures(page);
+  const starts = await plant.starts();
   expect(oversized(loads, pictures, requested, dpr, widthOf, starts)).toEqual([
     `${first} for ${w1}px at DPR ${dpr}`,
   ]);
-  // Control: without the start widths the replacement is judged at the
+  // Control: without the start records the replacement is judged at the
   // portrait's final width and fails, which is why they are recorded.
   expect(oversized(loads, pictures, requested, dpr, widthOf)).toContain(
     `${replacement} for ${w3}px at DPR ${dpr}`
   );
   gates.get(first)?.("abort");
   await held.get(first);
-  await context.close();
+  await plant.context.close();
+});
+
+test("a superseded request keeps its initiator when the page changes before the capture reads it", async ({
+  browser,
+}, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(120_000);
+  const { dpr, first, replacement, widthOf } = PLANT;
+  const [w1, w2] = PLANT.widths;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const plant = await plantedPortrait(browser, {
+    // The capture may not look at the page for the first request until the
+    // page has moved on.
+    beforeClaim: (src) => (src === first ? gate : undefined),
+  });
+  const { page, id, draw, ask, requested } = plant;
+  const asked = page.waitForRequest((r) => r.url().includes(`${first}?`));
+  expect(await draw(w1)).toBe(w1);
+  await ask(first, "first");
+  await asked;
+  // The page replaces the candidate, resizes the portrait, and a second,
+  // wider picture comes to name the original URL, all before the capture
+  // reads anything.
+  expect(await draw(w2)).toBe(w2);
+  await ask(replacement, "replacement");
+  const wide = await page.evaluate((url) => {
+    const img = document.createElement("img");
+    img.alt = "";
+    img.style.width = "700px";
+    img.src = url;
+    document.body.append(img);
+    return img.offsetWidth;
+  }, `${first}?planted=first`);
+  expect(wide).toBe(700);
+  release();
+  await expect
+    .poll(async () => (await plant.starts()).length)
+    .toBeGreaterThanOrEqual(2);
+  await expect
+    .poll(async () => (await plant.loads()).map((l) => l.src).sort())
+    .toEqual([first, replacement].sort());
+  const loads = await plant.loads();
+  const starts = await plant.starts();
+  // The portrait's two requests keep their own widths; the wide picture's
+  // own request for the URL, if the browser sends one, is charged to it.
+  expect(starts.slice(0, 2)).toEqual([
+    { src: first, width: w1, picture: id, superseded: true },
+    { src: replacement, width: w2, picture: id, superseded: false },
+  ]);
+  for (const extra of starts.slice(2))
+    expect(extra).toMatchObject({ src: first, width: 700, superseded: false });
+  // The wide picture, not the portrait, completed the original URL.
+  expect(loads.find((l) => l.src === first)?.width).toBe(700);
+  const pictures = await drawnPictures(page);
+  expect(oversized(loads, pictures, requested, dpr, widthOf, starts)).toEqual([
+    `${first} for ${w1}px at DPR ${dpr}`,
+  ]);
+  await plant.context.close();
 });
 
 test("one frame, a pair", async ({ page }, testInfo) => {
@@ -2342,9 +2527,34 @@ const FOLLOW_UP_TITLE = "follow-up changes stay within scope";
 const FOLLOW_UP_PATHS = [SPEC_FILE, PRV9_TICKET];
 const FULL_SHA = /^[0-9a-f]{40}$/;
 
-/** Whether this spec's text declares the follow-up scope scenario. */
-const declaresFollowUp = (text: string) =>
-  new RegExp(`\\btest\\(\\s*"${FOLLOW_UP_TITLE}"`).test(text);
+/**
+ * Whether this spec's text declares the follow-up scope scenario: a call to
+ * `test` whose first argument is its title, in either quote style. Comments
+ * and strings that only mention it do not count.
+ */
+function declaresFollowUp(text: string): boolean {
+  const source = ts.createSourceFile(
+    SPEC_FILE,
+    text,
+    ts.ScriptTarget.Latest,
+    true
+  );
+  let found = false;
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "test" &&
+      node.arguments[0] !== undefined &&
+      ts.isStringLiteralLike(node.arguments[0]) &&
+      node.arguments[0].text === FOLLOW_UP_TITLE
+    )
+      found = true;
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
 
 function textAt(sha: string, file: string): string {
   try {
@@ -2395,9 +2605,24 @@ function motionEvidenceProblems(entry: string): string[] {
     problems.push("no tested commit (a 40-character id)");
   const result = /\*\*Result:\*\*\s*(pass|fail)\b([^\n]*)/i.exec(entry);
   if (!result) problems.push("no pass or fail result");
-  else if (/\bskip/i.test(result[2])) problems.push("the run was skipped");
+  else if (
+    !/\bcompared\b/i.test(result[2]) ||
+    /\b(not|never|stopped|stops|before|skipped|skip|without|did)\b/i.test(
+      result[2]
+    )
+  )
+    problems.push("the run did not complete its comparisons");
+  // A report is identified by its kind and a real digest.
   const report = /\*\*Fidelity run report:\*\*([^\n]*)/.exec(entry)?.[1] ?? "";
-  if (!/report/i.test(report) || !/sha256 `[0-9a-f]{64}`/.test(report))
+  const digests = [...report.matchAll(/sha256 `([0-9a-f]{64})`/g)].map(
+    (m) => m[1]
+  );
+  if (
+    !/Playwright (HTML )?report/i.test(report) ||
+    /\b(no|not|none|missing|unavailable|placeholder)\b/i.test(report) ||
+    digests.length === 0 ||
+    digests.some((d) => /^(.)\1+$/.test(d))
+  )
     problems.push("no cited fidelity run report with its sha256");
   const outcomes = new Map<string, string>();
   for (const state of MOTION_STATES) {
@@ -2408,10 +2633,12 @@ function motionEvidenceProblems(entry: string): string[] {
       problems.push(`no motion-direction outcome for ${state}`);
     else outcomes.set(state, line[1]);
   }
+  const mismatched = [...outcomes].filter(([, o]) => /^mismatch/i.test(o));
   if (result?.[1].toLowerCase() === "pass")
-    for (const [state, outcome] of outcomes)
-      if (!/^no mismatch/i.test(outcome))
-        problems.push(`${state} reports a mismatch in a passing run`);
+    for (const [state] of mismatched)
+      problems.push(`${state} reports a mismatch in a passing run`);
+  if (result?.[1].toLowerCase() === "fail" && mismatched.length === 0)
+    problems.push("a failing run names no mismatched state");
   return problems;
 }
 
@@ -2424,11 +2651,20 @@ function closureEvidenceProblems(entry: string): string[] {
     if (!guard.includes(part)) problems.push(`the guard line lacks ${part}`);
   if (!recordedCommit(entry, "PR-G base commit used as evidence"))
     problems.push("no PR-G base commit (a 40-character id)");
+  // The guard skips because PR-G's base holds the spec.
   const why = /\*\*Why it skips on PR-G:\*\*([^\n]*)/.exec(entry)?.[1] ?? "";
-  if (!/\bskip/i.test(why) || !why.includes(HOLLY_SPEC))
+  if (
+    !/PR-G's base holds `e2e\/holly\.spec\.ts`/.test(why) ||
+    /PR-G's base (lacks|lacked|does not|doesn't|has no)/i.test(why) ||
+    !/\breturns a skip\b/i.test(why)
+  )
     problems.push("no reason the guard skips on PR-G");
   const advice = /\*\*Recommendation:\*\*([^\n]*)/.exec(entry)?.[1] ?? "";
-  if (!/\bclose\b/i.test(advice)) problems.push("no recommendation to close");
+  if (
+    !/^\s*close part \(c\)/i.test(advice) ||
+    /\b(do not|don't|should not|never|keep)\b/i.test(advice)
+  )
+    problems.push("no recommendation to close");
   return problems;
 }
 
@@ -2460,29 +2696,63 @@ test("Holly motion recheck has evidence", async ({}, testInfo) => {
   const own = introducingPr();
   if (own) expect(tested).toBe(own.mergeBase);
 
-  // Control: an entry missing a part, or contradicting itself, is caught.
-  const good = entry;
+  // Controls, built from the recorded passing entry and from a completed
+  // failing entry made from it.
+  const pass = entry;
+  const fail = pass
+    .replace(/\*\*Result:\*\* pass\. /, "**Result:** fail. ")
+    .replace(/ and passed in /, " and failed in ")
+    .replace(/`holly-4`: no mismatch/, "`holly-4`: mismatch x+y+ against x-y+");
+  expect(motionEvidenceProblems(fail)).toEqual([]);
   expect(
-    motionEvidenceProblems(good.replace(/^\s*- `holly-5`:.*\n/m, ""))
+    motionEvidenceProblems(pass.replace(/^\s*- `holly-5`:.*\n/m, ""))
   ).toEqual(["no motion-direction outcome for holly-5"]);
   expect(
     motionEvidenceProblems(
-      good.replace(/\*\*Fidelity run report:\*\*/, "**X:**")
+      pass.replace(/\*\*Fidelity run report:\*\*/, "**X:**")
     )
   ).toEqual(["no cited fidelity run report with its sha256"]);
   expect(
     motionEvidenceProblems(
-      good.replace(/\*\*Result:\*\* pass/, "**Result:** maybe")
+      pass.replace(/\*\*Result:\*\* pass/, "**Result:** maybe")
     )
   ).toContain("no pass or fail result");
   expect(
     motionEvidenceProblems(
-      good.replace(/`holly-4`: no mismatch/, "`holly-4`: mismatch x+y+")
+      pass.replace(/`holly-4`: no mismatch/, "`holly-4`: mismatch x+y+")
     )
   ).toEqual(["holly-4 reports a mismatch in a passing run"]);
   expect(
-    motionEvidenceProblems(good.replace(/`[0-9a-f]{40}`/, "`45310ba`"))
+    motionEvidenceProblems(
+      fail.replace(/`holly-4`: mismatch[^\n]*/, "`holly-4`: no mismatch")
+    )
+  ).toEqual(["a failing run names no mismatched state"]);
+  expect(
+    motionEvidenceProblems(pass.replace(/`[0-9a-f]{40}`/, "`45310ba`"))
   ).toEqual(["no tested commit (a 40-character id)"]);
+  // A run that stopped before the comparisons is not a result.
+  expect(
+    motionEvidenceProblems(
+      pass.replace(
+        /It reached its comparisons and compared every/,
+        "It stopped before the Holly comparisons and compared none of"
+      )
+    )
+  ).toEqual(["the run did not complete its comparisons"]);
+  // A placeholder is not a report.
+  expect(
+    motionEvidenceProblems(
+      pass.replace(
+        /\*\*Fidelity run report:\*\*[^\n]*/,
+        `**Fidelity run report:** no report exists, sha256 \`${"0".repeat(64)}\``
+      )
+    )
+  ).toEqual(["no cited fidelity run report with its sha256"]);
+  expect(
+    motionEvidenceProblems(
+      pass.replace(/sha256 `[0-9a-f]{64}`/g, `sha256 \`${"0".repeat(64)}\``)
+    )
+  ).toEqual(["no cited fidelity run report with its sha256"]);
 });
 
 test("historical allowlist closure has evidence", async ({}, testInfo) => {
@@ -2521,6 +2791,20 @@ test("historical allowlist closure has evidence", async ({}, testInfo) => {
   expect(
     closureEvidenceProblems(entry.replace(/`[0-9a-f]{40}`/g, "`45310ba`"))
   ).toEqual(["no PR-G base commit (a 40-character id)"]);
+  // The reversed recommendation and the reversed skip reason are caught.
+  expect(
+    closureEvidenceProblems(
+      entry.replace(
+        /\*\*Recommendation:\*\* close part/,
+        "**Recommendation:** do not close part"
+      )
+    )
+  ).toEqual(["no recommendation to close"]);
+  expect(
+    closureEvidenceProblems(
+      entry.replace(/PR-G's base holds/, "PR-G's base lacks")
+    )
+  ).toEqual(["no reason the guard skips on PR-G"]);
 });
 
 /** The paths a follow-up may change. */
@@ -2555,9 +2839,66 @@ test("follow-up changes stay within scope", async ({}, testInfo) => {
   expect(outsideFollowUp(["docs/tickets/PRV-10.md"])).toEqual([
     "docs/tickets/PRV-10.md",
   ]);
-  // The activation rule: declared at the head, absent at the merge base.
-  expect(declaresFollowUp(`test("${FOLLOW_UP_TITLE}", async () => {})`)).toBe(
-    true
-  );
-  expect(declaresFollowUp("test('other', async () => {})")).toBe(false);
+});
+
+test("follow-up scope activation reads the declaration, not comments", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const t = FOLLOW_UP_TITLE;
+  expect(declaresFollowUp(`test("${t}", async () => {});`)).toBe(true);
+  expect(declaresFollowUp(`test('${t}', async () => {});`)).toBe(true);
+  expect(declaresFollowUp(`test(\n  "${t}",\n  async () => {}\n);`)).toBe(true);
+  expect(declaresFollowUp(`// test("${t}", async () => {});`)).toBe(false);
+  expect(declaresFollowUp(`/* test('${t}', () => {}); */`)).toBe(false);
+  expect(declaresFollowUp(`const s = 'test("${t}")';`)).toBe(false);
+  expect(declaresFollowUp(`test("other", async () => {});`)).toBe(false);
+});
+
+test("oversized keeps its checks for ordinary and unmatched requests", async ({}, testInfo) => {
+  chromiumOnly(testInfo);
+  const widthOf = (src: string) =>
+    ({ "/img/a-800.webp": 800, "/img/a-1200.webp": 1200 })[src];
+  const picture = (width: number): Drawn => ({
+    named: ["/img/a-800.webp"],
+    width,
+    picture: 1,
+  });
+  const load: Load = { src: "/img/a-800.webp", width: 150, picture: 1 };
+  const ordinary: Start = {
+    src: "/img/a-800.webp",
+    width: 420,
+    picture: 1,
+    superseded: false,
+  };
+  const over = ["/img/a-800.webp for 150px at DPR 1"];
+  // An ordinary 800w request that loads and stays at 150px is rejected, with
+  // or without a 420px start record.
+  const asked = ["/img/a-800.webp"];
+  expect(oversized([load], [picture(150)], asked, 1, widthOf)).toEqual(over);
+  expect(
+    oversized([load], [picture(150)], asked, 1, widthOf, [ordinary])
+  ).toEqual(over);
+  // The replacement of a verified superseded request is held to its start
+  // width alone, and the superseded one to the width it had.
+  const gone: Start = {
+    src: "/img/a-1200.webp",
+    width: 112,
+    picture: 1,
+    superseded: true,
+  };
+  const both = ["/img/a-1200.webp", "/img/a-800.webp"];
+  expect(
+    oversized([load], [picture(150)], both, 1, widthOf, [gone, ordinary])
+  ).toEqual(["/img/a-1200.webp for 112px at DPR 1"]);
+  // A second request for the same path, with no start of its own, is still
+  // checked against the picture's load and width.
+  expect(
+    oversized(
+      [load],
+      [picture(150)],
+      ["/img/a-1200.webp", "/img/a-800.webp", "/img/a-800.webp"],
+      1,
+      widthOf,
+      [gone, ordinary]
+    )
+  ).toEqual(["/img/a-1200.webp for 112px at DPR 1", ...over]);
 });
