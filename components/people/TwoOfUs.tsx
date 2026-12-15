@@ -70,15 +70,20 @@ function Photo({ person }: { person: Person }) {
   );
 }
 
+/**
+ * From md up the panels share nine rows: photo, pitch, "Open to", heading,
+ * three work rows, buttons, links. A change in the number of work rows needs
+ * the article's and the divider's row-span-9 and the list's row-span-3 updated.
+ */
 function Panel({ person, home }: { person: Person; home: boolean }) {
   const nameId = `${person.id}-name`;
   return (
     <article
       id={person.id}
       aria-labelledby={nameId}
-      className="flex min-w-0 flex-col px-4 py-6 text-center md:p-10 md:text-left"
+      className="flex min-w-0 flex-col px-4 py-6 text-center md:row-span-9 md:grid md:grid-cols-1 md:grid-rows-subgrid md:p-10 md:text-left"
     >
-      <div className="flex flex-col items-center gap-5 md:flex-row md:items-end">
+      <div className="flex flex-col items-center gap-5 md:flex-row md:items-end md:self-start">
         <Photo person={person} />
         <div>
           <h3
@@ -93,7 +98,9 @@ function Panel({ person, home }: { person: Person; home: boolean }) {
           <p className="mt-0.5 text-small text-muted">{person.fact}</p>
         </div>
       </div>
-      <p className="mt-5 text-[1.0625rem] leading-[1.625rem]">{person.pitch}</p>
+      <p className="mt-5 text-[1.0625rem] leading-[1.625rem] md:self-start">
+        {person.pitch}
+      </p>
       <p className="mt-4 text-small">
         <span className="text-muted">Open to</span>{" "}
         <strong className="font-semibold">{person.openTo}</strong>
@@ -101,7 +108,7 @@ function Panel({ person, home }: { person: Person; home: boolean }) {
       <h4 className="mt-6 text-[0.875rem] leading-5 font-semibold text-muted">
         What I did here
       </h4>
-      <ul className="mt-2 border-b border-rule text-left text-small">
+      <ul className="mt-2 border-b border-rule text-left text-small md:row-span-3 md:grid md:grid-cols-1 md:grid-rows-subgrid">
         {person.work.map((work) => (
           <li key={work.href} className="border-t border-rule py-2.5">
             <a href={work.href} className={`${LINK} font-semibold`}>
@@ -111,35 +118,33 @@ function Panel({ person, home }: { person: Person; home: boolean }) {
           </li>
         ))}
       </ul>
-      <div className="mt-auto">
-        <div className="mt-5 flex flex-col gap-2 text-small font-semibold md:flex-row md:flex-wrap md:items-center md:gap-3">
-          {person.cv.ready && (
-            <a
-              href={person.cv.path}
-              data-count={home ? `cv-${person.id}-home` : undefined}
-              className={`${BUTTON} bg-ink text-gallery`}
-            >
-              <DownloadIcon />
-              Download CV (PDF)
-            </a>
-          )}
+      <div className="mt-5 flex flex-col gap-2 text-small font-semibold md:flex-row md:flex-wrap md:items-center md:gap-3 md:self-start">
+        {person.cv.ready && (
           <a
-            href={`mailto:${person.email}`}
-            data-count={home ? `email-${person.id}-home` : undefined}
-            className={`${BUTTON} border border-ink text-ink`}
+            href={person.cv.path}
+            data-count={home ? `cv-${person.id}-home` : undefined}
+            className={`${BUTTON} bg-ink text-gallery`}
           >
-            Email {person.firstName}
+            <DownloadIcon />
+            Download CV (PDF)
           </a>
-        </div>
-        <p className="mt-4 flex flex-wrap justify-center gap-x-6 gap-y-2 text-small font-semibold md:justify-start">
-          <a href={person.linkedIn} className={LINK}>
-            LinkedIn
-          </a>
-          <a href={person.gitHub} className={LINK}>
-            GitHub
-          </a>
-        </p>
+        )}
+        <a
+          href={`mailto:${person.email}`}
+          data-count={home ? `email-${person.id}-home` : undefined}
+          className={`${BUTTON} border border-ink text-ink`}
+        >
+          Email {person.firstName}
+        </a>
       </div>
+      <p className="mt-4 flex flex-wrap justify-center gap-x-6 gap-y-2 text-small font-semibold md:justify-start">
+        <a href={person.linkedIn} className={LINK}>
+          LinkedIn
+        </a>
+        <a href={person.gitHub} className={LINK}>
+          GitHub
+        </a>
+      </p>
     </article>
   );
 }
@@ -173,7 +178,7 @@ export function TwoOfUs({
         <Panel person={first} home={home} />
         <div
           aria-hidden="true"
-          className="mx-4 h-px bg-ink md:mx-0 md:my-10 md:h-auto"
+          className="mx-4 h-px bg-ink md:row-span-9 md:mx-0 md:my-10 md:h-auto"
         />
         <Panel person={second} home={home} />
       </div>
