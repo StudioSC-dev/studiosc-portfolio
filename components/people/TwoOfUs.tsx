@@ -107,7 +107,9 @@ function Panel({
           <p className="mt-0.5 text-small text-muted">{person.fact}</p>
         </div>
       </div>
-      <p className="mt-5 text-[1.0625rem] leading-[1.625rem]">{person.pitch}</p>
+      <p className="mt-5 text-[1.0625rem] leading-[1.625rem] md:self-start">
+        {person.pitch}
+      </p>
       <p className="mt-4 text-small">
         <span className="text-muted">Open to</span>{" "}
         <strong className="font-semibold">{person.openTo}</strong>
