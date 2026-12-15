@@ -623,16 +623,20 @@ interface Load {
 }
 
 /**
- * One browser request for a picture, as the capture recorded it when the
- * picture asked: the path, the picture's width then, which picture it was,
- * and whether that picture replaced the request with another before it
- * loaded (a superseded request).
+ * One browser request charged to one picture that could have made it: the
+ * path, the picture's width when it asked, which picture it was, and which
+ * request it was (one request is charged to every picture that could have
+ * made it). `superseded` when that picture asked for other sources before it
+ * loaded the path. `replaces` names the superseded request this one replaced:
+ * the request from the picture's very next ask after that one.
  */
 interface Start {
   src: string;
   width: number;
   picture: number;
+  request: number;
   superseded: boolean;
+  replaces?: number;
 }
 
 /** What the capture does with a request it has seen. */
@@ -643,24 +647,27 @@ interface CaptureHooks {
   hold?: (src: string) => Promise<"abort" | void> | void;
 }
 
-interface Initiation {
+/** One time a picture asked for sources: what it named, its width then. */
+interface Ask {
   picture: number;
   names: string[];
   width: number;
-  claimed?: string;
+}
+
+/** One request charged to one ask that names its URL. */
+interface Charge {
+  ask: number;
+  url: string;
+  request: number;
   loaded: boolean;
 }
 
 interface PageWindow {
   __loads: Load[];
   __idOf: (el: Element) => number;
-  __claim: (url: string) => boolean;
-  __starts: () => {
-    src: string;
-    width: number;
-    picture: number;
-    superseded: boolean;
-  }[];
+  __claim: (url: string) => number;
+  __requests: number;
+  __starts: () => Start[];
 }
 
 /**
@@ -668,10 +675,18 @@ interface PageWindow {
  * with the paths it names and its width at that moment. The page does this
  * itself when a src, srcset or sizes is set or a picture is inserted, so what
  * a request is charged to does not depend on when the test reads the page.
- * A request is claimed by the earliest unclaimed ask that names its URL (the
- * browser sends one request, for the first asker). An ask is superseded when
- * its picture later asked for sources that no longer name its URL, before it
- * loaded. `hooks` may delay a request's claim, or hold or abort its response.
+ *
+ * Chromium does not say which picture made a request: its initiator data
+ * gives a parser position or a script stack, never an element, and a picture
+ * can start a request another picture only named (a lazy image's deferred
+ * one). So each request is charged to every ask that names its URL and has
+ * not been charged with it yet. The picture that made it is always among
+ * them, at its width when it asked. A request charged to more than one
+ * picture is shared, and the size check holds it to each.
+ *
+ * A charge is superseded when its picture later asked for sources that no
+ * longer name the URL, before it loaded it. `hooks` may delay a request's
+ * claim, or hold or abort its response.
  */
 async function captureImages(
   context: BrowserContext,
@@ -697,16 +712,12 @@ async function captureImages(
       ]
         .filter(Boolean)
         .map((u) => new URL(u, location.href).href);
-    const asks: Initiation[] = [];
+    const asks: Ask[] = [];
+    const charges: Charge[] = [];
     const ask = (el: HTMLImageElement) => {
       const names = named(el);
       if (names.length)
-        asks.push({
-          picture: w.__idOf(el),
-          names,
-          width: width(el),
-          loaded: false,
-        });
+        asks.push({ picture: w.__idOf(el), names, width: width(el) });
     };
     new MutationObserver((records) => {
       const changed = new Set<HTMLImageElement>();
@@ -738,40 +749,53 @@ async function captureImages(
           width: width(el),
           picture,
         });
-        const mine = asks.find(
-          (a) => a.picture === picture && !a.loaded && a.claimed === href
-        );
-        if (mine) mine.loaded = true;
+        for (const c of charges)
+          if (c.url === href && asks[c.ask].picture === picture)
+            c.loaded = true;
       },
       true
     );
+    w.__requests = 0;
     w.__claim = (url) => {
-      const hit = asks.find(
-        (a) => a.claimed === undefined && a.names.includes(url)
-      );
-      if (hit) hit.claimed = url;
-      return !!hit;
+      const request = w.__requests++;
+      asks.forEach((a, i) => {
+        if (
+          a.names.includes(url) &&
+          !charges.some((c) => c.ask === i && c.url === url)
+        )
+          charges.push({ ask: i, url, request, loaded: false });
+      });
+      return request;
     };
-    w.__starts = () =>
-      asks.flatMap((a, i) =>
-        a.claimed === undefined
-          ? []
-          : [
-              {
-                src: new URL(a.claimed).pathname,
-                width: a.width,
-                picture: a.picture,
-                superseded:
-                  !a.loaded &&
-                  asks.some(
-                    (b, j) =>
-                      j > i &&
-                      b.picture === a.picture &&
-                      !b.names.includes(a.claimed!)
-                  ),
-              },
-            ]
+    // The picture's first later ask that no longer names the URL.
+    const supersededBy = (c: Charge) =>
+      asks.findIndex(
+        (b, j) =>
+          j > c.ask &&
+          b.picture === asks[c.ask].picture &&
+          !b.names.includes(c.url)
       );
+    w.__starts = () => {
+      const ordered = [...charges].sort(
+        (x, y) => x.ask - y.ask || x.request - y.request
+      );
+      const by = new Map<Charge, number>();
+      for (const c of ordered) {
+        const j = c.loaded ? -1 : supersededBy(c);
+        if (j >= 0) by.set(c, j);
+      }
+      return ordered.map((c) => {
+        const replaced = [...by].find(([, j]) => j === c.ask)?.[0];
+        return {
+          src: new URL(c.url).pathname,
+          width: asks[c.ask].width,
+          picture: asks[c.ask].picture,
+          request: c.request,
+          superseded: by.has(c),
+          ...(replaced ? { replaces: replaced.request } : {}),
+        };
+      });
+    };
   });
   await context.route("**/img/**", async (route) => {
     const url = new URL(route.request().url());
@@ -797,7 +821,7 @@ async function captureImages(
   });
 }
 
-/** The requests the page has asked for so far, as the capture claimed them. */
+/** The requests the page has asked for so far, as the capture charged them. */
 const startsOf = (page: Page): Promise<Start[]> =>
   page.evaluate(() => (window as unknown as PageWindow).__starts());
 
@@ -810,12 +834,14 @@ const startsOf = (page: Page): Promise<Start[]> =>
  * unless it is the smallest variant. A request no drawn picture can have made
  * is a problem too.
  *
- * `starts` (the capture's record of when each request began) adds two things.
- * A superseded request is held to the width its picture had when it asked,
- * though that picture no longer names it. And the request that replaced it,
- * from the same picture, is held to its own start width instead of the
- * width the picture has when it loads. Only when every request for the path
- * was matched to a start. Every other request keeps the checks above.
+ * `starts` (the capture's charges, made when each request began) adds two
+ * things. A superseded request is held to the width each picture it is
+ * charged to had when it asked, though that picture no longer names it. And
+ * a replacement is held to its own start width instead of the width its
+ * picture has when it loads: a request charged to that picture alone, from
+ * the ask that superseded the request it `replaces`. Only when every request
+ * for the path was charged, and each of the picture's requests for the path
+ * is such a replacement. Every other request keeps the checks above.
  */
 function oversized(
   loads: Load[],
@@ -830,25 +856,40 @@ function oversized(
     if (wide > 2 * drawn * dpr && wide !== SMALLEST)
       problems.add(`${src} for ${drawn}px at DPR ${dpr}`);
   };
+  // The pictures each request was charged to.
+  const chargedTo = new Map<number, Set<number>>();
+  for (const s of starts)
+    chargedTo.set(
+      s.request,
+      (chargedTo.get(s.request) ?? new Set()).add(s.picture)
+    );
+  const isReplacement = (s: Start) =>
+    s.replaces !== undefined &&
+    s.width > 0 &&
+    chargedTo.get(s.request)?.size === 1 &&
+    starts.some(
+      (o) => o.request === s.replaces && o.picture === s.picture && o.superseded
+    );
   for (const src of new Set(requested)) {
     const wide = widthOf(src);
     if (wide === undefined) {
       problems.add(`${src} is not a committed variant`);
       continue;
     }
-    const mine = starts.filter((s) => s.src === src && s.width > 0);
-    const matched = requested.filter((r) => r === src).length <= mine.length;
-    const replacements = matched
-      ? mine.filter((s) =>
-          starts.some(
-            (o) =>
-              o.superseded &&
-              o.picture === s.picture &&
-              starts.indexOf(o) < starts.indexOf(s)
-          )
-        )
-      : [];
-    const settled = new Set(replacements.map((s) => s.picture));
+    const all = starts.filter((s) => s.src === src);
+    const mine = all.filter((s) => s.width > 0);
+    const charged = new Set(all.map((s) => s.request)).size;
+    const matched = requested.filter((r) => r === src).length <= charged;
+    const settled = new Set(
+      matched
+        ? mine
+            .filter(isReplacement)
+            .map((s) => s.picture)
+            .filter((p) =>
+              all.every((s) => s.picture !== p || isReplacement(s))
+            )
+        : []
+    );
     const makers = pictures.filter(
       (d) =>
         d.named.includes(src) &&
@@ -862,7 +903,7 @@ function oversized(
     if (makers.length === 0 && made.length === 0 && mine.length === 0)
       problems.add(`${src} was asked for by no drawn picture`);
     for (const s of mine)
-      if (s.superseded || replacements.includes(s)) check(src, wide, s.width);
+      if (s.superseded || settled.has(s.picture)) check(src, wide, s.width);
     for (const d of makers) check(src, wide, d.width);
     for (const l of made) check(src, wide, l.width);
   }
@@ -1279,7 +1320,9 @@ async function plantedPortrait(browser: Browser, hooks: CaptureHooks) {
   const pageLoads = () =>
     page.evaluate(() => (window as unknown as PageWindow).__loads);
   // Only what the plant does is judged from here.
-  const startsBefore = (await startsOf(page)).length;
+  const requestsBefore = await page.evaluate(
+    () => (window as unknown as PageWindow).__requests
+  );
   const loadsBefore = (await pageLoads()).length;
   const requested: string[] = [];
   page.on("request", (r) => {
@@ -1291,7 +1334,8 @@ async function plantedPortrait(browser: Browser, hooks: CaptureHooks) {
     page,
     portrait,
     requested,
-    starts: async () => (await startsOf(page)).slice(startsBefore),
+    starts: async () =>
+      (await startsOf(page)).filter((s) => s.request >= requestsBefore),
     loads: async () => (await pageLoads()).slice(loadsBefore),
     id: await portrait.evaluate((el) =>
       (window as unknown as PageWindow).__idOf(el)
@@ -1361,10 +1405,26 @@ test("a planted superseded oversized portrait request fails the size check", asy
   await ask(replacement, "replacement");
   await expect.poll(async () => (await plant.starts()).length).toBe(2);
   // Both requests are recorded against the same portrait, each with its own
-  // candidate and the width at the moment it started.
+  // candidate and the width at the moment it started. The second replaces
+  // the first.
+  const [original, replacing] = await plant.starts();
+  expect(replacing.request).not.toBe(original.request);
   expect(await plant.starts()).toEqual([
-    { src: first, width: w1, picture: id, superseded: true },
-    { src: replacement, width: w2, picture: id, superseded: false },
+    {
+      src: first,
+      width: w1,
+      picture: id,
+      request: original.request,
+      superseded: true,
+    },
+    {
+      src: replacement,
+      width: w2,
+      picture: id,
+      request: replacing.request,
+      superseded: false,
+      replaces: original.request,
+    },
   ]);
   // Third width, held while the replacement's response is held.
   expect(await draw(w3)).toBe(w3);
@@ -1438,20 +1498,127 @@ test("a superseded request keeps its initiator when the page changes before the 
     .toEqual([first, replacement].sort());
   const loads = await plant.loads();
   const starts = await plant.starts();
-  // The portrait's two requests keep their own widths; the wide picture's
-  // own request for the URL, if the browser sends one, is charged to it.
-  expect(starts.slice(0, 2)).toEqual([
-    { src: first, width: w1, picture: id, superseded: true },
-    { src: replacement, width: w2, picture: id, superseded: false },
+  // The portrait's two requests keep their own widths. The wide picture
+  // named the original URL before the capture read the page, so that
+  // request is charged to it too, at its own width.
+  const [original, replacing] = starts;
+  expect(starts).toEqual([
+    {
+      src: first,
+      width: w1,
+      picture: id,
+      request: original.request,
+      superseded: true,
+    },
+    {
+      src: replacement,
+      width: w2,
+      picture: id,
+      request: replacing.request,
+      superseded: false,
+      replaces: original.request,
+    },
+    {
+      src: first,
+      width: 700,
+      picture: expect.any(Number),
+      request: original.request,
+      superseded: false,
+    },
   ]);
-  for (const extra of starts.slice(2))
-    expect(extra).toMatchObject({ src: first, width: 700, superseded: false });
+  expect(starts[2].picture).not.toBe(id);
   // The wide picture, not the portrait, completed the original URL.
   expect(loads.find((l) => l.src === first)?.width).toBe(700);
   const pictures = await drawnPictures(page);
   expect(oversized(loads, pictures, requested, dpr, widthOf, starts)).toEqual([
     `${first} for ${w1}px at DPR ${dpr}`,
   ]);
+  await plant.context.close();
+});
+
+test("a request a lazy picture only named is still charged to the portrait that made it", async ({
+  browser,
+}, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(120_000);
+  const { dpr, first, replacement, widthOf } = PLANT;
+  const [w1, w2] = PLANT.widths;
+  let settle!: (verdict: "abort") => void;
+  const original = new Promise<"abort">((resolve) => (settle = resolve));
+  const plant = await plantedPortrait(browser, {
+    // The original never loads.
+    hold: (src) => (src === first ? original : undefined),
+  });
+  const { page, id, draw, ask, requested } = plant;
+  // A 700px lazy picture far below the fold names the original URL first,
+  // and asks the network for nothing.
+  const lazy = await page.evaluate((url) => {
+    const img = document.createElement("img");
+    img.alt = "";
+    img.loading = "lazy";
+    img.style.cssText = "position:absolute;top:30000px;left:0;width:700px";
+    img.src = url;
+    document.body.append(img);
+    return new Promise<{ width: number; id: number }>((resolve) =>
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+          resolve({
+            width: img.offsetWidth,
+            id: (window as unknown as PageWindow).__idOf(img),
+          })
+        )
+      )
+    );
+  }, `${first}?planted=first`);
+  expect(lazy.width).toBe(700);
+  expect(requested).toEqual([]);
+  // The portrait asks for the same URL at the first width, then replaces it.
+  expect(await draw(w1)).toBe(w1);
+  await ask(first, "first");
+  await expect
+    .poll(async () => (await plant.starts()).some((s) => s.src === first))
+    .toBe(true);
+  expect(await draw(w2)).toBe(w2);
+  await ask(replacement, "replacement");
+  await expect.poll(async () => (await plant.loads()).length).toBe(1);
+  const loads = await plant.loads();
+  expect(loads).toEqual([{ src: replacement, width: w2, picture: id }]);
+  expect(requested).toEqual([first, replacement]);
+
+  const pictures = await drawnPictures(page);
+  const starts = await plant.starts();
+  expect(oversized(loads, pictures, requested, dpr, widthOf, starts)).toEqual([
+    `${first} for ${w1}px at DPR ${dpr}`,
+  ]);
+  // The one request for the original is charged to both pictures that name
+  // it, each at its own width, and only the portrait's is superseded.
+  const [shared, own, replacing] = starts;
+  expect(own.request).toBe(shared.request);
+  expect(starts).toEqual([
+    {
+      src: first,
+      width: 700,
+      picture: lazy.id,
+      request: shared.request,
+      superseded: false,
+    },
+    {
+      src: first,
+      width: w1,
+      picture: id,
+      request: shared.request,
+      superseded: true,
+    },
+    {
+      src: replacement,
+      width: w2,
+      picture: id,
+      request: replacing.request,
+      superseded: false,
+      replaces: shared.request,
+    },
+  ]);
+  settle("abort");
   await plant.context.close();
 });
 
@@ -2856,7 +3023,11 @@ test("follow-up scope activation reads the declaration, not comments", async ({}
 test("oversized keeps its checks for ordinary and unmatched requests", async ({}, testInfo) => {
   chromiumOnly(testInfo);
   const widthOf = (src: string) =>
-    ({ "/img/a-800.webp": 800, "/img/a-1200.webp": 1200 })[src];
+    ({
+      "/img/a-400.webp": 400,
+      "/img/a-800.webp": 800,
+      "/img/a-1200.webp": 1200,
+    })[src];
   const picture = (width: number): Drawn => ({
     named: ["/img/a-800.webp"],
     width,
@@ -2867,6 +3038,7 @@ test("oversized keeps its checks for ordinary and unmatched requests", async ({}
     src: "/img/a-800.webp",
     width: 420,
     picture: 1,
+    request: 1,
     superseded: false,
   };
   const over = ["/img/a-800.webp for 150px at DPR 1"];
@@ -2877,18 +3049,34 @@ test("oversized keeps its checks for ordinary and unmatched requests", async ({}
   expect(
     oversized([load], [picture(150)], asked, 1, widthOf, [ordinary])
   ).toEqual(over);
-  // The replacement of a verified superseded request is held to its start
-  // width alone, and the superseded one to the width it had.
+  // The request that replaced a superseded one, charged to its picture
+  // alone, is held to its start width alone, and the superseded one to the
+  // width it had.
   const gone: Start = {
     src: "/img/a-1200.webp",
     width: 112,
     picture: 1,
+    request: 0,
     superseded: true,
   };
+  const replacing: Start = { ...ordinary, replaces: gone.request };
   const both = ["/img/a-1200.webp", "/img/a-800.webp"];
+  const goneOver = "/img/a-1200.webp for 112px at DPR 1";
+  expect(
+    oversized([load], [picture(150)], both, 1, widthOf, [gone, replacing])
+  ).toEqual([goneOver]);
+  // A later request on the same picture that replaced nothing keeps its
+  // checks, and so does a replacement charged to another picture as well.
   expect(
     oversized([load], [picture(150)], both, 1, widthOf, [gone, ordinary])
-  ).toEqual(["/img/a-1200.webp for 112px at DPR 1"]);
+  ).toEqual([goneOver, ...over]);
+  expect(
+    oversized([load], [picture(150)], both, 1, widthOf, [
+      gone,
+      replacing,
+      { ...replacing, picture: 2, replaces: undefined },
+    ])
+  ).toEqual([goneOver, ...over]);
   // A second request for the same path, with no start of its own, is still
   // checked against the picture's load and width.
   expect(
@@ -2898,7 +3086,31 @@ test("oversized keeps its checks for ordinary and unmatched requests", async ({}
       ["/img/a-1200.webp", "/img/a-800.webp", "/img/a-800.webp"],
       1,
       widthOf,
-      [gone, ordinary]
+      [gone, replacing]
     )
-  ).toEqual(["/img/a-1200.webp for 112px at DPR 1", ...over]);
+  ).toEqual([goneOver, ...over]);
+  // A 1200w at 650px is superseded by a 400w that completes; then an
+  // ordinary 800w starts at 420px, loads and stays at 150px. The 800w did
+  // not replace anything, so it keeps its load and final width checks.
+  expect(
+    oversized(
+      [{ src: "/img/a-400.webp", width: 650, picture: 1 }, load],
+      [picture(150)],
+      ["/img/a-1200.webp", "/img/a-400.webp", "/img/a-800.webp"],
+      1,
+      widthOf,
+      [
+        { ...gone, width: 650 },
+        {
+          src: "/img/a-400.webp",
+          width: 650,
+          picture: 1,
+          request: 1,
+          superseded: false,
+          replaces: gone.request,
+        },
+        { ...ordinary, request: 2 },
+      ]
+    )
+  ).toEqual(over);
 });
