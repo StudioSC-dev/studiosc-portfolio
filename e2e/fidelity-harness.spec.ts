@@ -4894,10 +4894,10 @@ test.describe("fidelity harness", () => {
 
         // A query that throws and a fallback for the same run: the query's
         // exception is the one outcome.
-        let parts = 0;
+        let halves: number[] = [];
         const both = await outcomes(
           fontFault((id, ids) => {
-            parts = ids.heading.length;
+            halves = ids.heading;
             if (id === ids.heading[0]) throw new Error("induced query error");
             if (id === ids.heading[1]) return fonts("Induced Fallback", false);
             return undefined;
@@ -4910,7 +4910,20 @@ test.describe("fidelity harness", () => {
             actual: `the font query threw: induced query error: "${heading}"`,
           },
         ]);
-        expect(parts, "the heading in two text nodes").toBe(2);
+        expect(halves, "the heading in two text nodes").toHaveLength(2);
+        // Both nodes were queried, and each kept its own answer.
+        const sampled = both.events.flatMap((e) =>
+          e.kind === "sample" ? e.runs.filter((r) => r.text === heading) : []
+        );
+        expect(sampled.map((r) => r.sample.queries)).toEqual([
+          [
+            { nodeId: halves[0], error: "induced query error" },
+            {
+              nodeId: halves[1],
+              fonts: [{ familyName: "Induced Fallback", isCustomFont: false }],
+            },
+          ],
+        ]);
         expect(both.outcomes).toEqual([`query-threw: ${heading}`]);
       } finally {
         await proxy.close();
