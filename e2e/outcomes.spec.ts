@@ -586,13 +586,6 @@ function copyRepo(): string {
   return dest;
 }
 
-function edit(dir: string, file: string, from: string, to: string) {
-  const target = path.join(dir, file);
-  const source = readFileSync(target, "utf8");
-  if (!source.includes(from)) throw new Error(`${file} lacks ${from}`);
-  writeFileSync(target, source.split(from).join(to));
-}
-
 async function startFixture(port: number) {
   const dir = copyRepo();
   // The fixture needs every CV link live. main may already ship them so, and
