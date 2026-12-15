@@ -130,5 +130,5 @@ PRV-9
 
 - **Guard:** `ownPr()` in `e2e/holly.spec.ts` (line 830), used by the scenario `changes stay within PRV-9 scope` (line 988). It returns a skip when the PR base already holds `e2e/holly.spec.ts`. That scenario is the only reader of this ticket's amendment allowlist (`FILES_SCOPE` and `AMENDED_SCOPE`), so a skip skips the whole historical scope check.
 - **PR-G base commit used as evidence:** `45310ba8939b432aee398b532ecaffaa997b475e`. It contains `e2e/holly.spec.ts`, so the guard skips on PR-G, and on every later PR.
-- **Why it skips on PR-G:** the guard is meant for PRV-9's own PR, whose base lacked `e2e/holly.spec.ts`. PR-G's base holds the file, so `ownPr()` returns a skip and the allowlist never runs.
+- **Why it skips on PR-G:** the guard is meant for PRV-9's own PR, whose base lacked `e2e/holly.spec.ts`. PR-G's base holds `e2e/holly.spec.ts`, so `ownPr()` returns a skip and the allowlist never runs.
 - **Recommendation:** close part (c). The allowlist is obsolete, because it can only run in PRV-9's own PR, and PRV-9 has merged. Part (c) stays open until the owner approves closure.
