@@ -16,6 +16,7 @@ import path from "node:path";
 import {
   expect,
   type Browser,
+  type BrowserContext,
   type Page,
   type TestInfo,
 } from "@playwright/test";
@@ -602,29 +603,132 @@ interface Drawn {
   named: string[];
   /** Its layout width in CSS px (0 when it is not drawn). */
   width: number;
+  /** The capture's id for this element, to tie it to its requests. */
+  picture?: number;
 }
 
 /** One load of a picture: the path it fetched and its width at that moment. */
 interface Load {
   src: string;
   width: number;
+  picture?: number;
+}
+
+/**
+ * One browser request for a picture: the path it asked for, the width of the
+ * picture that started it at that moment, and which picture that was.
+ */
+interface Start {
+  src: string;
+  width: number;
+  picture: number;
+}
+
+/** What the capture does with a request it has recorded. */
+type Hold = (start: Start) => Promise<"abort" | void> | void;
+
+interface PageWindow {
+  __loads: Load[];
+  __idOf: (el: Element) => number;
+  __imgStart: (url: string) => { picture: number; width: number }[];
+}
+
+/**
+ * Records every `/img/` request when it starts, and every picture load. A
+ * request is matched to the pending picture whose src or srcset names its
+ * URL, and keeps that picture's width as it was then, so a request replaced before
+ * it loads is still held to the width it was asked for at. `hold` may delay a
+ * response, or abort it.
+ */
+async function captureImages(context: BrowserContext, hold?: Hold) {
+  const starts: Start[] = [];
+  await context.addInitScript(() => {
+    const w = window as unknown as PageWindow;
+    const ids = new WeakMap<Element, number>();
+    let next = 0;
+    w.__idOf = (el) => {
+      let id = ids.get(el);
+      if (id === undefined) ids.set(el, (id = next++));
+      return id;
+    };
+    const width = (el: HTMLImageElement) =>
+      el.offsetWidth || el.getBoundingClientRect().width;
+    w.__loads = [];
+    document.addEventListener(
+      "load",
+      (event) => {
+        const el = event.target;
+        if (!(el instanceof HTMLImageElement) || !el.currentSrc) return;
+        w.__loads.push({
+          src: new URL(el.currentSrc, location.href).pathname,
+          width: width(el),
+          picture: w.__idOf(el),
+        });
+      },
+      true
+    );
+    // The browser has not set `currentSrc` while a request is pending, so a
+    // request belongs to each pending picture whose src or srcset names it.
+    const named = (el: HTMLImageElement) =>
+      [
+        el.getAttribute("src") ?? "",
+        ...(el.getAttribute("srcset") ?? "")
+          .split(",")
+          .map((c) => c.trim().split(/\s+/)[0]),
+      ]
+        .filter(Boolean)
+        .map((u) => new URL(u, location.href).href);
+    w.__imgStart = (url) =>
+      [...document.images]
+        .filter((el) => !el.complete && named(el).includes(url))
+        .map((el) => ({ picture: w.__idOf(el), width: width(el) }));
+  });
+  await context.route("**/img/**", async (route) => {
+    const url = new URL(route.request().url());
+    let verdict: "abort" | void = undefined;
+    if (url.pathname.startsWith("/img/")) {
+      let hits: { picture: number; width: number }[] = [];
+      try {
+        hits = await route
+          .request()
+          .frame()
+          .page()
+          .evaluate(
+            (u) => (window as unknown as PageWindow).__imgStart(u),
+            url.href
+          );
+      } catch {
+        // A page mid-navigation has no capture yet: the request goes on.
+      }
+      for (const hit of hits) {
+        const start = { src: url.pathname, ...hit };
+        starts.push(start);
+        verdict = (await hold?.(start)) ?? verdict;
+      }
+    }
+    if (verdict === "abort") await route.abort().catch(() => {});
+    else await route.continue().catch(() => {});
+  });
+  return { starts };
 }
 
 /**
  * The requests that are wider than their picture needs. A request is held to
- * every picture that could have made it: each one that names the path (a
- * picture can start a request, switch source and never fire `load` for it,
- * while another picture completes the same URL) and each load recorded for
- * it, at the width the picture had then. No more than twice that x DPR,
- * unless it is the smallest variant. A request no drawn picture can have made
- * is a problem too.
+ * the picture that started it, at the width that picture had when it asked
+ * (`starts`), and then to every other picture that could have made it: each
+ * one that names the path (a picture can start a request, switch source and
+ * never fire `load` for it, while another picture completes the same URL) and
+ * each load recorded for it, at the width the picture had then. No more than
+ * twice that x DPR, unless it is the smallest variant. A request no drawn
+ * picture can have made is a problem too.
  */
 function oversized(
   loads: Load[],
   pictures: Drawn[],
   requested: string[],
   dpr: number,
-  widthOf: (src: string) => number | undefined
+  widthOf: (src: string) => number | undefined,
+  starts: Start[] = []
 ): string[] {
   const problems = new Set<string>();
   const check = (src: string, wide: number, drawn: number) => {
@@ -637,14 +741,44 @@ function oversized(
       problems.add(`${src} is not a committed variant`);
       continue;
     }
-    const makers = pictures.filter((d) => d.named.includes(src) && d.width > 0);
-    const made = loads.filter((l) => l.src === src);
-    if (makers.length === 0 && made.length === 0)
+    // A start with no width was recorded before layout: left to the checks
+    // below rather than judged at zero.
+    const begun = starts.filter((s) => s.src === src && s.width > 0);
+    const askedBy = new Set(begun.map((s) => s.picture));
+    const other = (picture: number | undefined) =>
+      picture === undefined || !askedBy.has(picture);
+    const makers = pictures.filter(
+      (d) => d.named.includes(src) && d.width > 0 && other(d.picture)
+    );
+    const made = loads.filter((l) => l.src === src && other(l.picture));
+    if (makers.length === 0 && made.length === 0 && begun.length === 0)
       problems.add(`${src} was asked for by no drawn picture`);
+    for (const s of begun) check(src, wide, s.width);
     for (const d of makers) check(src, wide, d.width);
     for (const l of made) check(src, wide, l.width);
   }
   return [...problems];
+}
+
+/** Every picture on the page: its capture id, what it names, how wide it is. */
+function drawnPictures(page: Page): Promise<Drawn[]> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll("img")].map((el) => {
+      const path = (u: string) => new URL(u, location.href).pathname;
+      return {
+        picture: (window as unknown as PageWindow).__idOf(el),
+        named: [
+          el.getAttribute("src") ?? "",
+          ...(el.getAttribute("srcset") ?? "")
+            .split(",")
+            .map((c) => c.trim().split(/\s+/)[0]),
+        ]
+          .filter(Boolean)
+          .map(path),
+        width: el.offsetWidth,
+      };
+    })
+  );
 }
 
 async function decoded(page: Page, selector: string) {
@@ -693,23 +827,9 @@ test("sized variants, no optimiser", async ({ browser }, testInfo) => {
           viewport: SIZES[width],
           deviceScaleFactor: dpr,
         });
-        // Every picture's load, with the width it was drawn at that moment.
-        await context.addInitScript(() => {
-          const loads: { src: string; width: number }[] = [];
-          (window as unknown as { __loads: typeof loads }).__loads = loads;
-          document.addEventListener(
-            "load",
-            (event) => {
-              const el = event.target;
-              if (!(el instanceof HTMLImageElement) || !el.currentSrc) return;
-              loads.push({
-                src: new URL(el.currentSrc, location.href).pathname,
-                width: el.offsetWidth || el.getBoundingClientRect().width,
-              });
-            },
-            true
-          );
-        });
+        // Every request when it starts and every load, each with its
+        // picture's width at that moment.
+        const { starts } = await captureImages(context);
         const page = await context.newPage();
         await stubVercelInsights(page);
         watch(page);
@@ -744,31 +864,17 @@ test("sized variants, no optimiser", async ({ browser }, testInfo) => {
         // still: each picture's own drawn width, not the narrowest portrait's.
         await page.waitForLoadState("networkidle");
         const loads: Load[] = await page.evaluate(
-          () => (window as unknown as { __loads: Load[] }).__loads
+          () => (window as unknown as PageWindow).__loads
         );
-        const pictures: Drawn[] = await page.evaluate(() =>
-          [...document.querySelectorAll("img")].map((el) => {
-            const path = (u: string) => new URL(u, location.href).pathname;
-            return {
-              named: [
-                el.getAttribute("src") ?? "",
-                ...(el.getAttribute("srcset") ?? "")
-                  .split(",")
-                  .map((c) => c.trim().split(/\s+/)[0]),
-              ]
-                .filter(Boolean)
-                .map(path),
-              width: el.offsetWidth,
-            };
-          })
-        );
+        const pictures = await drawnPictures(page);
         expect(
           oversized(
             loads,
             pictures,
             requested,
             dpr,
-            (src) => variantOf(src)?.width
+            (src) => variantOf(src)?.width,
+            starts
           ),
           at
         ).toEqual([]);
@@ -1034,6 +1140,127 @@ test("sized variants, no optimiser", async ({ browser }, testInfo) => {
     }
   expect(cloudinary).toBeGreaterThan(0);
   expect(optimiser).toEqual([]);
+});
+
+test("a planted superseded oversized portrait request fails the size check", async ({
+  browser,
+}, testInfo) => {
+  chromiumOnly(testInfo);
+  test.setTimeout(120_000);
+  const dpr = 1;
+  const first = "/img/seth-1200.webp";
+  const replacement = "/img/seth-800.webp";
+  // The first is over budget at its own width. The replacement is in budget
+  // at the width it is asked for at, over budget at the first's width and
+  // again at the width the portrait has when it loads.
+  const [w1, w2, w3] = [112, 420, 150];
+  const widthOf = (src: string) => variantOf(src)?.width;
+  expect(widthOf(first)).toBe(1200);
+  expect(widthOf(replacement)).toBe(800);
+  expect(widthOf(replacement)).toBeGreaterThan(SMALLEST);
+  expect(widthOf(replacement)! > 2 * w1 * dpr).toBe(true);
+  expect(widthOf(replacement)! <= 2 * w2 * dpr).toBe(true);
+  expect(widthOf(replacement)! > 2 * w3 * dpr).toBe(true);
+
+  const gates = new Map<string, (verdict?: "abort") => void>();
+  const gate = (src: string) =>
+    new Promise<"abort" | void>((resolve) => gates.set(src, resolve));
+  const held = new Map<string, Promise<"abort" | void>>();
+  const context = await browser.newContext({
+    viewport: SIZES[1440],
+    deviceScaleFactor: dpr,
+  });
+  const { starts } = await captureImages(context, (start) => {
+    if (start.src !== first && start.src !== replacement) return;
+    const promise = gate(start.src);
+    held.set(start.src, promise);
+    return promise;
+  });
+  const page = await context.newPage();
+  await stubVercelInsights(page);
+  await page.goto(HOME_ROUTE);
+  const portrait = people(page).locator("article#seth img");
+  await expect(portrait).toHaveCount(1);
+  await portrait.scrollIntoViewIfNeeded();
+  await expect
+    .poll(() =>
+      portrait.evaluate(
+        (el: HTMLImageElement) => el.complete && el.naturalWidth > 0
+      )
+    )
+    .toBe(true);
+  await page.waitForLoadState("networkidle");
+  const pageLoads = () =>
+    page.evaluate(() => (window as unknown as PageWindow).__loads);
+  // Only what the plant does is judged from here.
+  starts.length = 0;
+  const loadsBefore = (await pageLoads()).length;
+  const requested: string[] = [];
+  page.on("request", (r) => {
+    const p = new URL(r.url()).pathname;
+    if (p.startsWith("/img/")) requested.push(p);
+  });
+  const id = await portrait.evaluate((el) =>
+    (window as unknown as PageWindow).__idOf(el)
+  );
+  const draw = (width: number) =>
+    portrait.evaluate((el: HTMLImageElement, w) => {
+      el.style.setProperty("width", `${w}px`, "important");
+      el.style.setProperty("max-width", "none", "important");
+      return el.offsetWidth;
+    }, width);
+  // A query keeps the browser from answering out of its memory cache; the
+  // path, which the check reads, is the variant's.
+  const ask = (src: string, tag: string) =>
+    portrait.evaluate((el: HTMLImageElement, url) => {
+      el.removeAttribute("srcset");
+      el.removeAttribute("sizes");
+      el.src = url;
+    }, `${src}?planted=${tag}`);
+
+  // The oversized request, at the first width.
+  expect(await draw(w1)).toBe(w1);
+  await ask(first, "first");
+  await expect.poll(() => starts.length).toBe(1);
+  // Resize, then replace the candidate before the first one loads.
+  expect(await draw(w2)).toBe(w2);
+  await ask(replacement, "replacement");
+  await expect.poll(() => starts.length).toBe(2);
+  // Both requests are recorded against the same portrait, each with its own
+  // candidate and the width at the moment it started.
+  expect(starts).toEqual([
+    { src: first, width: w1, picture: id },
+    { src: replacement, width: w2, picture: id },
+  ]);
+  // Third width, held while the replacement's response is held.
+  expect(await draw(w3)).toBe(w3);
+  expect((await pageLoads()).slice(loadsBefore)).toEqual([]);
+  gates.get(replacement)?.();
+  await expect
+    .poll(async () => (await pageLoads()).slice(loadsBefore).length)
+    .toBe(1);
+  expect(
+    await portrait.evaluate((el: HTMLImageElement) => el.naturalWidth > 0)
+  ).toBe(true);
+  const loads = (await pageLoads()).slice(loadsBefore);
+  expect(loads).toEqual([{ src: replacement, width: w3, picture: id }]);
+  // The original never fired load; the portrait is still at the third width.
+  expect(loads.some((l) => l.src === first)).toBe(false);
+  expect(await portrait.evaluate((el: HTMLElement) => el.offsetWidth)).toBe(w3);
+  expect(requested).toEqual([first, replacement]);
+
+  const pictures = await drawnPictures(page);
+  expect(oversized(loads, pictures, requested, dpr, widthOf, starts)).toEqual([
+    `${first} for ${w1}px at DPR ${dpr}`,
+  ]);
+  // Control: without the start widths the replacement is judged at the
+  // portrait's final width and fails, which is why they are recorded.
+  expect(oversized(loads, pictures, requested, dpr, widthOf)).toContain(
+    `${replacement} for ${w3}px at DPR ${dpr}`
+  );
+  gates.get(first)?.("abort");
+  await held.get(first);
+  await context.close();
 });
 
 test("one frame, a pair", async ({ page }, testInfo) => {
