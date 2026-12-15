@@ -4936,11 +4936,24 @@ test.describe("fidelity harness", () => {
       test.skip(!onStu873(range), STU873_ONLY);
       const fork = forkOf(range!);
       const at = (sha: string, file: string) => git(["show", `${sha}:${file}`]);
-      // The planted changes each fail, with the finding that names them.
-      const planted = (file: string, edit: (s: string) => string) => {
-        const before = at(range!.head, file);
-        const after = edit(before);
-        expect(after, `${file}: the plant applies`).not.toBe(before);
+      // The base is read as the pre-commit hook formats it, so the hook's
+      // reformatting of untouched lines is not counted as the PR's change.
+      const based = async (file: string) =>
+        prettier.format(at(fork, file), {
+          ...(await prettier.resolveConfig(path.join(ROOT, file))),
+          filepath: path.join(ROOT, file),
+        });
+      // The planted changes each fail, with the finding that names them,
+      // read against the head or, given `base`, beside the PR's own changes.
+      const planted = (
+        file: string,
+        edit: (s: string) => string,
+        base?: string
+      ) => {
+        const head = at(range!.head, file);
+        const after = edit(head);
+        expect(after, `${file}: the plant applies`).not.toBe(head);
+        const before = base ?? head;
         return scopeFindings(file, before, after, noIndexDiff(before, after));
       };
       const check = "scripts/boards/check.ts";
@@ -4964,7 +4977,21 @@ test.describe("fidelity harness", () => {
         ),
         "an assertion removed"
       ).toEqual([
-        expect.stringMatching(/ \(old\): assertion removed: expect\(passed/),
+        expect.stringMatching(/ \(old\): assertion changed in .*: expect\(pas/),
+      ]);
+      // The painted-font pattern weakened, its matchers left as they are.
+      expect(
+        planted(SPEC_FILE, (s) =>
+          s.replace(
+            '`^painted by (${PLEX_NAME}, .+|.+, ${PLEX_NAME}): "${heading.replace(".", "\\\\.")}"$`',
+            '"^painted by"'
+          )
+        ),
+        "a pattern inside a multi-line assertion weakened"
+      ).toEqual([
+        expect.stringMatching(
+          / \(old\): assertion changed in test: the fragment sans stands for IBM Plex Sans: expect\( ?\(await run\(inCut\(rows, noW\), \[row\]\)\)\.failures.*painted by/
+        ),
       ]);
       expect(
         planted(SPEC_FILE, (s) =>
@@ -4992,14 +5019,26 @@ test.describe("fidelity harness", () => {
           / \(new\): a shared setup change that is not the font pin's: await page\.setViewportSize/
         ),
       ]);
-      // STU-873's own diff passes. Its base is read as the pre-commit hook
-      // formats it, so the hook's reformatting of untouched lines is not
-      // counted as the PR's change.
+      // The same change beside the font wait, in one hunk with the PR's own.
+      expect(
+        planted(
+          check,
+          (s) =>
+            s.replace(
+              "              if (covered.length)\n                await fontPinWait(",
+              "              await page.setViewportSize({ width: 1, height: 1 });\n              if (covered.length)\n                await fontPinWait("
+            ),
+          await based(check)
+        ),
+        "a shared setup change beside the font pin's"
+      ).toEqual([
+        expect.stringMatching(
+          / \(new\): a shared setup change that is not the font pin's: await page\.setViewportSize/
+        ),
+      ]);
+      // STU-873's own diff passes.
       for (const file of STU873_FILES) {
-        const base = await prettier.format(at(fork, file), {
-          ...(await prettier.resolveConfig(path.join(ROOT, file))),
-          filepath: path.join(ROOT, file),
-        });
+        const base = await based(file);
         const head = at(range!.head, file);
         expect(
           scopeFindings(file, base, head, noIndexDiff(base, head)),
@@ -12272,10 +12311,13 @@ const onStu873 = (range: PrRange | null) =>
 /**
  * Where STU-873 may change each file: the declarations, methods and tests
  * of the font pin's readiness, sampling, diagnostics and tracing, and its
- * scenarios (`own`), and the shared setup (`shared`), where a hunk must
- * touch the font pin by name.
+ * scenarios (`own`), and the shared setup (`shared`), where only the font
+ * pin's own lines, listed here as they read, may come or go.
  */
-const STU873_OWNERS: Record<string, { own: string[]; shared: string[] }> = {
+const STU873_OWNERS: Record<
+  string,
+  { own: string[]; shared: Record<string, string[]> }
+> = {
   "scripts/boards/check.ts": {
     own: [
       "import node:fs",
@@ -12302,11 +12344,37 @@ const STU873_OWNERS: Record<string, { own: string[]; shared: string[] }> = {
       "watchFonts",
       "fontPinWait",
     ],
-    shared: ["CheckOptions", "siteCapture", "checkSite"],
+    shared: {
+      CheckOptions: [
+        "/** The font pin's trace, and a wrapper for its DevTools commands (tests). */",
+        "fontPin?: FontPin;",
+      ],
+      siteCapture: [
+        "fonts: Map<string, string>",
+        "fonts: Map<string, string>,",
+        "giveUpFonts: () => void",
+        "const fontRequests = watchFonts(ctx);",
+        "await keep(page, capture, fonts);",
+        "await keep(page, capture, fonts, fontRequests.giveUp);",
+        "await ctx.close();",
+        "await fontRequests.close();",
+      ],
+      checkSite: [
+        "async (page, cap, fonts) => {",
+        "async (page, cap, fonts, giveUpFonts) => {",
+        "// The font pin samples faces that have loaded, or that ran",
+        "// out of time (STU-873).",
+        "if (covered.length)",
+        "await fontPinWait(page, g.route, giveUpFonts, opts.fontPin);",
+        "where",
+        "where,",
+        "opts.fontPin",
+      ],
+    },
   },
   "scripts/boards/inpage.js": {
     own: ["fontRuns"],
-    shared: [],
+    shared: {},
   },
   "e2e/fidelity-harness.spec.ts": {
     own: [
@@ -12338,28 +12406,32 @@ const STU873_OWNERS: Record<string, { own: string[]; shared: string[] }> = {
       "STU873_ONLY",
       "onStu873",
       "STU873_OWNERS",
-      "FONT_KEYWORD",
       "ownerOf",
       "DiffHunk",
       "diffHunks",
       "noIndexDiff",
-      "ASSERTION",
+      "assertionsOf",
+      "EXPECTED",
       "TIMEOUT",
       "scopeFindings",
     ],
-    shared: ["plexRun"],
+    shared: {
+      plexRun: [
+        "merged: string[] = []",
+        "merged: string[] = [],",
+        "fontPin?: FontPin",
+        "fontPin,",
+      ],
+    },
   },
   "e2e/design-tokens.spec.ts": {
     own: [
       "import ../scripts/boards/check",
       "test: the fragment sans matches both production board rows",
     ],
-    shared: [],
+    shared: {},
   },
 };
-
-/** A changed line in shared setup names the font pin. */
-const FONT_KEYWORD = /font|probe|pin\b|trace|given/i;
 
 /**
  * The owner of each line of `source`: the innermost test it is in (spec
@@ -12462,15 +12534,52 @@ function noIndexDiff(before: string, after: string): string {
   }
 }
 
-/** An assertion or an expected value, and a timeout value, on a line. */
-const ASSERTION =
-  /\bexpect(Failure|ProbeFirst)?\(|\.(to|not\.to)[A-Z]\w*\(|\b(expected|actual):/;
+/**
+ * Every assertion of `source`: the whole call that starts at `expect` or an
+ * `expect...` helper, its arguments and matchers included, on one line, with
+ * where it runs: its owner (ownerOf) and the conditions and loops around it.
+ */
+function assertionsOf(
+  source: string,
+  file: string
+): { line: number; at: string; text: string }[] {
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const owner = ownerOf(source, file);
+  const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+  const out: { line: number; at: string; text: string }[] = [];
+  const visit = (n: ts.Node, around: string[]) => {
+    if (ts.isCallExpression(n)) {
+      let root: ts.Expression = n;
+      while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root))
+        root = root.expression;
+      if (ts.isIdentifier(root) && /^expect([A-Z]|$)/.test(root.text)) {
+        const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+        const at = [owner(line), ...around].join(" > ");
+        out.push({ line, at, text: flat(n.getText(sf)) });
+        return;
+      }
+    }
+    n.forEachChild((c) => {
+      const body = ts.isIfStatement(n)
+        ? c !== n.expression
+        : ts.isIterationStatement(n, false) && c === n.statement;
+      const head = flat(source.slice(n.getStart(sf), c.getStart(sf)));
+      visit(c, body ? [...around, head] : around);
+    });
+  };
+  visit(sf, []);
+  return out;
+}
+
+/** An expected or actual value, and a timeout value, on a line. */
+const EXPECTED = /\b(expected|actual):/;
 const TIMEOUT = /timeout|setTimeout\(|waitForTimeout|\d_000\b|_MS\b/i;
 
 /**
- * Why STU-873's diff of one file breaks its scope: an assertion or expected
- * value, or a timeout value, removed and not put back word for word, and a
- * hunk outside the places the fix may change.
+ * Why STU-873's diff of one file breaks its scope: an assertion that is not
+ * in the head as a whole where it was, an expected value or a timeout value
+ * removed and not put back word for word, a change outside the places the fix
+ * may change, and a change in shared setup that is not the font pin's.
  */
 function scopeFindings(
   file: string,
@@ -12483,6 +12592,15 @@ function scopeFindings(
   if (!owners) return [`${file}: not one of STU-873's files`];
   const oldOwner = ownerOf(fork, file);
   const newOwner = ownerOf(head, file);
+  const kept = assertionsOf(head, file).map((a) => `${a.at}: ${a.text}`);
+  for (const a of assertionsOf(fork, file)) {
+    const i = kept.indexOf(`${a.at}: ${a.text}`);
+    if (i >= 0) kept.splice(i, 1);
+    else
+      out.push(
+        `${file}:${a.line} (old): assertion changed in ${a.at}: ${a.text}`
+      );
+  }
   const hunks = diffHunks(file, diff);
   const added = new Set(
     hunks.flatMap((h) => h.added.map((l) => l.text.trim()))
@@ -12490,8 +12608,8 @@ function scopeFindings(
   for (const h of hunks) {
     for (const r of h.removed) {
       const text = r.text.trim();
-      if (ASSERTION.test(text) && !added.has(text))
-        out.push(`${file}:${r.line} (old): assertion removed: ${text}`);
+      if (EXPECTED.test(text) && !added.has(text))
+        out.push(`${file}:${r.line} (old): expected value changed: ${text}`);
       if (TIMEOUT.test(text) && !added.has(text))
         out.push(`${file}:${r.line} (old): timeout changed: ${text}`);
     }
@@ -12500,16 +12618,18 @@ function scopeFindings(
       ...h.removed.map((l) => ({ ...l, owner: oldOwner(l.line), side: "old" })),
       ...h.added.map((l) => ({ ...l, owner: newOwner(l.line), side: "new" })),
     ].filter((l) => l.text.trim());
-    for (const l of lines)
-      if (!owners.own.includes(l.owner) && !owners.shared.includes(l.owner))
-        out.push(
-          `${file}:${l.line} (${l.side}): a change in ${l.owner}: ${l.text.trim()}`
-        );
-    const shared = lines.filter((l) => owners.shared.includes(l.owner));
-    if (shared.length && !shared.some((l) => FONT_KEYWORD.test(l.text)))
-      out.push(
-        `${file}:${shared[0].line} (${shared[0].side}): a shared setup change that is not the font pin's: ${shared[0].text.trim()}`
-      );
+    for (const l of lines) {
+      const text = l.text.trim();
+      const at = `${file}:${l.line} (${l.side})`;
+      const shared = owners.shared[l.owner];
+      if (shared) {
+        if (!shared.includes(text))
+          out.push(
+            `${at}: a shared setup change that is not the font pin's: ${text}`
+          );
+      } else if (!owners.own.includes(l.owner))
+        out.push(`${at}: a change in ${l.owner}: ${text}`);
+    }
   }
   return out;
 }
