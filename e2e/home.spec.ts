@@ -367,7 +367,15 @@ homeTest("contact call", async ({ page }, testInfo) => {
       .getByRole("link", { name })
       .click();
     await expect(page).toHaveURL(new RegExp(`#${id}$`));
-    await expect(page.locator(`#${id}`)).toBeInViewport();
+    const panel = page.locator(`#${id}`);
+    await expect(panel).toBeInViewport();
+    // The smooth scroll lands with the panel at the top. Chromium 160 drops
+    // the next link's scroll when the click comes before that.
+    await expect
+      .poll(() =>
+        panel.evaluate((el) => Math.abs(el.getBoundingClientRect().top))
+      )
+      .toBeLessThan(1);
   }
   // The /work links reach the profiles.
   await open(page, "/work", 1440);
