@@ -70,27 +70,18 @@ function Photo({ person }: { person: Person }) {
   );
 }
 
-/** Rows the panels share from md up: photo, pitch, "Open to", heading, the work rows, buttons, links. */
-const SHARED_ROWS = 6;
-
-function Panel({
-  person,
-  home,
-  workRows,
-  column,
-}: {
-  person: Person;
-  home: boolean;
-  workRows: number;
-  column: string;
-}) {
+/**
+ * From md up the panels share nine rows: photo, pitch, "Open to", heading,
+ * three work rows, buttons, links. A change in the number of work rows needs
+ * the article's and the divider's row-span-9 and the list's row-span-3 updated.
+ */
+function Panel({ person, home }: { person: Person; home: boolean }) {
   const nameId = `${person.id}-name`;
   return (
     <article
       id={person.id}
       aria-labelledby={nameId}
-      style={{ gridRow: `span ${SHARED_ROWS + workRows}` }}
-      className={`flex min-w-0 flex-col px-4 py-6 text-center md:grid md:grid-cols-1 md:grid-rows-subgrid md:p-10 md:text-left ${column}`}
+      className="flex min-w-0 flex-col px-4 py-6 text-center md:row-span-9 md:grid md:grid-cols-1 md:grid-rows-subgrid md:p-10 md:text-left"
     >
       <div className="flex flex-col items-center gap-5 md:flex-row md:items-end md:self-start">
         <Photo person={person} />
@@ -117,10 +108,7 @@ function Panel({
       <h4 className="mt-6 text-[0.875rem] leading-5 font-semibold text-muted">
         What I did here
       </h4>
-      <ul
-        style={{ gridRow: `span ${workRows}` }}
-        className="mt-2 border-b border-rule text-left text-small md:grid md:grid-cols-1 md:grid-rows-subgrid"
-      >
+      <ul className="mt-2 border-b border-rule text-left text-small md:row-span-3 md:grid md:grid-cols-1 md:grid-rows-subgrid">
         {person.work.map((work) => (
           <li key={work.href} className="border-t border-rule py-2.5">
             <a href={work.href} className={`${LINK} font-semibold`}>
@@ -169,8 +157,6 @@ export function TwoOfUs({
 }) {
   const [first, second] = PEOPLE;
   const home = boardSection === "home/people";
-  const workRows = Math.max(first.work.length, second.work.length);
-  const rows = SHARED_ROWS + workRows;
   return (
     <section
       id="people"
@@ -189,23 +175,12 @@ export function TwoOfUs({
         The two of us
       </h2>
       <div className="mt-4 rounded-person border border-ink bg-plate md:mt-5 md:grid md:grid-cols-[minmax(0,1fr)_1px_minmax(0,1fr)]">
-        <Panel
-          person={first}
-          home={home}
-          workRows={workRows}
-          column="md:col-start-1"
-        />
+        <Panel person={first} home={home} />
         <div
           aria-hidden="true"
-          style={{ gridRow: `1 / span ${rows}` }}
-          className="mx-4 h-px bg-ink md:col-start-2 md:mx-0 md:my-10 md:h-auto"
+          className="mx-4 h-px bg-ink md:row-span-9 md:mx-0 md:my-10 md:h-auto"
         />
-        <Panel
-          person={second}
-          home={home}
-          workRows={workRows}
-          column="md:col-start-3"
-        />
+        <Panel person={second} home={home} />
       </div>
       <p className="mt-6 text-center font-display text-[1.125rem] leading-6 font-semibold md:text-title md:leading-7">
         <a href="/contact" className={LINK}>
