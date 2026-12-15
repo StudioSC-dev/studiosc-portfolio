@@ -43,6 +43,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import matter from "gray-matter";
+import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import remarkMdx from "remark-mdx";
 import { unified } from "unified";
@@ -154,12 +155,13 @@ const ambiguous = (node: Node): boolean => {
 };
 
 /** Every image the MDX renders, from its parsed tree (never evaluated). */
-function imagesOf(body: string): UsedImage[] | null {
+export function imagesOf(body: string): UsedImage[] | null {
   let root: Node;
   try {
     root = unified()
       .use(remarkParse)
       .use(remarkMdx)
+      .use(remarkGfm)
       .parse(body) as unknown as Node;
   } catch {
     return null;

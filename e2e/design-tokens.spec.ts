@@ -2555,9 +2555,11 @@ test.describe("Range design system", () => {
           // A control that is not rendered (display: none, or hidden by a
           // breakpoint or the hidden attribute, as the plates' phone and
           // desktop variants are) cannot take focus, so it has no ring to
-          // check. Opacity and visibility are not tested here: a control at
-          // opacity 0 is still caught as not painted.
-        ).filter((el) => el.checkVisibility());
+          // check. Nor can one inside an inert ancestor, as the home range's
+          // hidden plates are: they stay laid out but are inert. Opacity and
+          // visibility are not tested here: a control at opacity 0 is still
+          // caught as not painted.
+        ).filter((el) => el.checkVisibility() && !el.closest("[inert]"));
         const out = [];
         for (const el of focusable) {
           el.focus();
