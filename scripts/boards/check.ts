@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import type { Browser, Page } from "@playwright/test";
+import type { Browser, BrowserContext, Page, Request } from "@playwright/test";
 import {
   BOARD_ORIGIN,
   blankPng,
@@ -539,6 +539,8 @@ const RUN_ATTR = "data-fidelity-run";
  */
 export const FONT_WAIT_MS = 15_000;
 export const PROBE_WAIT_MS = 15_000;
+/** How long a capture that gave up on a font waits for its other requests. */
+const CLOSE_WAIT_MS = 5_000;
 
 /** A DevTools command as the font pin sends it. */
 export type FontPinSend = (
@@ -934,12 +936,51 @@ function aliasFailures(
 }
 
 /**
+ * Closes a site context whose font pin may have given up on a font
+ * (STU-873). `giveUp` marks the font requests still unanswered at the pin's
+ * deadline. The context's routes stay until `close`, where only those
+ * requests may be cancelled without failing the run: any other request
+ * still in flight then fails it, as it does without the font pin.
+ */
+function watchFonts(ctx: BrowserContext) {
+  const open = new Set<Request>();
+  const givenUp = new Set<Request>();
+  ctx.on("request", (r) => open.add(r));
+  ctx.on("requestfinished", (r) => open.delete(r));
+  ctx.on("requestfailed", (r) => open.delete(r));
+  const others = () => [...open].some((r) => !givenUp.has(r));
+  return {
+    giveUp: () => {
+      for (const r of open) if (r.resourceType() === "font") givenUp.add(r);
+    },
+    close: async () => {
+      if ([...givenUp].some((r) => open.has(r))) {
+        const deadline = performance.now() + CLOSE_WAIT_MS;
+        while (others() && performance.now() < deadline)
+          await new Promise((r) => setTimeout(r, 50));
+        if (!others()) {
+          // The pages close first, so nothing is asked for without a route.
+          for (const page of ctx.pages()) await page.close();
+          await ctx.unrouteAll({ behavior: "ignoreErrors" });
+        }
+      }
+      await ctx.close();
+    },
+  };
+}
+
+/**
  * Waits, at most FONT_WAIT_MS, for the faces the page is still loading when
  * the font pin starts (STU-873), then for a frame laid out in them. At the
- * deadline the pin samples the text as it is painted, and the context stops
- * routing the face still in flight, so closing it cannot fail the run.
+ * deadline the pin samples the text as it is painted, and `giveUp` marks the
+ * font requests it stopped waiting for.
  */
-async function fontPinWait(page: Page, route: string, pin?: FontPin) {
+async function fontPinWait(
+  page: Page,
+  route: string,
+  giveUp: () => void,
+  pin?: FontPin
+) {
   const loading = () =>
     page.evaluate(() => document.fonts.status === "loading");
   if (!(await loading())) return;
@@ -949,7 +990,7 @@ async function fontPinWait(page: Page, route: string, pin?: FontPin) {
     await new Promise((r) => setTimeout(r, 100));
   if (await loading()) {
     pinTrace(pin, { kind: "font-deadline", route, ms: Date.now() - start });
-    await page.context().unrouteAll({ behavior: "ignoreErrors" });
+    giveUp();
     return;
   }
   pinTrace(pin, { kind: "font-ready", route, ms: Date.now() - start });
@@ -1087,7 +1128,8 @@ async function siteCapture(
   keep: (
     page: Page,
     capture: Capture,
-    fonts: Map<string, string>
+    fonts: Map<string, string>,
+    giveUpFonts: () => void
   ) => Promise<void>
 ): Promise<Capture> {
   const fonts = new Map<string, string>();
@@ -1098,6 +1140,7 @@ async function siteCapture(
     { width: g.width, reducedMotion: rm },
     fonts
   );
+  const fontRequests = watchFonts(ctx);
   try {
     const page = await ctx.newPage();
     await load(page, g.route, boards.sections.clock);
@@ -1127,10 +1170,10 @@ async function siteCapture(
       "site",
       { tokenNames, allMotion: rm }
     );
-    await keep(page, capture, fonts);
+    await keep(page, capture, fonts, fontRequests.giveUp);
     return capture;
   } finally {
-    await ctx.close();
+    await fontRequests.close();
   }
 }
 
@@ -1467,7 +1510,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
           framing,
           listing,
           listFrame,
-          async (page, cap, fonts) => {
+          async (page, cap, fonts, giveUpFonts) => {
             // In every state, motion on and reduced: a font a step or the
             // reduced-motion styles swap in is still the site's font. Each
             // failure is named once, in the first state it shows. The rows a
@@ -1482,7 +1525,7 @@ export async function checkSite(opts: CheckOptions): Promise<CheckResult> {
               // The font pin samples faces that have loaded, or that ran
               // out of time (STU-873).
               if (covered.length)
-                await fontPinWait(page, g.route, opts.fontPin);
+                await fontPinWait(page, g.route, giveUpFonts, opts.fontPin);
               const report = await fontsReport(
                 page,
                 rowQueries(g.rows, sections.rows, "site"),

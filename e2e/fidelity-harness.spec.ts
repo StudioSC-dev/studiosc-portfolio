@@ -4231,7 +4231,11 @@ test.describe("fidelity harness", () => {
       chromiumOnly();
       test.setTimeout(5 * 60_000);
       const cut = readFileSync(path.join(ROOT, PLEX_CUT));
-      const proxy = await withFiles(server.url, { [CUT_URL]: cut });
+      const alt = readFileSync(path.join(FIXTURE_SITE, "alt-font.woff2"));
+      const proxy = await withFiles(server.url, {
+        [CUT_URL]: cut,
+        "/cut/other.woff2": alt,
+      });
       const rows = ["fx/opener"];
       const dir = await plexCanvas(
         browser,
@@ -4241,16 +4245,39 @@ test.describe("fidelity harness", () => {
         rows
       );
       const gate = await heldFont(proxy.url, LATE_URL, cut);
+      // Another origin, which would answer any request that reached it.
+      let reached = 0;
+      const elsewhere = http.createServer((_, res) => {
+        reached++;
+        res.writeHead(200, { "access-control-allow-origin": "*" });
+        res.end("answered");
+      });
+      const port = await freePort();
+      await new Promise<void>((r) => elsewhere.listen(port, "127.0.0.1", r));
+      // After the deadline the page asks for that origin and, only once it is
+      // refused, for another font of the built family.
+      const late = lateHeading(rows);
+      const drift: Drift = {
+        css: `${late.css}\n${plexFace("/cut/other.woff2", "900")}`,
+        js: `${late.js}\n${afterFontWait(`
+          const refused = await fetch("http://127.0.0.1:${port}/").then(
+            () => false,
+            () => true
+          );
+          if (refused) await document.fonts.load('900 16px ${PLEX_BUILT}');
+        `)}`,
+      };
       try {
         const events: FontPinEvent[] = [];
         let heldInWait: Promise<number> | null = null;
         let heldAtDeadline = 0;
+        let askedAtSample = 0;
         const result = await plexRun(
           browser,
           server,
           gate.url,
           dir,
-          lateHeading(rows),
+          drift,
           rows,
           [fixtureD16()],
           [],
@@ -4259,6 +4286,7 @@ test.describe("fidelity harness", () => {
               events.push(e);
               if (e.kind === "font-wait") heldInWait = gate.held(1);
               if (e.kind === "font-deadline") heldAtDeadline = gate.waiting();
+              if (e.kind === "sample") askedAtSample = gate.asked();
             },
           }
         );
@@ -4266,7 +4294,9 @@ test.describe("fidelity harness", () => {
         // reported the heading that fell back.
         expect(await heldInWait, "held while the pin waited").toBe(1);
         expect(heldAtDeadline, "still pending at the deadline").toBe(1);
-        // Never answered: Chromium may ask again once the route is gone.
+        expect(askedAtSample, "asked for once, up to the sample").toBe(1);
+        // Closing the page frees the held request, so the site may see it
+        // once more. It is never answered.
         expect(gate.waiting(), "still pending after the check").toBe(
           gate.asked()
         );
@@ -4289,9 +4319,91 @@ test.describe("fidelity harness", () => {
           },
           "a font that never loads"
         );
+        // Requests made after the deadline still went through the route: the
+        // other origin was refused, and the other font's bytes were digested.
+        expect(reached, "requests that reached the other origin").toBe(0);
+        expectFailure(
+          result.failures,
+          {
+            section: "fx/opener",
+            property: `font ${PLEX} 900`,
+            expected: `loaded from the signed file alone, sha256 ${sha256(cut)}`,
+            actual: `other.woff2 with sha256 ${sha256(alt)}`,
+          },
+          "a font asked for after the deadline"
+        );
       } finally {
         gate.release();
         await gate.close();
+        await new Promise((r) => elsewhere.close(r));
+        await proxy.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("only the font given up on may be cancelled at close", async ({
+      browser,
+    }) => {
+      chromiumOnly();
+      test.setTimeout(5 * 60_000);
+      const cut = readFileSync(path.join(ROOT, PLEX_CUT));
+      const proxy = await withFiles(server.url, { [CUT_URL]: cut });
+      const rows = ["fx/opener"];
+      const dir = await plexCanvas(
+        browser,
+        server,
+        proxy.url,
+        inCut(rows),
+        rows
+      );
+      // After the deadline the page asks for a font whose connection drops
+      // and for one that is never answered. Neither was given up on.
+      const DROPPED = "/cut/dropped.woff2";
+      const STUCK = "/cut/stuck.woff2";
+      const stuck = await heldFont(proxy.url, STUCK, cut, DROPPED);
+      const gate = await heldFont(stuck.url, LATE_URL, cut);
+      const late = lateHeading(rows);
+      const drift: Drift = {
+        ...late,
+        js: `${late.js}\n${afterFontWait(`
+          for (const url of ${JSON.stringify([DROPPED, STUCK])})
+            void fetch(url).catch(() => {});
+        `)}`,
+      };
+      // A route that throws rejects unhandled, which fails the test that runs
+      // the check. Here those errors are collected instead.
+      const thrown: string[] = [];
+      const collect = (e: unknown) => void thrown.push(String(e));
+      const listeners = process.listeners("unhandledRejection");
+      process.removeAllListeners("unhandledRejection");
+      process.on("unhandledRejection", collect);
+      try {
+        await plexRun(
+          browser,
+          server,
+          gate.url,
+          dir,
+          drift,
+          rows,
+          [fixtureD16()],
+          []
+        );
+        await new Promise((r) => setTimeout(r, 500));
+        expect(
+          thrown.filter((e) => e.includes(DROPPED)),
+          "a dropped connection still throws"
+        ).toHaveLength(1);
+        expect(
+          thrown.filter((e) => e.includes(STUCK)),
+          "another request cancelled at close still throws"
+        ).toHaveLength(1);
+      } finally {
+        process.removeListener("unhandledRejection", collect);
+        for (const l of listeners) process.on("unhandledRejection", l);
+        gate.release();
+        stuck.release();
+        await gate.close();
+        await stuck.close();
         await proxy.close();
         rmSync(dir, { recursive: true, force: true });
       }
@@ -11781,10 +11893,16 @@ function expectProbeFirst(
 
 /**
  * A proxy in front of the fixture site that answers `held` with `bytes`
- * only after release(), and passes every other request through. waiting()
- * counts the requests for `held` still unanswered, asked() all of them.
+ * only after release(), drops the connection of a request for `dropped`, and
+ * passes every other request through. waiting() counts the requests for
+ * `held` still unanswered, asked() all of them.
  */
-async function heldFont(target: string, held: string, bytes: Buffer) {
+async function heldFont(
+  target: string,
+  held: string,
+  bytes: Buffer,
+  dropped?: string
+) {
   let open!: () => void;
   const released = new Promise<void>((r) => (open = r));
   let waiting = 0;
@@ -11801,6 +11919,10 @@ async function heldFont(target: string, held: string, bytes: Buffer) {
           "cache-control": "no-store",
         });
         res.end(bytes);
+        return;
+      }
+      if (req.url === dropped) {
+        res.destroy();
         return;
       }
       const upstream = await fetch(new URL(req.url ?? "/", target));
@@ -11837,6 +11959,20 @@ async function heldFont(target: string, held: string, bytes: Buffer) {
     },
   };
 }
+
+/**
+ * A drift script that runs `body` in the page once, between the font pin's
+ * wait for the page's faces and its report of them.
+ */
+const afterFontWait = (body: string) => `(() => {
+  const f = window.__fidelity;
+  const fonts = f.fonts;
+  f.fonts = async function (spec) {
+    f.fonts = fonts;
+    ${body}
+    return fonts.call(this, spec);
+  };
+})();`;
 
 /** A DOM node in a DOM.getDocument answer. */
 interface DocNode {
@@ -11921,8 +12057,10 @@ const STU873_OWNERS: Record<string, { own: string[]; shared: string[] }> = {
   "scripts/boards/check.ts": {
     own: [
       "import node:fs",
+      "import @playwright/test",
       "FONT_WAIT_MS",
       "PROBE_WAIT_MS",
+      "CLOSE_WAIT_MS",
       "FontPinSend",
       "FontPinEvent",
       "FontPin",
@@ -11935,9 +12073,10 @@ const STU873_OWNERS: Record<string, { own: string[]; shared: string[] }> = {
       "paintedRuns",
       "aliasFailures",
       "coveredFontFailures",
+      "watchFonts",
       "fontPinWait",
     ],
-    shared: ["CheckOptions", "checkSite"],
+    shared: ["CheckOptions", "siteCapture", "checkSite"],
   },
   "scripts/boards/inpage.js": {
     own: ["fontRuns"],
@@ -11951,6 +12090,7 @@ const STU873_OWNERS: Record<string, { own: string[]; shared: string[] }> = {
       "test: the fragment sans stands for IBM Plex Sans",
       "test: a font that answers late is waited for and passes",
       "test: a font that never loads still fails as a fallback",
+      "test: only the font given up on may be cancelled at close",
       "test: a missing glyph still fails the font check",
       "test: wrong font bytes still fail the font check",
       "test: font probe failures are reported as five separate outcomes",
@@ -11958,6 +12098,7 @@ const STU873_OWNERS: Record<string, { own: string[]; shared: string[] }> = {
       `test: ${STU873_SCOPE}`,
       "expectProbeFirst",
       "heldFont",
+      "afterFontWait",
       "LATE_URL",
       "lateHeading",
       "DocNode",
