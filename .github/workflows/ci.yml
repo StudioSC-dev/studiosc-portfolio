@@ -142,7 +142,7 @@ jobs:
               for (const spec of suite.specs ?? []) {
                 for (const t of spec.tests) {
                   out.push(JSON.stringify([t.projectId, t.projectName, spec.file,
-                    spec.line, spec.column, ...titles, spec.title, spec.id]));
+                    spec.line, spec.column, ...titles, spec.title]));
                 }
               }
               for (const child of suite.suites ?? []) {
