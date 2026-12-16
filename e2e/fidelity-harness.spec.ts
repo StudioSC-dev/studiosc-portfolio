@@ -3451,15 +3451,19 @@ test.describe("fidelity harness", () => {
         D11: ["finance", "sites", "testing"],
         D12: ["mobile", "ai", "3d"],
       };
+      // Those variants left the live spec when the boards were redrawn
+      // (STU-539): they are read from the last commit that holds them.
+      const past = unpackSpec(git(["show", PRE_EXPIRY_SPEC])).boards;
       let shells = 0;
       for (const board of [
         "range-light-desktop.dc.html",
         "range-dark-desktop.dc.html",
         "range-phone.dc.html",
       ])
-        for (const [key, cap] of Object.entries(
-          real.spec.boards[board].captures
-        )) {
+        for (const [key, cap] of [
+          ...Object.entries(past[board].captures),
+          ...Object.entries(real.spec.boards[board].captures),
+        ]) {
           const pre = /\+pre-([^-]+)/.exec(key)?.[1].split("+") ?? [];
           for (const [d, plates] of Object.entries(interiors))
             for (const k of plates) {
@@ -3477,7 +3481,7 @@ test.describe("fidelity harness", () => {
 
       // PRV-5 keeps each peek's frame and title; the status line above a
       // Finance, Sites or Testing peek drawing goes with the drawing (D13).
-      const desk = real.spec.boards["range-light-desktop.dc.html"].captures;
+      const desk = past["range-light-desktop.dc.html"].captures;
       const listed = Object.keys(desk).find(
         (k) =>
           k.startsWith("light/default+pre-") &&
@@ -7885,7 +7889,13 @@ test.describe("fidelity harness", () => {
     // last expiring ticket has merged it has no pending rows left to read, so
     // the scenario below is built on the pre-expiry list, whatever merges.
     expect(expiryVariantChecks(live).problems).toEqual([]);
-    const boards = { ...live, merged: PRV30_PRE_EXPIRY_MERGED };
+    // The references for that list were dropped when the boards were redrawn
+    // (STU-539), so they are read from the last commit that holds them.
+    const boards = {
+      ...live,
+      merged: PRV30_PRE_EXPIRY_MERGED,
+      spec: unpackSpec(git(["show", PRE_EXPIRY_SPEC])),
+    };
     const { sections, spec, deviations } = boards;
     const tickets = laterTickets(deviations, boards.merged);
     const byId = (id: string) => deviations.find((d) => d.id === id)!;
@@ -11421,7 +11431,13 @@ test.describe("real-board regeneration across host speeds", () => {
           const headScript = path.join(ROOT, "scripts/boards-regen.ts");
           const baseNormal = await filed(oldScript, c, "normal");
           const baseReproduced = await filed(oldScript, c, "reproduced");
-          expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
+          // Chromium 160 draws the opener's word one way (STU-539), so the
+          // base no longer depends on the host. If this fails, the second
+          // rendering is back: expect the base to differ again.
+          expect(baseNormal, `${c.id} at the base, normal`).toBe(committed);
+          expect(baseReproduced, `${c.id} at the base, reproduced`).toBe(
+            committed
+          );
           const headNormal = await filed(headScript, c, "normal");
           expect(headNormal, `${c.id} at the head, normal`).toBe(committed);
           const headReproduced = await filed(headScript, c, "reproduced");
@@ -11665,7 +11681,8 @@ const HOST_SPEED_CASES = [
     board: "range-dark-desktop.dc.html",
     theme: "dark",
     key: "dark/tab-sites",
-    twin: "dark/tab-sites+pre-D11+D13+D14",
+    // The reduced-motion capture: Chromium 145 drew its word the other way.
+    twin: "dark/tab-sites-rm",
   },
 ] as const;
 type HostSpeedCase = (typeof HOST_SPEED_CASES)[number];
@@ -13055,6 +13072,9 @@ const RANGE_BOARDS = [RANGE_LIGHT, RANGE_DARK, RANGE_PHONE];
  * stay read whatever merged.json says later.
  */
 const PRV30_PRE_EXPIRY_MERGED = ["PRV-4"];
+/** The last committed spec with a reference for every expiry stage. */
+const PRE_EXPIRY_SPEC =
+  "13e1121e96cdf3df6b7aed456e28c4886764bf0d:docs/boards/spec.json";
 /** The boards PRV-28 regenerates: the range boards and the work boards. */
 const PRV28_BOARDS = [
   ...RANGE_BOARDS,
@@ -13852,10 +13872,11 @@ const PLANT_ROW_RULE_COLOUR = [
   "s [default, 1440, light] rows R2 row 2 border top: expected 1px solid rgba(204, 204, 204, 1), got 1px solid rgba(0, 0, 0, 0)",
   "s [default, 1440, light] rows R2 row 3 border top: expected 1px solid rgba(204, 204, 204, 1), got 1px solid rgba(0, 0, 0, 0)",
 ];
+// Chromium 160 reports a missing outline's width as 3px (medium), not 0px.
 const PLANT_ROW_PAINT = [
-  "s [default, 1440, light] rows R2 row 1 paint: expected rgba(0, 0, 0, 0) | none | none | none 0px | 0px | 1, got rgba(238, 238, 238, 1) | none | none | none 0px | 0px | 1",
-  "s [default, 1440, light] rows R2 row 2 paint: expected rgba(0, 0, 0, 0) | none | none | none 0px | 0px | 1, got rgba(238, 238, 238, 1) | none | none | none 0px | 0px | 1",
-  "s [default, 1440, light] rows R2 row 3 paint: expected rgba(0, 0, 0, 0) | none | none | none 0px | 0px | 1, got rgba(238, 238, 238, 1) | none | none | none 0px | 0px | 1",
+  "s [default, 1440, light] rows R2 row 1 paint: expected rgba(0, 0, 0, 0) | none | none | none 3px | 0px | 1, got rgba(238, 238, 238, 1) | none | none | none 3px | 0px | 1",
+  "s [default, 1440, light] rows R2 row 2 paint: expected rgba(0, 0, 0, 0) | none | none | none 3px | 0px | 1, got rgba(238, 238, 238, 1) | none | none | none 3px | 0px | 1",
+  "s [default, 1440, light] rows R2 row 3 paint: expected rgba(0, 0, 0, 0) | none | none | none 3px | 0px | 1, got rgba(238, 238, 238, 1) | none | none | none 3px | 0px | 1",
 ];
 const PLANT_WORD_SPACING = [
   "s [default, 1440, light] rows R2 row 1 control:1 text style: expected word-spacing 0px, got word-spacing 4px",
@@ -15693,7 +15714,10 @@ test.describe("motion and opener captures", () => {
           }
           const baseNormal = await observe(base, c, c.key, "normal");
           const baseReproduced = await observe(base, c, c.key, "reproduced");
-          expect(baseReproduced, `${c.id} at the base`).not.toBe(baseNormal);
+          // Chromium 160 draws the opener's word one way (STU-539), so the
+          // base no longer depends on timing. If this fails, the second
+          // rendering is back: expect the base to differ again.
+          expect(baseReproduced, `${c.id} at the base`).toBe(baseNormal);
           // The planned capture point is the state at rest, once the page
           // has drawn on after it settled. The base files that frame when
           // its first full-page shot is held back while the page draws on

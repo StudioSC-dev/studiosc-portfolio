@@ -155,6 +155,7 @@ test.describe("PRV-42", () => {
       'import { test as bare } from "@playwright/test";',
       'import { default as bare } from "@playwright/test";',
       'import { _baseTest } from "@playwright/test";',
+      'import { _utilityTest } from "@playwright/test";',
       'import bare from "@playwright/test";',
       'import bare, { expect } from "@playwright/test";',
       'import * as pw from "@playwright/test";',
@@ -184,7 +185,7 @@ function testFiles(dir: string): string[] {
 /** The specifiers Playwright's base `test` is published under. */
 const PLAYWRIGHT = new Set(["@playwright/test", "playwright/test"]);
 /** The exports of those that are, or may be, Playwright's base `test`. */
-const BASE = new Set(["test", "_baseTest", "default"]);
+const BASE = new Set(["test", "_baseTest", "_utilityTest", "default"]);
 
 /**
  * What stops `file` registering its tests through the suite's `test`: any way
