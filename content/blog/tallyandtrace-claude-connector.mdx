@@ -18,7 +18,7 @@ The door is called a **connector**. Claude supports a standard way for an app to
 - Read tools: `list_accounts`, `list_categories`, `search_transactions`, `get_summary`, `upcoming_bills`.
 - Write tools: `add_transaction`, `pay_card`, `mark_bill_paid`.
 
-There is no tool to edit or delete anything. That was on purpose.
+There is no general edit tool and no delete tool. That was on purpose.
 
 ## Why the connector lives inside the existing API
 
@@ -30,7 +30,7 @@ A few details keep this boring, which is the goal:
 
 - It is off unless a setting called `MCP_ENABLED` is true. It is checked on every request, and when it is off the address simply answers "not found".
 - The server checks the `Host` and `Origin` headers of each request, to stop a malicious web page from talking to it through a visitor's browser.
-- Because it runs inside the same API, it benefits from the uptime monitor that already pings the API. If that monitor stopped, the first request after a quiet spell would be slow.
+- Because it runs inside the same API, it benefits from the uptime monitor that already pings the API. If that monitor stopped, the first request after a quiet spell could be slow.
 
 ## Proving sign-in first with a stub
 
@@ -77,7 +77,7 @@ Chat is messy. A request can be sent twice, because a connection dropped, or bec
 
 Two layers help.
 
-**A replayed request returns the original answer.** Every write tool needs a request ID. While the key is kept and I still have access to that account, the same ID with the same request returns the stored result and writes nothing a second time. The same ID with a different request is refused. The reply is rebuilt for display, so a label such as an account's name can differ if it was renamed in between. The row is the same one. These replay keys are kept for seven days and then purged, so the guarantee holds only while the key is retained.
+**A replayed request does not write twice.** Every write tool needs a request ID. While the key is kept, sending the same ID again with the same request writes nothing new. The tool hands back the stored result, as long as the request really is the same (including its date) and the app's usual access checks still pass. The same ID with a different request is refused. These replay keys are kept for seven days and then purged, so the guarantee holds only while the key is retained.
 
 **A duplicate warning catches a fresh ID.** An assistant that retries may well invent a new ID. So before a new expense or card payment, the tool looks for a recent match. For an expense, that is a row on the same account with the same amount and the same date (the date in Manila time), created in the last 10 minutes. For a card payment, it is a payment into the same card with the same amount paid and the same date, created in the last 10 minutes, whichever account it was paid from. If it finds one, it records nothing and answers "possible duplicate", pointing at the existing row. I can then say "yes, really" and the call goes through.
 
@@ -91,8 +91,8 @@ An assistant reads text. Some of that text is written by other people: a transac
 
 I cannot make that impossible, because I cannot control what text ends up in front of it. What I can do is limit the damage:
 
-- **An approval prompt on Claude's side.** The write tools are marked as tools that change data. Claude, not my server, decides when to ask, and in my setup it asks before each write as long as I do not choose "always allow". The prompt is a safeguard on Claude's side, so a planted instruction still has to get past me. The server itself would accept any properly signed-in write call.
-- **No general edit tool and no delete tool.** Nothing can be removed or rewritten at will. The write tools can add a row, record a card payment, and mark a bill as paid, which posts its pending row and moves the bill's schedule forward. Each of those can be undone in the app.
+- **An approval prompt on Claude's side.** The write tools are marked as tools that change data. Claude, not my server, decides when to ask, and in my setup it asks before each write as long as I do not choose "always allow". The prompt is a safeguard on Claude's side, so a planted instruction still has to get past me. The server itself asks for no confirmation. It applies its normal checks (the token's scope, my access to the account, valid input, the duplicate warning) and nothing more.
+- **No general edit tool and no delete tool.** Nothing can be removed or rewritten at will. The write tools can add a row, record a card payment, and mark a bill as paid. Marking a bill as paid records its payment (posting the pending row if there is one) and moves that bill's schedule on, or ends it after the last payment. A wrong row can be removed in the app. A bill's schedule may then need correcting separately.
 - **A revocable token.** If I ever doubt it, I cancel the token and the door closes.
 
 That reduces the risk. It does not remove it, and I decided to accept what is left, knowing the above. Anyone doing the same should decide for themselves.
