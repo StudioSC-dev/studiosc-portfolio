@@ -30,7 +30,7 @@ A few details keep this boring, which is the goal:
 
 - It is off unless a setting called `MCP_ENABLED` is true. It is checked on every request, and when it is off the address simply answers "not found".
 - The server checks the `Host` and `Origin` headers of each request, to stop a malicious web page from talking to it through a visitor's browser.
-- It reuses the API's existing uptime probe, so it is not left cold and slow.
+- Because it runs inside the same API, it benefits from the uptime monitor that already pings the API. If that monitor stopped, the first request after a quiet spell would be slow.
 
 ## Proving sign-in first with a stub
 
@@ -47,7 +47,7 @@ The sign-in is a **token**: a long random secret that Claude sends with every re
 I built it with these rules:
 
 - **Only a hash is stored.** The database holds a one-way fingerprint of the token, not the token. If someone read the table, they could not use it.
-- **It works at one address only.** The connector accepts these tokens. The rest of the API does not. Every other route still takes only the normal login credential, so a stolen connector token cannot be used to call, say, the account settings routes. A test walks the whole route table to prove it.
+- **It works at one address only.** The connector accepts these tokens. The rest of the API does not. Every other route still takes only the normal login credential, so a stolen connector token cannot be used to call, say, the account settings routes. A test walks the API's route table and checks that every route that needs a signed-in user refuses the connector token.
 - **It expires.** The default is 90 days, and a year at most.
 - **It can be revoked.** I can cancel one at once. An unknown, expired, revoked or inactive token all get the same plain "no", so the answer does not leak which case it was.
 - **It has a scope.** A token can be read-only, or read and write. A write tool called with a read-only token is refused before any work starts.
@@ -77,9 +77,9 @@ Chat is messy. A request can be sent twice, because a connection dropped, or bec
 
 Two layers help.
 
-**A replayed request returns the original answer.** Every write tool needs a request ID. If the same ID arrives again with the same input, the tool does not write again. It returns the first result. The same ID with different input is refused. These replay keys are kept for seven days and then purged, so the guarantee holds only while the key is retained.
+**A replayed request returns the original answer.** Every write tool needs a request ID. While the key is kept and I still have access to that account, the same ID with the same request returns the stored result and writes nothing a second time. The same ID with a different request is refused. The reply is rebuilt for display, so a label such as an account's name can differ if it was renamed in between. The row is the same one. These replay keys are kept for seven days and then purged, so the guarantee holds only while the key is retained.
 
-**A duplicate warning catches a fresh ID.** An assistant that retries may well invent a new ID. So before a new expense or card payment, the tool looks at the last 10 minutes of rows for the same account, the same amount and the same date. If it finds one, it records nothing and answers "possible duplicate", pointing at the existing row. I can then say "yes, really" and the call goes through.
+**A duplicate warning catches a fresh ID.** An assistant that retries may well invent a new ID. So before a new expense or card payment, the tool looks for a recent match. For an expense, that is a row on the same account with the same amount and the same date (the date in Manila time), created in the last 10 minutes. For a card payment, it is a payment into the same card with the same amount paid and the same date, created in the last 10 minutes, whichever account it was paid from. If it finds one, it records nothing and answers "possible duplicate", pointing at the existing row. I can then say "yes, really" and the call goes through.
 
 I want to be clear about what that second layer is. It is a **warning, not a lock**. Two requests that arrive at the same instant can both pass the check. And it can be overridden, deliberately, because I do sometimes buy two identical coffees. It catches the common slip, not every slip.
 
@@ -91,8 +91,8 @@ An assistant reads text. Some of that text is written by other people: a transac
 
 I cannot make that impossible, because I cannot control what text ends up in front of it. What I can do is limit the damage:
 
-- **An approval prompt before each write.** Claude asks me before it runs a tool that changes anything. The write tools are marked as such, so the prompt appears. A planted instruction still has to get past me.
-- **No edit or delete tools.** The worst case is an extra row, not a vanished record or a changed one. A wrong row can be removed in the app.
+- **An approval prompt on Claude's side.** The write tools are marked as tools that change data. Claude, not my server, decides when to ask, and in my setup it asks before each write as long as I do not choose "always allow". The prompt is a safeguard on Claude's side, so a planted instruction still has to get past me. The server itself would accept any properly signed-in write call.
+- **No general edit tool and no delete tool.** Nothing can be removed or rewritten at will. The write tools can add a row, record a card payment, and mark a bill as paid, which posts its pending row and moves the bill's schedule forward. Each of those can be undone in the app.
 - **A revocable token.** If I ever doubt it, I cancel the token and the door closes.
 
 That reduces the risk. It does not remove it, and I decided to accept what is left, knowing the above. Anyone doing the same should decide for themselves.
@@ -107,7 +107,7 @@ The final check used a real expense, once, on my own account.
 
 The reads matched what the web app showed, on the web and on the phone.
 
-The test also found a gap. The tool always records an expense as **posted**, meaning already settled. For a debit card that is right. For a credit card purchase that has not cleared yet, there is no way to say "not posted yet", so I have to untick it in the app. It does not affect any amounts, but it is an honest rough edge. It is written down for a later version.
+The test also found a gap. The tool always records an expense as **posted**, meaning already settled. For a debit card that is right. For a credit card purchase that has not cleared yet, there is no way to say "not posted yet", so I have to untick it in the app. The amount is recorded correctly, but a posted expense changes the account's balance at once, while a pending one would leave the balance unchanged until it posts.
 
 One more practical note. Claude keeps the list of tools it saw when the connector was added, and the server does not announce changes. After new tools ship, you refresh the connector's tool list and start a new chat.
 
@@ -115,4 +115,4 @@ One more practical note. Claude keeps the list of tools it saw when the connecto
 
 The connector is small: one address, eight tools, a token that does one job. Most of the work was not the tools. It was the order of building (sign-in proved first), the reuse of the app's own rules, and the habit of listing what could go wrong next to what works.
 
-I would not call it finished. A screen for managing tokens, edit tools and a "not posted" option are all later. But it is already useful, and I understand how it can fail.
+It is useful today, and I understand how it can fail.
