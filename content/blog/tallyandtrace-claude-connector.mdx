@@ -111,6 +111,12 @@ The test also found a gap. The tool always records an expense as **posted**, mea
 
 One more practical note. Claude keeps the list of tools it saw when the connector was added, and the server does not announce changes. After new tools ship, you refresh the connector's tool list and start a new chat.
 
+## A bonus I did not plan: a Home Screen widget
+
+Once the connector worked, something came with it that I had built nothing for. The Claude app on iPhone can make Home Screen widgets. I asked Claude for one that shows my bills due and my account balances, and it made it from the connector's data. It works.
+
+I wrote no widget code and no iOS app. The widget needs only two of the read tools, `upcoming_bills` and `list_accounts`, and both were already there. That is the quiet benefit of offering an app's data as a small set of well-described tools: things I never planned can be built on top of them, just by asking.
+
 ## Where this leaves things
 
 The connector is small: one address, eight tools, a token that does one job. Most of the work was not the tools. It was the order of building (sign-in proved first), the reuse of the app's own rules, and the habit of listing what could go wrong next to what works.
