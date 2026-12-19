@@ -1,0 +1,87 @@
+---
+title: "How We Hardened Tally & Trace Sign-In After a Warning About Hobby Sites"
+description: "We were warned that attackers break into side projects to reach the people behind them. We checked our sites. A phishing message came through our contact form. We tightened sign-in on Tally & Trace."
+date: "2026-12-20"
+author: "Seth"
+category: "work"
+projectSlug: "tallyandtrace"
+---
+
+# How We Hardened Tally & Trace Sign-In After a Warning About Hobby Sites
+
+We were warned that attackers break into people's side projects to reach the people who run them. We run a few small sites, so we took the warning seriously.
+
+## The review
+
+On 2026-12-18 we checked our three public sites and the machine behind them and found no sign of compromise.
+
+## The contact-form message
+
+A message came in through the contact form on this site. The contact form belongs to the portfolio and has nothing to do with Tally & Trace. The message asked the reader to open a link to see a "proof of payment".
+
+Here is the message with the sender and the link covered by solid boxes.
+
+<Gallery>
+  <Photo
+    src="/blog/tallyandtrace-hardening-sign-in/contact-form-message-1600.webp"
+    width="1000"
+    height="1454"
+    alt="A contact-form message asking the reader to open a link to see proof of payment. The sender and the link are covered by solid black boxes."
+    caption="A phishing message sent through our contact form. The sender and the link are blacked out."
+  />
+</Gallery>
+
+## What we changed in Tally & Trace
+
+We made four changes to Tally & Trace sign-in. All four were deployed and checked.
+
+**Rate limits.** The register, login, resend-verification, forgot-password and reset-password routes now limit how often requests can come from the same IP address. Login also has a separate limit on repeated failed attempts. Requests rejected during body validation do not count toward these limits.
+
+**Generic replies.** Register and resend-verification now use a generic reply that leaves out whether an account exists. Before, register told a stranger when an address was already taken, and resend-verification told a stranger when an account was already verified.
+
+**Lowercase emails.** Existing account emails are lowercase, and new sign-ups are saved in lowercase. Lookups ignore capitals and surrounding spaces. The database also blocks duplicate addresses that differ only in capitalization or surrounding spaces.
+
+**A sign-in event log.** Each of these five handlers tries to write a sign-in event before replying. The record describes the request and its outcome. It includes the client IP address. We also removed email addresses from the app's sign-in and mail log messages.
+
+## What was already true
+
+The forgot-password route already replied generically. The login route already gave the same reply for an unknown address and for a wrong password.
+
+## The technical part
+
+A request to one of the five routes goes through the steps below. A request with a body that fails validation stops early. It reaches neither the limiter nor the sign-in event log.
+
+```mermaid
+flowchart TD
+  A["Request"] --> B{"Body valid?"}
+  B -->|"No"| C["Validation reply, no sign-in event"]
+  B -->|"Yes"| D["Start handler and resolve client IP"]
+  D --> E{"Passes the IP limit check?"}
+  E -->|"Yes"| G["Continue handler logic"]
+  E -->|"No"| F["Stop route work"]
+  G --> I["Try to record sign-in event"]
+  F --> I
+  I --> H["Send reply"]
+```
+
+Each handler checks the client IP limit before looking up an account or reset token. The handler still tries to write the event if a limit stops the request.
+
+The app uses the client IP address supplied by its host when available. The counts are kept in the app's own database, so they survive restarts and no new paid service was needed.
+
+## Known limits
+
+- Lowercasing does not catch look-alike addresses. Different characters that look the same, such as letters from other alphabets, are different addresses.
+- People who share a public IP address, such as people in the same office, share that route's IP-based limit.
+- If our host changes how it passes along client IP addresses, we need to check that the app still reads them correctly.
+- The same-answer promise on register and resend-verification covers the direct reply only. It does not cover how long a reply takes, or whether an email turns up afterwards.
+- These changes cover the log messages the app writes for these routes. Other logs, such as server error traces, are not covered.
+- Only these five routes have the new limits and the event line. The rest of the app does not.
+
+## A checklist for your own projects
+
+- Turn on multi-factor sign-in for your DNS and hosting accounts.
+- Put rate limits on sign-in, sign-up, password reset and any route that sends mail.
+- Make register and resend-verification reply the same way whether or not the account exists.
+- Store emails in lowercase and compare them that way. Remember that this does not catch look-alike addresses.
+- Log the client IP address on sign-in events and leave out the email address.
+- Do not open links that arrive through your own forms. Treat them like mail from a stranger.
